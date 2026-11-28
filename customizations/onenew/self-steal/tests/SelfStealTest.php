@@ -137,4 +137,27 @@ final class SelfStealTest extends TestCase
             ->assertJsonPath('data.0.domain', 'blog.example.com')
             ->assertJsonPath('data.0.port', 8443);
     }
+
+    public function test_server_model_persists_reality_self_steal_flag(): void
+    {
+        $server = new \App\Models\Server();
+        $server->type = \App\Models\Server::TYPE_VLESS;
+        $server->protocol_settings = [
+            'tls' => 2,
+            'network' => 'tcp',
+            'reality_settings' => [
+                'server_name' => 'blog.example.com',
+                'server_port' => '8443',
+                'public_key' => 'pub',
+                'private_key' => 'priv',
+                'short_id' => 'abcd',
+                'allow_insecure' => false,
+                'self_steal' => true,
+            ],
+        ];
+
+        $this->assertTrue($server->protocol_settings['reality_settings']['self_steal'] ?? false);
+        $applied = SelfStealService::applyRealityDest($server->protocol_settings['reality_settings']);
+        $this->assertSame('127.0.0.1:8443', $applied['dest'] ?? null);
+    }
 }
