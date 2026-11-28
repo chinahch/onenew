@@ -27,6 +27,7 @@ export function patchBundle(source,runtime){
   const templateStart=editor.indexOf('xhttp:{label:"XHTTP",content:'),templateEnd=editor.indexOf('},g=()=>{switch(i)',templateStart);
   if(templateStart<0||templateEnd<templateStart)throw new Error('XHTTP 模板边界不存在');
   editor=editor.slice(0,templateStart)+'xhttp:{label:"XHTTP",content:{host:"example.com",path:"/",mode:"packet-up",alpn:"h2",extra:{headers:{},xPaddingBytes:"100-1000",noGRPCHeader:!1,noSSEHeader:!1}}}'+editor.slice(templateEnd);
+  editor=replaceOnce(editor,'ws:{label:"WebSocket",content:{path:"/",headers:{Host:"v2ray.com"}}}','ws:{label:"WebSocket",content:{path:"/?ed=2048",headers:{Host:"v2ray.com"}}}');
   editor=replaceOnce(editor,'},g=()=>{switch(i)',',h3:{label:"H3",content:{host:"example.com",path:"/",mode:"auto",alpn:"h3",extra:{headers:{},xPaddingBytes:"100-1000",noGRPCHeader:!1,noSSEHeader:!1}}}},g=()=>{switch(i)');
   editor=replaceOnce(editor,'case"xhttp":return["xhttp"]','case"xhttp":return["xhttp","h3"]');
   source=source.slice(0,editorStart)+editor+source.slice(editorEnd);

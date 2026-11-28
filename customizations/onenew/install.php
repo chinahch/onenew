@@ -95,6 +95,12 @@ if ($realityCount !== 2) {
     throw new RuntimeException('Pinned ServerService reality_settings anchor changed (expected 2, got ' . $realityCount . ')');
 }
 file_put_contents($serverServicePath, $realityUpdated);
+replaceOnce($root . '/app/Services/ServerService.php',
+    "            'networkSettings' => data_get(\$protocolSettings, 'network_settings') ?: null,",
+    "            'networkSettings' => \\App\\Onenew\\SelfSteal\\SelfStealService::normalizeWsNetworkSettings(data_get(\$protocolSettings, 'network'), data_get(\$protocolSettings, 'network_settings') ?: null),");
+replaceOnce($root . '/app/Protocols/SingBox.php',
+    "            'ws' => [\n                'type' => 'ws',\n                'path' => data_get(\$protocol_settings, 'network_settings.path'),\n                'headers' => (\$host = data_get(\$protocol_settings, 'network_settings.headers.Host')) ? ['Host' => \$host] : null,\n                'max_early_data' => 0,\n                // 'early_data_header_name' => 'Sec-WebSocket-Protocol'\n            ],",
+    "            'ws' => \\App\\Onenew\\SelfSteal\\SelfStealService::buildSingBoxWsTransport(\$protocol_settings),");
 replaceOnce($root . '/app/Http/Requests/Admin/ServerSave.php',
     "        'reality_settings.short_id' => 'nullable|string',",
     "        'reality_settings.short_id' => 'nullable|string',\n        'reality_settings.self_steal' => 'nullable|boolean',");

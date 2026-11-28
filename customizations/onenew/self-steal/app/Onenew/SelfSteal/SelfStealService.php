@@ -47,6 +47,75 @@ final class SelfStealService
         return $reality;
     }
 
+    /**
+     * Split ?ed=<bytes> query parameter from a WebSocket path into [cleanPath, earlyDataBytes].
+     */
+    public static function splitWsEarlyData(string $path): array
+    {
+        if (!str_contains($path, '?')) {
+            return [$path, 0];
+        }
+        [$base, $query] = explode('?', $path, 2);
+        parse_str($query, $params);
+        $ed = isset($params['ed']) && is_numeric($params['ed']) ? max(0, (int) $params['ed']) : 0;
+        if ($ed <= 0) {
+            return [$path, 0];
+        }
+        unset($params['ed']);
+        $clean = $base === '' ? '/' : $base;
+        if ($params !== []) {
+            $clean .= '?' . http_build_query($params);
+        }
+        return [$clean, $ed];
+    }
+
+    /**
+     * Normalize WebSocket network_settings for node runtimes (sing-box / xray):
+     * converts ?ed=<N> in path into clean path + max_early_data + early_data_header_name.
+     */
+    public static function normalizeWsNetworkSettings(?string $network, mixed $settings): mixed
+    {
+        if ($network !== 'ws' || !is_array($settings)) {
+            return $settings;
+        }
+        $path = isset($settings['path']) && is_string($settings['path']) ? $settings['path'] : '';
+        [$cleanPath, $ed] = self::splitWsEarlyData($path);
+        if ($ed > 0) {
+            $settings['path'] = $cleanPath;
+            if (empty($settings['max_early_data'])) {
+                $settings['max_early_data'] = $ed;
+            }
+            if (empty($settings['early_data_header_name'])) {
+                $settings['early_data_header_name'] = 'Sec-WebSocket-Protocol';
+            }
+        }
+        return $settings;
+    }
+
+    /**
+     * Build sing-box client WS transport config supporting both ?ed=<N> in path and explicit max_early_data.
+     */
+    public static function buildSingBoxWsTransport(array $protocolSettings): array
+    {
+        $rawPath = (string) data_get($protocolSettings, 'network_settings.path', '');
+        [$cleanPath, $ed] = self::splitWsEarlyData($rawPath);
+        $maxEd = (int) data_get($protocolSettings, 'network_settings.max_early_data', 0);
+        if ($maxEd <= 0 && $ed > 0) {
+            $maxEd = $ed;
+        }
+        $host = data_get($protocolSettings, 'network_settings.headers.Host');
+        $transport = [
+            'type' => 'ws',
+            'path' => $cleanPath !== '' ? $cleanPath : null,
+            'headers' => $host ? ['Host' => $host] : null,
+            'max_early_data' => $maxEd,
+        ];
+        if ($maxEd > 0) {
+            $transport['early_data_header_name'] = (string) (data_get($protocolSettings, 'network_settings.early_data_header_name') ?: 'Sec-WebSocket-Protocol');
+        }
+        return $transport;
+    }
+
     public static function summaryForMachine(ServerMachine $m): array
     {
         try {

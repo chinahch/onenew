@@ -160,4 +160,25 @@ final class SelfStealTest extends TestCase
         $applied = SelfStealService::applyRealityDest($server->protocol_settings['reality_settings']);
         $this->assertSame('127.0.0.1:8443', $applied['dest'] ?? null);
     }
+
+    public function test_ws_early_data_query_param_is_normalized_for_node_and_singbox(): void
+    {
+        $raw = [
+            'path' => '/25002?ed=2048',
+            'headers' => ['Host' => 'cdn.example.com'],
+        ];
+        $nodeNet = SelfStealService::normalizeWsNetworkSettings('ws', $raw);
+        $this->assertSame('/25002', $nodeNet['path']);
+        $this->assertSame(2048, $nodeNet['max_early_data']);
+        $this->assertSame('Sec-WebSocket-Protocol', $nodeNet['early_data_header_name']);
+
+        $sb = SelfStealService::buildSingBoxWsTransport([
+            'network' => 'ws',
+            'network_settings' => $raw,
+        ]);
+        $this->assertSame('/25002', $sb['path']);
+        $this->assertSame(2048, $sb['max_early_data']);
+        $this->assertSame('Sec-WebSocket-Protocol', $sb['early_data_header_name']);
+        $this->assertSame(['Host' => 'cdn.example.com'], $sb['headers']);
+    }
 }
