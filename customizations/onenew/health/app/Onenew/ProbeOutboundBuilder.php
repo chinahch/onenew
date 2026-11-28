@@ -341,7 +341,7 @@ class ProbeOutboundBuilder extends SingBox
         // Only explicitly represented transport options are accepted. Extra dial/download
         // addresses, socket options, or unknown native fields cannot bypass the listener.
         $allowed = match ($network) {
-            'tcp' => ['header', 'alpn'], 'ws' => ['path', 'headers', 'host', 'alpn'],
+            'tcp' => ['header', 'alpn'], 'ws' => ['path', 'headers', 'host', 'alpn', 'max_early_data', 'early_data_header_name'],
             'grpc' => ['serviceName', 'service_name', 'alpn'], 'httpupgrade' => ['path', 'host', 'headers', 'alpn'],
             default => [],
         };
@@ -349,10 +349,21 @@ class ProbeOutboundBuilder extends SingBox
             throw new ProbeUnavailable('unsupported');
         }
         $this->validateHeaders($s['headers'] ?? []);
+        if ($network === 'ws') {
+            [$cleanPath, $ed] = \App\Onenew\SelfSteal\SelfStealService::splitWsEarlyData((string) ($s['path'] ?? '/'));
+            $maxEd = (int) ($s['max_early_data'] ?? 0);
+            if ($maxEd <= 0 && $ed > 0) $maxEd = $ed;
+            $ws = ['type' => 'ws', 'path' => $cleanPath !== '' ? $cleanPath : '/'];
+            $headers = array_replace($s['headers'] ?? [], isset($s['host']) ? ['Host' => $s['host']] : []);
+            if ($headers !== []) $ws['headers'] = $headers;
+            if ($maxEd > 0) {
+                $ws['max_early_data'] = $maxEd;
+                $ws['early_data_header_name'] = (string) ($s['early_data_header_name'] ?? 'Sec-WebSocket-Protocol');
+            }
+            return $ws;
+        }
         return match ($network) {
             'tcp' => null,
-            'ws' => array_filter(['type' => 'ws', 'path' => $s['path'] ?? '/',
-                'headers' => array_replace($s['headers'] ?? [], isset($s['host']) ? ['Host' => $s['host']] : [])], fn ($v) => $v !== []),
             'grpc' => ['type' => 'grpc', 'service_name' => $s['serviceName'] ?? $s['service_name'] ?? ''],
             'httpupgrade' => ['type' => 'httpupgrade', 'path' => $s['path'] ?? '/',
                 'host' => $s['host'] ?? data_get($protocol_settings, 'tls_settings.server_name', $server['host']), 'headers' => $s['headers'] ?? new \stdClass()],

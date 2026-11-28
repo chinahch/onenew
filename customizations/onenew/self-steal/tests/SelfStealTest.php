@@ -180,5 +180,27 @@ final class SelfStealTest extends TestCase
         $this->assertSame(2048, $sb['max_early_data']);
         $this->assertSame('Sec-WebSocket-Protocol', $sb['early_data_header_name']);
         $this->assertSame(['Host' => 'cdn.example.com'], $sb['headers']);
+
+        $node = new \App\Models\Server([
+            'name' => 'WS ED',
+            'type' => \App\Models\Server::TYPE_VLESS,
+            'host' => '8.138.255.100',
+            'port' => '25001',
+            'server_port' => 25002,
+            'rate' => 1,
+            'enabled' => true,
+            'protocol_settings' => [
+                'tls' => 1,
+                'network' => 'ws',
+                'tls_settings' => ['server_name' => 'cdn.example.com'],
+                'network_settings' => $raw,
+            ],
+        ]);
+        $user = new \App\Models\User(['uuid' => '11111111-1111-1111-1111-111111111111']);
+        $probe = app(\App\Onenew\ProbeOutboundBuilder::class)->build($node, $user);
+        $transport = $probe['outbound']['settings']['transport'] ?? [];
+        $this->assertSame('/25002', $transport['path'] ?? null);
+        $this->assertSame(2048, $transport['max_early_data'] ?? null);
+        $this->assertSame('Sec-WebSocket-Protocol', $transport['early_data_header_name'] ?? null);
     }
 }
