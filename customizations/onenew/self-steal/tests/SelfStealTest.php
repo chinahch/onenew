@@ -65,7 +65,7 @@ final class SelfStealTest extends TestCase
         ];
         $node->save();
 
-        $cfg = ServerService::getNodeConfig($node);
+        $cfg = ServerService::buildNodeConfig($node);
         self::assertSame('blog.example.com', $cfg['tls_settings']['server_name']);
         self::assertSame('127.0.0.1:8443', $cfg['tls_settings']['dest']);
 

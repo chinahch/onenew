@@ -23,8 +23,10 @@ final class TelegramOpsTest extends TestCase
     {
         parent::setUp();
         config()->set('onenew.health_store', 'array');
-        Setting::createOrUpdate('telegram_bot_enable', 1);
-        Setting::createOrUpdate('telegram_bot_token', 'test-bot-token-123');
+        admin_setting([
+            'telegram_bot_enable' => 1,
+            'telegram_bot_token' => 'test-bot-token-123',
+        ]);
     }
 
     private function makeAdmin(int $tgId = 100001): User
