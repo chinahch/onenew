@@ -6,7 +6,6 @@ use App\Models\Order;
 use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Models\User;
-use App\Onenew\Energy\Amount;
 use App\Onenew\MachineConnectionStatus;
 use App\Onenew\ProbeStore;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +38,11 @@ final class TelegramOpsService
     public static function escapeHtml(string $text): string
     {
         return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
+    public static function formatCents(int $cents): string
+    {
+        return number_format($cents / 100, 2, '.', '');
     }
 
     public static function apiCall(string $method, array $payload): bool
@@ -112,8 +116,8 @@ final class TelegramOpsService
         if (!self::enabled()) {
             return;
         }
-        $amount = Amount::format((int) $row->amount_cents);
-        $balance = Amount::format((int) $user->balance);
+        $amount = self::formatCents((int) $row->amount_cents);
+        $balance = self::formatCents((int) $user->balance);
         $email = self::escapeHtml((string) $user->email);
         $shortId = self::escapeHtml(substr((string) $row->id, 0, 8));
         $html = "⚡ <b>新的能量补充申请</b>\n"
@@ -222,7 +226,7 @@ final class TelegramOpsService
         if ($callbackId !== '') {
             $toast = $result['ok']
                 ? ($decision === 'approved'
-                    ? '已通过，余额更新为 ' . Amount::format((int) $result['after'])
+                    ? '已通过，余额更新为 ' . self::formatCents((int) $result['after'])
                     : '已拒绝该能量申请')
                 : (string) $result['msg'];
             self::apiCall('answerCallbackQuery', [
@@ -236,12 +240,12 @@ final class TelegramOpsService
             $row = $result['row'];
             $targetUser = $result['user'] ?? User::find($row->user_id);
             $email = self::escapeHtml((string) ($targetUser?->email ?? ('UID #' . $row->user_id)));
-            $amount = Amount::format((int) $row->amount_cents);
+            $amount = self::formatCents((int) $row->amount_cents);
             $shortId = self::escapeHtml(substr((string) $row->id, 0, 8));
             if ($result['ok']) {
                 $badge = $decision === 'approved' ? '✅ 已通过' : '❌ 已拒绝';
                 $balLine = $decision === 'approved'
-                    ? "\n💰 余额变化：<code>" . Amount::format((int) $result['before']) . ' → ' . Amount::format((int) $result['after']) . '</code>'
+                    ? "\n💰 余额变化：<code>" . self::formatCents((int) $result['before']) . ' → ' . self::formatCents((int) $result['after']) . '</code>'
                     : '';
                 $html = "⚡ <b>能量补充申请 · {$badge}</b>\n"
                     . "━━━━━━━━━━━━━━━━\n"
@@ -307,8 +311,8 @@ final class TelegramOpsService
 
         foreach ($pending as $row) {
             $email = self::escapeHtml((string) ($row->email ?? ('UID #' . $row->user_id)));
-            $amount = Amount::format((int) $row->amount_cents);
-            $balance = Amount::format((int) ($row->balance ?? 0));
+            $amount = self::formatCents((int) $row->amount_cents);
+            $balance = self::formatCents((int) ($row->balance ?? 0));
             $shortId = self::escapeHtml(substr((string) $row->id, 0, 8));
             $html = "⚡ <b>待审核能量申请</b>\n"
                 . "━━━━━━━━━━━━━━━━\n"
