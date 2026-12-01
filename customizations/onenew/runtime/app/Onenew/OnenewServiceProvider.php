@@ -47,7 +47,12 @@ class OnenewServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom($root . '/energy/database/migrations');
         $this->loadMigrationsFrom($root . '/bandwidth/database/migrations');
         $this->loadMigrationsFrom($root . '/landing-library/database/migrations');
-        $this->commands([\App\Onenew\Traffic\PruneTelemetry::class,\App\Onenew\Migration\PruneMigrations::class,\App\Onenew\Migration\PruneEphemeralLogs::class,\App\Onenew\Migration\RestoreAssets::class,\App\Onenew\AiOperations\PruneOperatorTasks::class,\App\Onenew\RuntimeLogs\PruneLogs::class]);
+        $this->commands([\App\Onenew\Traffic\PruneTelemetry::class,\App\Onenew\Migration\PruneMigrations::class,\App\Onenew\Migration\PruneEphemeralLogs::class,\App\Onenew\Migration\RestoreAssets::class,\App\Onenew\AiOperations\PruneOperatorTasks::class,\App\Onenew\RuntimeLogs\PruneLogs::class,\App\Onenew\TelegramOps\CheckHealthAlerts::class]);
+        \App\Models\Order::created(function (\App\Models\Order $order): void {
+            try {\App\Onenew\TelegramOps\TelegramOpsService::notifyOrderCreated($order);} catch (\Throwable) {}
+        });
+        \App\Services\Plugin\HookManager::registerFilter('telegram.message.handle', [\App\Onenew\TelegramOps\TelegramOpsService::class, 'handleCommand'], 5);
+        \App\Services\Plugin\HookManager::registerFilter('telegram.bot.commands', [\App\Onenew\TelegramOps\TelegramOpsService::class, 'registerCommands'], 20);
         require $root . '/health/routes.php';
         require $root . '/user-portal/backend/routes.php';
         require $root . '/traffic/routes.php';

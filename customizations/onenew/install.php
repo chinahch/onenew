@@ -75,6 +75,7 @@ copyOverlay($custom . '/exit-probe/app', $root . '/app');
 copyOverlay($custom . '/remote-upgrade/app', $root . '/app');
 copyOverlay($custom . '/cloudflared/app', $root . '/app');
 copyOverlay($custom . '/self-steal/app', $root . '/app');
+copyOverlay($custom . '/telegram-ops/app', $root . '/app');
 copyOverlay($custom . '/ai-operations/app', $root . '/app');
 copyOverlay($custom . '/runtime-logs/app', $root . '/app');
 copyOverlay($custom . '/landing-library/app', $root . '/app');
@@ -138,7 +139,10 @@ require $custom . '/traffic/install.php';
 applyOnenewTrafficPatch($root);
 replaceOnce($root . '/app/Console/Kernel.php',
     'app(PluginManager::class)->registerPluginSchedules($schedule);',
-    'app(PluginManager::class)->registerPluginSchedules($schedule);' . "\n        \$schedule->command('onenew:prune-telemetry')->dailyAt('02:00')->timezone('Asia/Shanghai')->withoutOverlapping();\n        \$schedule->command('onenew:prune-migrations')->everyTenMinutes()->withoutOverlapping();\n        \$schedule->command('onenew:prune-ai-tasks')->everyTenMinutes()->withoutOverlapping();\n        \$schedule->command('onenew:prune-runtime-logs')->dailyAt('02:00')->timezone('Asia/Shanghai')->withoutOverlapping();\n        \$schedule->command('onenew:prune-ephemeral-logs')->dailyAt('02:30')->timezone('Asia/Shanghai')->withoutOverlapping();");
+    'app(PluginManager::class)->registerPluginSchedules($schedule);' . "\n        \$schedule->command('onenew:prune-telemetry')->dailyAt('02:00')->timezone('Asia/Shanghai')->withoutOverlapping();\n        \$schedule->command('onenew:prune-migrations')->everyTenMinutes()->withoutOverlapping();\n        \$schedule->command('onenew:prune-ai-tasks')->everyTenMinutes()->withoutOverlapping();\n        \$schedule->command('onenew:prune-runtime-logs')->dailyAt('02:00')->timezone('Asia/Shanghai')->withoutOverlapping();\n        \$schedule->command('onenew:prune-ephemeral-logs')->dailyAt('02:30')->timezone('Asia/Shanghai')->withoutOverlapping();\n        \$schedule->command('onenew:check-health-alerts')->everyMinute()->withoutOverlapping();");
+replaceOnce($root . '/app/Http/Controllers/V1/Guest/TelegramController.php',
+    "        \$this->formatMessage(\$data);",
+    "        if (isset(\$data['callback_query']) && is_array(\$data['callback_query'])) {\n            if (\\App\\Onenew\\TelegramOps\\TelegramOpsService::handleCallbackQuery(\$data['callback_query'])) {\n                return;\n            }\n        }\n        \$this->formatMessage(\$data);");
 foreach (['XboardInstall.php', 'XboardUpdate.php'] as $command) {
     replaceOnce($root . '/app/Console/Commands/' . $command,
         'PluginManager::installDefaultPlugins();',
