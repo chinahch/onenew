@@ -10,6 +10,18 @@ export function fetchExitProbe(get,id){
   return get(`${root}/${id}`,{baseURL:'/'});
 }
 const errors={expired:'测试已超时，请重新测试',transport_failed:'连接失败，无法确定入口/目标',proxy_failed:'无法经落地完成请求',target_failed:'出口识别服务响应无效',timeout:'落地请求超时',configuration_unavailable:'当前内核无法加载该配置',unsupported:'当前内核不支持此落地',machine_unavailable:'节点归属服务器已变更或不可用'};
+export function formatCreateError(err){
+  const status=err?.response?.status??err?.status;
+  const msg=String(err?.response?.data?.message||err?.data?.message||err?.message||'');
+  if(status===429)return '请求过于频繁，请稍后几秒再试';
+  if(status===409)return '该服务器已有落地测试正在进行，请稍后重试';
+  if(status===422){
+    if(/matching runtime report/i.test(msg))return '节点尚未上报运行内核或所选服务器不匹配，请稍后重试';
+    if(/machine unavailable/i.test(msg))return '所选节点归属服务器不可用';
+    if(/Unsupported/i.test(msg))return '当前内核不支持该落地配置';
+  }
+  return '测试未创建，请检查服务器选择、节点版本或稍后重试';
+}
 export function LandingProbe({react:React,nodeId,machineId,core,outbound,post,get}){
   const h=React.createElement,[task,setTask]=React.useState(null),[busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),generation=React.useRef(0);
   const draft=JSON.stringify({nodeId,machineId,core,outbound});
@@ -27,7 +39,7 @@ export function LandingProbe({react:React,nodeId,machineId,core,outbound,post,ge
   async function test(){
     const token=++generation.current;setBusy(true);setError('');setTask(null);
     try{const value=await createExitProbe({post,nodeId,machineId,core,outbound});if(token===generation.current)setTask(value)}
-    catch{if(token===generation.current)setError('测试未创建，请检查服务器选择、节点版本或稍后重试')}
+    catch(err){if(token===generation.current)setError(formatCreateError(err))}
     finally{if(token===generation.current)setBusy(false)}
   }
   const waiting=busy||['pending','running'].includes(task?.state);

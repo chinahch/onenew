@@ -108,4 +108,13 @@ class ExitProbeTest extends TestCase
         $this->assertInstanceOf(\stdClass::class,$wire->tasks[0]->payload->outbound->stream_settings->wsSettings->headers);
         $this->assertSame([],$wire->tasks[0]->payload->outbound->stream_settings->tlsSettings->alpn);
     }
+    public function test_runtime_polling_does_not_exhaust_exit_probe_create_throttle(): void
+    {
+        [$machine,$admin]=$this->fixture();Sanctum::actingAs($admin);
+        $node=Server::where('machine_id',$machine->id)->firstOrFail();
+        for($i=0;$i<25;$i++){
+            $this->getJson('/api/onenew/admin/node-runtime/'.$node->id)->assertOk();
+        }
+        $this->postJson('/api/onenew/admin/exit-probes',$this->draft($machine))->assertOk();
+    }
 }
