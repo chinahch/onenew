@@ -111,6 +111,16 @@ final class TelegramOpsService
         ];
     }
 
+    public static function orderKeyboard(string $tradeNo): array
+    {
+        return [
+            'inline_keyboard' => [[
+                ['text' => '✅ 确认收款并开通', 'callback_data' => 'od:p:' . $tradeNo],
+                ['text' => '❌ 取消订单', 'callback_data' => 'od:c:' . $tradeNo],
+            ]],
+        ];
+    }
+
     public static function notifyEnergyCreated(object $row, User $user): void
     {
         if (!self::enabled()) {
@@ -145,7 +155,7 @@ final class TelegramOpsService
             . "📦 套餐：{$planName}\n"
             . "💵 金额：<b>¥{$amount}</b>\n"
             . "🧾 订单号：<code>{$tradeNo}</code>";
-        self::sendAdminHtml($html);
+        self::sendAdminHtml($html, self::orderKeyboard((string) $order->trade_no));
     }
 
     public static function handleCallbackQuery(array $callback): bool
@@ -155,6 +165,10 @@ final class TelegramOpsService
         $fromId = (int) ($callback['from']['id'] ?? 0);
         $chatId = (int) ($callback['message']['chat']['id'] ?? 0);
         $messageId = (int) ($callback['message']['message_id'] ?? 0);
+
+        if (preg_match('/^od:(p|c):([A-Za-z0-9_-]{6,55})$/', $data, $om)) {
+            return self::handleOrderCallback($om[1], $om[2], $callbackId, $fromId, $chatId, $messageId);
+        }
 
         if (!preg_match('/^en:(a|r):([0-9a-f-]{36})$/', $data, $m)) {
             return false;
@@ -271,6 +285,89 @@ final class TelegramOpsService
         return true;
     }
 
+    private static function handleOrderCallback(string $op, string $tradeNo, string $callbackId, int $fromId, int $chatId, int $messageId): bool
+    {
+        $admin = $fromId > 0
+            ? User::where('telegram_id', $fromId)->where('is_admin', 1)->first()
+            : null;
+        if (!$admin) {
+            if ($callbackId !== '') {
+                self::apiCall('answerCallbackQuery', [
+                    'callback_query_id' => $callbackId,
+                    'text' => '仅绑定了管理员账号的 Telegram 可操作订单',
+                    'show_alert' => true,
+                ]);
+            }
+            return true;
+        }
+
+        $order = Order::where('trade_no', $tradeNo)->first();
+        if (!$order) {
+            if ($callbackId !== '') {
+                self::apiCall('answerCallbackQuery', [
+                    'callback_query_id' => $callbackId,
+                    'text' => '订单不存在',
+                    'show_alert' => true,
+                ]);
+            }
+            return true;
+        }
+
+        $ok = false;
+        $msg = '';
+        if ((int) $order->status !== Order::STATUS_PENDING) {
+            $msg = '该订单已不是待支付状态';
+        } else {
+            try {
+                $svc = new \App\Services\OrderService($order);
+                if ($op === 'p') {
+                    $ok = (bool) $svc->paid('manual_operation');
+                    $msg = $ok ? '已确认收款并开通套餐' : '订单标记已支付失败';
+                } else {
+                    $ok = (bool) $svc->cancel();
+                    $msg = $ok ? '已取消该订单' : '订单取消失败';
+                }
+            } catch (\Throwable $e) {
+                Log::error('Telegram order action failed', ['trade_no' => $tradeNo, 'op' => $op, 'error' => $e->getMessage()]);
+                $msg = '操作异常，请到后台处理';
+            }
+        }
+
+        if ($callbackId !== '') {
+            self::apiCall('answerCallbackQuery', [
+                'callback_query_id' => $callbackId,
+                'text' => $msg,
+                'show_alert' => !$ok,
+            ]);
+        }
+
+        if ($chatId > 0 && $messageId > 0) {
+            $user = User::find($order->user_id);
+            $email = self::escapeHtml((string) ($user?->email ?? ('UID #' . $order->user_id)));
+            $planName = self::escapeHtml((string) ($order->plan?->name ?? ('套餐 #' . $order->plan_id)));
+            $amount = self::formatCents((int) $order->total_amount);
+            $tn = self::escapeHtml((string) $order->trade_no);
+            $badge = $ok
+                ? ($op === 'p' ? '✅ 已确认收款并开通' : '❌ 已取消订单')
+                : 'ℹ️ ' . self::escapeHtml($msg);
+            $html = "🛒 <b>订单 · {$badge}</b>\n"
+                . "━━━━━━━━━━━━━━━━\n"
+                . "👤 用户：<code>{$email}</code>\n"
+                . "📦 套餐：{$planName}\n"
+                . "💵 金额：<b>¥{$amount}</b>\n"
+                . "🧾 订单号：<code>{$tn}</code>\n"
+                . '👮 操作人：<code>' . self::escapeHtml((string) $admin->email) . '</code>';
+            self::apiCall('editMessageText', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId,
+                'text' => $html,
+                'parse_mode' => 'HTML',
+            ]);
+        }
+
+        return true;
+    }
+
     public static function handleCommand(bool $handled, mixed $data): bool
     {
         $msg = is_array($data) ? ($data[0] ?? null) : $data;
@@ -278,7 +375,7 @@ final class TelegramOpsService
             return $handled;
         }
         $cmd = strtolower((string) ($msg->command ?? ''));
-        if (!in_array($cmd, ['/nodes', '/energy'], true)) {
+        if (!in_array($cmd, ['/nodes', '/energy', '/orders'], true)) {
             return $handled;
         }
         $chatId = (int) ($msg->chat_id ?? 0);
@@ -293,6 +390,32 @@ final class TelegramOpsService
 
         if ($cmd === '/nodes') {
             self::sendHtml($chatId, self::buildNodesSummaryHtml());
+            return true;
+        }
+
+        if ($cmd === '/orders') {
+            $orders = Order::where('status', Order::STATUS_PENDING)
+                ->orderByDesc('created_at')
+                ->limit(5)
+                ->get();
+            if ($orders->isEmpty()) {
+                self::sendHtml($chatId, '✅ 当前没有待支付订单。');
+                return true;
+            }
+            foreach ($orders as $order) {
+                $user = User::find($order->user_id);
+                $email = self::escapeHtml((string) ($user?->email ?? ('UID #' . $order->user_id)));
+                $planName = self::escapeHtml((string) ($order->plan?->name ?? ('套餐 #' . $order->plan_id)));
+                $amount = self::formatCents((int) $order->total_amount);
+                $tn = self::escapeHtml((string) $order->trade_no);
+                $html = "🛒 <b>待支付订单</b>\n"
+                    . "━━━━━━━━━━━━━━━━\n"
+                    . "👤 用户：<code>{$email}</code>\n"
+                    . "📦 套餐：{$planName}\n"
+                    . "💵 金额：<b>¥{$amount}</b>\n"
+                    . "🧾 订单号：<code>{$tn}</code>";
+                self::sendHtml($chatId, $html, self::orderKeyboard((string) $order->trade_no));
+            }
             return true;
         }
 
@@ -407,6 +530,9 @@ final class TelegramOpsService
         }
         if (!in_array('/energy', $existing, true)) {
             $commands[] = ['command' => '/energy', 'description' => '查看待审核能量申请（管理员）'];
+        }
+        if (!in_array('/orders', $existing, true)) {
+            $commands[] = ['command' => '/orders', 'description' => '查看待支付订单（管理员）'];
         }
         return $commands;
     }
