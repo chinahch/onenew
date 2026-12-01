@@ -149,7 +149,22 @@ final class TelegramOpsTest extends TestCase
         Http::assertSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '服务器离线告警'));
         Http::assertNotSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点异常告警'));
 
-        // 2nd run: node fault streak=2 -> node fault alert fires!
+        // Re-running with the SAME probe id must NOT trigger alert
+        Artisan::call('onenew:check-health-alerts');
+        Http::assertNotSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点异常告警'));
+
+        // 2nd distinct failed probe: node fault streak=2 -> node fault alert fires!
+        $store->save([
+            'id' => (string) Str::uuid(),
+            'node_id' => $server->id,
+            'machine_id' => $machine->id,
+            'state' => 'failed',
+            'health_state' => 'node_fault',
+            'error_code' => 'transport_failed',
+            'created_at' => now()->timestamp - 2,
+            'finished_at' => now()->timestamp - 1,
+            'expires_at' => now()->timestamp + 60,
+        ]);
         Artisan::call('onenew:check-health-alerts');
         Http::assertSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点异常告警') && str_contains((string) ($r['text'] ?? ''), 'HK-VLESS'));
 

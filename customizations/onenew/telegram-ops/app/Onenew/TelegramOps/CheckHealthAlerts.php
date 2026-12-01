@@ -80,11 +80,17 @@ final class CheckHealthAlerts extends Command
             }
 
             $hs = (string) ($p['health_state'] ?? 'unknown');
+            $probeId = (string) ($p['id'] ?? $finishedAt);
             $stateKey = 'onenew:tg_alert:node:' . $s->id;
             $streakKey = 'onenew:tg_alert:node_streak:' . $s->id;
+            $lastProbeKey = 'onenew:tg_alert:node_last_probe:' . $s->id;
             $prev = $cache->get($stateKey);
 
             if (isset($faultLabels[$hs])) {
+                if ((string) $cache->get($lastProbeKey, '') === $probeId) {
+                    continue;
+                }
+                $cache->put($lastProbeKey, $probeId, 1800);
                 $streak = (int) $cache->get($streakKey, 0) + 1;
                 $cache->put($streakKey, $streak, 1800);
                 if ($streak >= self::FAULT_THRESHOLD && $prev !== 'fault') {
@@ -92,18 +98,28 @@ final class CheckHealthAlerts extends Command
                         ? (string) $machines->get($s->machine_id)->name
                         : '未绑定';
                     $err = trim((string) ($p['error_code'] ?? ''));
+                    $failedLandings = [];
+                    foreach ((array) ($p['stages']['landings'] ?? []) as $ld) {
+                        if (is_array($ld) && ($ld['state'] ?? '') === 'failed') {
+                            $failedLandings[] = (string) ($ld['name'] ?? $ld['id'] ?? '');
+                        }
+                    }
                     $errLine = $err !== '' ? "\n📋 原因：<code>" . TelegramOpsService::escapeHtml($err) . '</code>' : '';
+                    $landingLine = $failedLandings !== []
+                        ? "\n🌐 异常落地：<code>" . TelegramOpsService::escapeHtml(implode(', ', array_filter($failedLandings))) . '</code>'
+                        : '';
                     TelegramOpsService::sendAdminHtml(
                         "🔴 <b>节点异常告警</b>\n"
                         . "━━━━━━━━━━━━━━━━\n"
                         . "📡 节点：<b>#" . $s->id . ' ' . TelegramOpsService::escapeHtml((string) $s->name) . "</b>\n"
                         . '🖥 服务器：' . TelegramOpsService::escapeHtml($mName) . "\n"
-                        . "❗ 状态：<b>{$faultLabels[$hs]}</b>{$errLine}"
+                        . "❗ 状态：<b>{$faultLabels[$hs]}</b>{$landingLine}{$errLine}"
                     );
                     $cache->put($stateKey, 'fault', self::TTL);
                 }
             } elseif ($hs === 'online') {
                 $cache->forget($streakKey);
+                $cache->put($lastProbeKey, $probeId, 1800);
                 if ($prev === 'fault') {
                     $mName = $s->machine_id && $machines->has($s->machine_id)
                         ? (string) $machines->get($s->machine_id)->name
