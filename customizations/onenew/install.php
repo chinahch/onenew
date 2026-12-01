@@ -143,6 +143,12 @@ replaceOnce($root . '/app/Console/Kernel.php',
 replaceOnce($root . '/app/Http/Controllers/V1/Guest/TelegramController.php',
     "        \$this->formatMessage(\$data);",
     "        if (isset(\$data['callback_query']) && is_array(\$data['callback_query'])) {\n            if (\\App\\Onenew\\TelegramOps\\TelegramOpsService::handleCallbackQuery(\$data['callback_query'])) {\n                return;\n            }\n        }\n        \$this->formatMessage(\$data);");
+replaceOnce($root . '/app/Http/Controllers/V1/Guest/TelegramController.php',
+    "            \$handled = HookManager::filter('telegram.message.handle', false, [\$msg]);",
+    "            if (\\App\\Onenew\\TelegramOps\\TelegramOpsService::handleCommand(false, [\$msg])) {\n                return;\n            }\n            \$handled = HookManager::filter('telegram.message.handle', false, [\$msg]);");
+replaceOnce($root . '/app/Services/TelegramService.php',
+    "            \$commands = HookManager::filter('telegram.bot.commands', []);",
+    "            \$commands = \\App\\Onenew\\TelegramOps\\TelegramOpsService::registerCommands(HookManager::filter('telegram.bot.commands', []));");
 foreach (['XboardInstall.php', 'XboardUpdate.php'] as $command) {
     replaceOnce($root . '/app/Console/Commands/' . $command,
         'PluginManager::installDefaultPlugins();',
