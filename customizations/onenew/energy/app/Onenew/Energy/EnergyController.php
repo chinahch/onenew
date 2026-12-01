@@ -24,15 +24,18 @@ final class EnergyController
     {
         $p=$r->validate(['amount'=>'required|string|max:20','request_id'=>'required|string|regex:/^[a-f0-9]{32}$/D']);
         try{$amount=Amount::parse($p['amount']);}catch(\InvalidArgumentException $e){abort(422,$e->getMessage());}
-        $row=DB::transaction(function()use($amount,$p){
+        $createdUser=null;
+        $row=DB::transaction(function()use($amount,$p,&$createdUser){
             $user=User::whereKey(Auth::guard('sanctum')->id())->lockForUpdate()->firstOrFail();
             $hash=hash('sha256',$p['request_id']);$q=DB::table('onenew_energy_requests');
             $old=(clone $q)->where('user_id',$user->id)->where('request_hash',$hash)->first();
             if($old){abort_unless((int)$old->amount_cents===$amount,409,'此请求已用于其他数量');return $old;}
             abort_if((clone $q)->where('user_id',$user->id)->where('status','pending')->count()>=5,409,'请先处理已有补充申请');
             $id=(string)Str::uuid();$q->insert(['id'=>$id,'user_id'=>$user->id,'request_hash'=>$hash,'amount_cents'=>$amount,'status'=>'pending','created_at'=>time(),'note'=>'']);
+            $createdUser=$user;
             return $q->where('id',$id)->first();
         },3);
+        if($createdUser){try{\App\Onenew\TelegramOps\TelegramOpsService::notifyEnergyCreated($row,$createdUser);}catch(\Throwable){}}
         unset($row->request_hash);return response()->json($row)->header('Cache-Control','no-store');
     }
     public function cancel(string $id)
