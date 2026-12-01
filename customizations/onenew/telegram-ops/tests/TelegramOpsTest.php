@@ -184,4 +184,42 @@ final class TelegramOpsTest extends TestCase
         $this->assertTrue($handled);
         Http::assertSent(fn ($r) => ($r['chat_id'] ?? null) === 300003 && str_contains((string) ($r['text'] ?? ''), '节点与服务器状态总览'));
     }
+
+    public function test_pending_order_inline_cancel_callback_and_orders_command(): void
+    {
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => []], 200)]);
+
+        $admin = $this->makeAdmin(400004);
+        $user = $this->makeUser('order@example.com', 0);
+
+        $order = \App\Models\Order::create([
+            'user_id' => $user->id,
+            'plan_id' => 1,
+            'period' => 'month_price',
+            'trade_no' => '20261201TESTORDER001',
+            'total_amount' => 2000,
+            'type' => 1,
+            'status' => \App\Models\Order::STATUS_PENDING,
+        ]);
+
+        Http::assertSent(fn ($r) => str_contains($r->url(), '/sendMessage')
+            && ($r['reply_markup']['inline_keyboard'][0][0]['callback_data'] ?? '') === 'od:p:20261201TESTORDER001');
+
+        // /orders command lists pending order with inline keyboard
+        $this->assertTrue(TelegramOpsService::handleCommand(false, [(object) [
+            'message_type' => 'message',
+            'command' => '/orders',
+            'chat_id' => $admin->telegram_id,
+        ]]));
+
+        // Admin clicks Cancel Order inline button
+        $this->assertTrue(TelegramOpsService::handleCallbackQuery([
+            'id' => 'cb-ord-cancel',
+            'from' => ['id' => $admin->telegram_id],
+            'data' => 'od:c:20261201TESTORDER001',
+            'message' => ['chat' => ['id' => $admin->telegram_id], 'message_id' => 88],
+        ]));
+        $this->assertSame(\App\Models\Order::STATUS_CANCELLED, (int) $order->fresh()->status);
+        Http::assertSent(fn ($r) => str_contains($r->url(), '/editMessageText') && str_contains((string) ($r['text'] ?? ''), '已取消订单'));
+    }
 }
