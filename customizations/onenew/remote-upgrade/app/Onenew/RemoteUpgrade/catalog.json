@@ -1,4 +1,14 @@
 {
+  "v0.1.22": {
+    "amd64": {
+      "sha256": "64c5d044cffc306caf33041aa6243318bb55d9c2c5c3bf6b9387dd85d43cdd29",
+      "url": "https://github.com/chinahch/onenew-releases/releases/download/node-v0.1.22/onenew-node-linux-amd64.tar.gz"
+    },
+    "arm64": {
+      "sha256": "1f9334e6b7dbf8cf7bb63f38c8d217bc6aba950dad85e3d97d9764561606ba29",
+      "url": "https://github.com/chinahch/onenew-releases/releases/download/node-v0.1.22/onenew-node-linux-arm64.tar.gz"
+    }
+  },
   "v0.1.21": {
     "amd64": {
       "sha256": "af7901d12097ba2d91d301440e2083dbf5886cec754735e0929d0e82436f100a",
