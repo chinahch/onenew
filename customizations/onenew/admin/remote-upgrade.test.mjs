@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {RemoteUpgrade,upgradeEligible,upgradePayload} from './src/remote-upgrade.mjs';
+import {RemoteUpgrade,batchProgress,jobProgress,upgradeEligible,upgradePayload} from './src/remote-upgrade.mjs';
 test('only capable active older machines without live jobs are eligible',()=>{
  const m={machine_id:1,is_active:true,capable:true,online:false,version:'v0.1.11'};
  assert.equal(upgradeEligible(m,'v0.1.12'),true);
@@ -103,4 +103,30 @@ test('bulk selection is disabled without eligible nodes and is scoped to server 
  detail.find('全选可升级服务器').props.onChange({target:{checked:true}});
  assert.equal(detail.find('选择服务器 1'),undefined);
  assert.equal(detail.find('选择服务器 2').props.checked,true);
+});
+
+test('jobProgress and batchProgress map upgrade stages to progress bars accurately',async t=>{
+ assert.equal(jobProgress(null),null);
+ assert.deepEqual(jobProgress({state:'pending'}),{percent:8,tone:'wait',active:true});
+ assert.deepEqual(jobProgress({state:'verifying'}),{percent:60,tone:'info',active:true});
+ assert.deepEqual(jobProgress({state:'succeeded'}),{percent:100,tone:'ok',active:false});
+ assert.deepEqual(jobProgress({state:'rolled_back'}),{percent:100,tone:'err',active:false});
+ const summary=batchProgress([
+  upgradeMachine(1,{job:{state:'succeeded'}}),
+  upgradeMachine(2,{job:{state:'verifying'}}),
+  upgradeMachine(3,{job:{state:'pending'}}),
+  upgradeMachine(4,{job:{state:'cancelled'}}),
+ ]);
+ assert.deepEqual(summary,{total:3,percent:56,succeeded:1,running:1,pending:1,failed:0,active:true,tone:'info'});
+ const {render,nodes}=await bulkHarness(t,[
+  upgradeMachine(1,{job:{state:'succeeded',reported_version:'v0.1.16'}}),
+  upgradeMachine(2,{job:{state:'verifying',reported_version:'v0.1.15'}}),
+ ]);
+ const tree=render();
+ const bars=nodes(tree).filter(n=>n.props?.role==='progressbar');
+ assert.equal(bars.length,3);
+ assert.equal(bars[0].props['aria-valuenow'],80);
+ assert.equal(bars[1].props['aria-valuenow'],100);
+ assert.equal(bars[2].props['aria-valuenow'],60);
+ assert.match(JSON.stringify(tree),/升级总进度（1\/2 台完成）/);
 });
