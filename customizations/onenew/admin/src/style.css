@@ -59,6 +59,23 @@
 .onenew-up-pill-muted{background:hsl(var(--muted));color:hsl(var(--muted-foreground))}
 .onenew-up-sub{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;color:hsl(var(--muted-foreground))}
 .onenew-up-err{font-size:11px;color:#dc2626}
+.onenew-up-batch{padding:10px 12px;border-radius:8px;border:1px solid hsl(var(--border));background:hsl(var(--muted)/.35);display:grid;gap:6px}
+.onenew-up-batch-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px}
+.onenew-up-batch-stats{font-size:11px;color:hsl(var(--muted-foreground));font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.onenew-up-prog{display:flex;align-items:center;gap:8px}
+.onenew-up-prog-sm{max-width:210px}
+.onenew-up-prog-track{flex:1;height:7px;border-radius:999px;background:hsl(var(--muted));overflow:hidden;border:1px solid hsl(var(--border)/.6)}
+.onenew-up-prog-sm .onenew-up-prog-track{height:5px}
+.onenew-up-prog-fill{height:100%;border-radius:999px;transition:width .35s ease}
+.onenew-up-prog-info{background:#2563eb}
+.onenew-up-prog-wait{background:#60a5fa}
+.onenew-up-prog-ok{background:#10b981}
+.onenew-up-prog-warn{background:#f59e0b}
+.onenew-up-prog-err{background:#ef4444}
+.onenew-up-prog-muted{background:#94a3b8}
+.onenew-up-prog-anim{background-image:linear-gradient(45deg,rgba(255,255,255,.26) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.26) 50%,rgba(255,255,255,.26) 75%,transparent 75%,transparent);background-size:14px 14px;animation:onenew-up-stripe .9s linear infinite}
+.onenew-up-prog-pct{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;color:hsl(var(--muted-foreground));min-width:34px;text-align:right}
+@keyframes onenew-up-stripe{from{background-position:14px 0}to{background-position:0 0}}
 .onenew-up-col-act{text-align:right;white-space:nowrap}
 .onenew-up-dash{color:hsl(var(--muted-foreground))}
 .onenew-tunnel-active{border-color:#2563eb!important;background:#3b82f618!important;color:#2563eb!important;font-weight:600;box-shadow:0 0 0 2px #3b82f638}

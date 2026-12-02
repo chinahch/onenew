@@ -1,7 +1,31 @@
 const root='/api/onenew/admin/upgrades';
 const live=new Set(['pending','leased','downloading','verifying','installing','checking']);
 const states={pending:'等待服务器 / 排队',leased:'已领取',downloading:'下载中',verifying:'校验中',installing:'安装中',checking:'健康检查',succeeded:'升级成功',rolled_back:'已回滚',failed:'升级失败',expired:'已过期',cancelled:'已取消'};
+const stageProgress={pending:8,leased:20,downloading:40,verifying:60,installing:80,checking:92,succeeded:100,rolled_back:100,failed:100,expired:100,cancelled:100};
 const errors={download_failed:'官方下载失败',verification_failed:'校验失败',install_failed:'安装失败',health_failed:'健康检查失败',rollback_failed:'回滚失败，请检查服务器',interrupted:'升级被中断',journal_failed:'升级记录写入失败，请检查磁盘空间及权限',invalid_task:'任务或绑定已变化',expired:'任务已过期',unsupported:'运行环境不支持',internal_error:'升级助手错误'};
+export function jobProgress(job){
+  const state=job?.state;
+  if(!state)return null;
+  const percent=stageProgress[state]??0;
+  const tone=state==='succeeded'?'ok':state==='failed'||state==='rolled_back'||state==='expired'?'err':state==='cancelled'?'muted':state==='pending'?'wait':'info';
+  return {percent,tone,active:live.has(state)};
+}
+export function batchProgress(rows){
+  const jobs=rows.map(r=>r.job).filter(j=>j&&j.state&&j.state!=='cancelled');
+  if(!jobs.length)return null;
+  let sum=0,succeeded=0,running=0,pending=0,failed=0;
+  for(const job of jobs){
+    const info=jobProgress(job);
+    sum+=info?info.percent:0;
+    if(job.state==='succeeded')succeeded++;
+    else if(job.state==='pending')pending++;
+    else if(live.has(job.state))running++;
+    else failed++;
+  }
+  const percent=Math.round(sum/jobs.length);
+  const tone=running>0||pending>0?(failed>0?'warn':'info'):failed>0?'err':'ok';
+  return {total:jobs.length,percent,succeeded,running,pending,failed,active:running+pending>0,tone};
+}
 const parseVersion=version=>/^v\d+\.\d+\.\d+$/.test(version||'')?version.slice(1).split('.').map(Number):null;
 function compareVersions(a,b){
   for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]-b[i];
@@ -22,13 +46,14 @@ export function upgradePayload(ids,version){
   return {machine_ids,version,confirmed:true};
 }
 export function RemoteUpgrade({react:R,get,post,table,machineId}){
-  const h=R.createElement,[open,setOpen]=R.useState(false),[data,setData]=R.useState(null),[selected,setSelected]=R.useState([]),[target,setTarget]=R.useState(''),[confirm,setConfirm]=R.useState(false),[busy,setBusy]=R.useState(false),[error,setError]=R.useState('');
+  const h=R.createElement,[open,setOpen]=R.useState(false),[data,setData]=R.useState(null),[selected,setSelected]=R.useState([]),[target,setTarget]=R.useState(''),[confirm,setConfirm]=R.useState(false),[busy,setBusy]=R.useState(false),[error,setError]=R.useState(''),[sawLive,setSawLive]=R.useState(false);
   const button=(label,onClick,disabled=false,variant='default')=>h('button',{type:'button',className:`onenew-up-btn onenew-up-btn-${variant}`,onClick,disabled},label);
   const load=async(isCurrent=()=>true)=>{
     const result=await get(root,{baseURL:'/'});
     if(!isCurrent())return;
     const next=result?.data??result,versions=next.versions??[];
     setData(next);
+    if((next.machines||[]).some(m=>(!machineId||Number(m.machine_id)===Number(machineId))&&live.has(m.job?.state)))setSawLive(true);
     setTarget(old=>versions.includes(old)?old:latestVersion(versions));
   };
   R.useEffect(()=>{
@@ -41,8 +66,9 @@ export function RemoteUpgrade({react:R,get,post,table,machineId}){
     update();
     return()=>{active=false;clearTimeout(timer)};
   },[open]);
-  const show=()=>{setOpen(true);setConfirm(false);setError('');setSelected(machineId?[Number(machineId)]:(table?.getSelectedRowModel?.().rows||[]).map(row=>Number(row.original.id)))};
+  const show=()=>{setOpen(true);setConfirm(false);setError('');setSawLive(false);setSelected(machineId?[Number(machineId)]:(table?.getSelectedRowModel?.().rows||[]).map(row=>Number(row.original.id)))};
   const rows=(data?.machines||[]).filter(row=>!machineId||Number(row.machine_id)===Number(machineId));
+  const summary=batchProgress(rows);
   const chosen=rows.filter(row=>selected.includes(row.machine_id));
   const selectable=rows.filter(row=>upgradeEligible(row,target));
   const bulkRows=selectable.slice(0,100);
@@ -50,20 +76,26 @@ export function RemoteUpgrade({react:R,get,post,table,machineId}){
   const partiallySelected=!allSelected&&chosen.length>0;
   const toggleAll=checked=>{setConfirm(false);setSelected(checked?bulkRows.map(row=>row.machine_id):[])};
   const eligible=chosen.length>0&&chosen.length<=100&&chosen.every(row=>upgradeEligible(row,target));
-  const run=async()=>{setBusy(true);setError('');try{await post(root,upgradePayload(chosen.map(row=>row.machine_id),target),{baseURL:'/'});setConfirm(false);setSelected([]);await load()}catch{setError('创建失败：请刷新并确认服务器已有助手、版本可升级且没有进行中的任务')}finally{setBusy(false)}};
+  const run=async()=>{setBusy(true);setError('');try{await post(root,upgradePayload(chosen.map(row=>row.machine_id),target),{baseURL:'/'});setSawLive(true);setConfirm(false);setSelected([]);await load()}catch{setError('创建失败：请刷新并确认服务器已有助手、版本可升级且没有进行中的任务')}finally{setBusy(false)}};
   const cancel=async id=>{setBusy(true);try{await post(`${root}/${id}/cancel`,{}, {baseURL:'/'});await load()}catch{setError('任务已开始或状态已变化，无法取消')}finally{setBusy(false)}};
   if(!open)return h('button',{type:'button',className:machineId?'onenew-resource-button':'onenew-up-trigger',onClick:show},machineId?'远程升级':'服务器升级');
   const onlineCount=rows.filter(r=>r.capable&&r.online).length;
+  const progressBar=(info,compact=false)=>h('div',{className:`onenew-up-prog ${compact?'onenew-up-prog-sm':''}`,role:'progressbar','aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':info.percent},
+    h('div',{className:'onenew-up-prog-track'},
+      h('div',{className:`onenew-up-prog-fill onenew-up-prog-${info.tone} ${info.active?'onenew-up-prog-anim':''}`,style:{width:`${info.percent}%`}})),
+    h('span',{className:'onenew-up-prog-pct'},`${info.percent}%`));
   const statusBadge=row=>{
     if(!row.capable)return h('span',{className:'onenew-up-pill onenew-up-pill-warn'},'需先安装助手');
     const jobState=row.job?.state;
     const tone=jobState==='succeeded'?'ok':jobState==='failed'||jobState==='rolled_back'||jobState==='expired'?'err':live.has(jobState)?'info':upgradeEligible(row,target)?'info':'muted';
     const label=row.job?(states[jobState]||'未知状态'):(upgradeEligible(row,target)?'可升级':'已是当前或更新版本');
+    const prog=jobProgress(row.job);
     return h('div',{className:'onenew-up-status-cell'},
       h('div',{className:'onenew-up-status-row'},
         h('span',{className:`onenew-up-dot ${row.online?'onenew-up-dot-on':'onenew-up-dot-off'}`}),
         h('span',{className:'onenew-up-agent'},row.online?'助手在线':'助手离线'),
         h('span',{className:`onenew-up-pill onenew-up-pill-${tone}`},label)),
+      prog&&progressBar(prog,true),
       row.job?.reported_version&&h('div',{className:'onenew-up-sub'},`实际结果版本 ${row.job.reported_version}`),
       row.job?.error_code&&h('div',{className:'onenew-up-err'},errors[row.job.error_code]||'升级失败'));
   };
@@ -86,6 +118,16 @@ export function RemoteUpgrade({react:R,get,post,table,machineId}){
               button('清空选择',()=>toggleAll(false),busy||chosen.length===0,'ghost'),
               !confirm&&button(`升级已选 ${chosen.length} 台`,()=>setConfirm(true),busy||!eligible,'primary'))),
           !target&&h('p',{className:'onenew-up-tip'},'暂无已验证的官方升级版本。'),
+          summary&&(summary.active||sawLive)&&h('div',{className:'onenew-up-batch','aria-label':'升级总进度'},
+            h('div',{className:'onenew-up-batch-head'},
+              h('strong',null,`升级总进度（${summary.succeeded}/${summary.total} 台完成）`),
+              h('span',{className:'onenew-up-batch-stats'},[
+                summary.running>0&&`进行中 ${summary.running}`,
+                summary.pending>0&&`排队 ${summary.pending}`,
+                summary.succeeded>0&&`成功 ${summary.succeeded}`,
+                summary.failed>0&&`异常 ${summary.failed}`
+              ].filter(Boolean).join(' · '))),
+            progressBar(summary,false)),
           selectable.length>100&&h('p',{className:'onenew-up-tip'},'每批最多 100 台；全选将选择列表中前 100 台可升级服务器。'),
           confirm&&h('div',{className:'onenew-up-confirm',role:'alertdialog','aria-label':'确认服务器升级'},
             h('div',{className:'onenew-up-confirm-title'},`确认将 ${chosen.length} 台服务器升级到 ${target}？`),
