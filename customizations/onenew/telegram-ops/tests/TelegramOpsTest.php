@@ -153,7 +153,22 @@ final class TelegramOpsTest extends TestCase
         Artisan::call('onenew:check-health-alerts');
         Http::assertNotSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点异常告警'));
 
-        // 2nd distinct failed probe: node fault streak=2 -> node fault alert fires!
+        // 2nd distinct failed probe: node fault streak=2 (still below threshold=3)
+        $store->save([
+            'id' => (string) Str::uuid(),
+            'node_id' => $server->id,
+            'machine_id' => $machine->id,
+            'state' => 'failed',
+            'health_state' => 'node_fault',
+            'error_code' => 'transport_failed',
+            'created_at' => now()->timestamp - 4,
+            'finished_at' => now()->timestamp - 3,
+            'expires_at' => now()->timestamp + 60,
+        ]);
+        Artisan::call('onenew:check-health-alerts');
+        Http::assertNotSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点异常告警'));
+
+        // 3rd distinct failed probe: node fault streak=3 -> node fault alert fires!
         $store->save([
             'id' => (string) Str::uuid(),
             'node_id' => $server->id,
@@ -184,6 +199,15 @@ final class TelegramOpsTest extends TestCase
         Artisan::call('onenew:check-health-alerts');
         Http::assertSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '服务器恢复在线'));
         Http::assertSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点恢复在线'));
+
+        // /history command shows recorded fault & recovery entries
+        $admin = $this->makeAdmin(300099);
+        $this->assertTrue(TelegramOpsService::handleCommand(false, [(object) [
+            'message_type' => 'message',
+            'command' => '/history',
+            'chat_id' => $admin->telegram_id,
+        ]]));
+        Http::assertSent(fn ($r) => ($r['chat_id'] ?? null) === 300099 && str_contains((string) ($r['text'] ?? ''), '最近告警历史') && str_contains((string) ($r['text'] ?? ''), 'HK-VLESS'));
     }
 
     public function test_nodes_command_returns_summary_for_admin(): void
