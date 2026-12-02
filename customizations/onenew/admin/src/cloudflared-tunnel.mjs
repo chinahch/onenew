@@ -37,12 +37,15 @@ function renderTunnelProgress(h,job,nowSec){
 }
 
 let activeTunnelMachineId=null;
+let activeTunnelUnmountedAt=0;
 const tunnelDrafts=new Map();
 
 export function CloudflaredTunnel({react:R,get,post,machineId,machineName,tunnelActive=false}){
   const h=R.createElement;
   const mid=Number(machineId);
-  const [open,setOpen]=R.useState(activeTunnelMachineId===mid);
+  const shouldRestore=activeTunnelMachineId===mid&&(!activeTunnelUnmountedAt||Date.now()-activeTunnelUnmountedAt<3000);
+  if(activeTunnelMachineId===mid&&!shouldRestore)activeTunnelMachineId=null;
+  const [open,setOpen]=R.useState(shouldRestore);
   const [data,setData]=R.useState(null);
   const [token,setToken]=R.useState(tunnelDrafts.get(mid)??'');
   const [busy,setBusy]=R.useState(false);
@@ -52,8 +55,8 @@ export function CloudflaredTunnel({react:R,get,post,machineId,machineName,tunnel
   const dialog=R.useRef(null);
   const unmounting=R.useRef(false);
 
-  const openModal=()=>{activeTunnelMachineId=mid;setOpen(true);setError('');setNotice('')};
-  const closeModal=()=>{if(activeTunnelMachineId===mid)activeTunnelMachineId=null;tunnelDrafts.delete(mid);setOpen(false)};
+  const openModal=()=>{activeTunnelMachineId=mid;activeTunnelUnmountedAt=0;setOpen(true);setError('');setNotice('')};
+  const closeModal=()=>{if(activeTunnelMachineId===mid){activeTunnelMachineId=null;activeTunnelUnmountedAt=0}tunnelDrafts.delete(mid);setOpen(false)};
 
   const load=async(isCurrent=()=>true)=>{
     const res=await get(`${root}/${mid}`,{baseURL:'/'});
@@ -67,8 +70,9 @@ export function CloudflaredTunnel({react:R,get,post,machineId,machineName,tunnel
   R.useEffect(()=>{
     if(!open)return;
     unmounting.current=false;
+    activeTunnelUnmountedAt=0;
     if(dialog.current&&!dialog.current.open)dialog.current.showModal?.();
-    return()=>{unmounting.current=true;dialog.current?.close?.()};
+    return()=>{unmounting.current=true;if(activeTunnelMachineId===mid)activeTunnelUnmountedAt=Date.now();dialog.current?.close?.()};
   },[open]);
 
   R.useEffect(()=>{
@@ -152,7 +156,7 @@ export function CloudflaredTunnel({react:R,get,post,machineId,machineName,tunnel
           renderTunnelProgress(h,job,nowSec),
           h('label',{className:'onenew-field'},
             h('span',null,'Cloudflare Tunnel Token（支持直接粘贴 cloudflared service install 命令）'),
-            h('input',{type:'password',autoComplete:'off',spellCheck:false,'aria-label':'Cloudflare Tunnel Token',placeholder:'eyJhIjoi...',value:token,disabled:busy||!data.capable||activeJob,onChange:e=>{setToken(e.target.value);tunnelDrafts.set(mid,e.target.value)}})),
+            h('input',{type:'text',className:'onenew-secret-input',name:'onenew-cf-tunnel-token',autoComplete:'off',spellCheck:false,'data-lpignore':'true','data-1p-ignore':'true','data-bwignore':'true','aria-label':'Cloudflare Tunnel Token',placeholder:'eyJhIjoi...',value:token,disabled:busy||!data.capable||activeJob,onChange:e=>{setToken(e.target.value);tunnelDrafts.set(mid,e.target.value)}})),
           h('div',{className:'onenew-tunnel-actions'},
             h('button',{type:'button',className:'onenew-up-btn onenew-up-btn-primary',disabled:busy||!data.capable||activeJob||!token.trim(),onClick:()=>submit('install')},busy?'正在下发…':'安装 / 更新 Token'),
             h('button',{type:'button',className:'onenew-up-btn',disabled:busy||!data.capable||activeJob||!data.installed,onClick:()=>submit('restart')},'重启服务'),
