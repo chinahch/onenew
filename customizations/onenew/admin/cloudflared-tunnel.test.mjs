@@ -37,6 +37,10 @@ test('CloudflaredTunnel modal loads state and submits validated install payload'
 
   const tok='eyJhIjoi'+'AbCdEf0123456789'.repeat(4)+'==';
   const input=visit(tree).find(n=>n.props['aria-label']==='Cloudflare Tunnel Token');
+  assert.equal(input.props.type,'text');
+  assert.equal(input.props['data-lpignore'],'true');
+  assert.equal(input.props.autoComplete,'off');
+  assert.match(input.props.className,/onenew-secret-input/);
   input.props.onChange({target:{value:`sudo cloudflared service install ${tok}`}});
   tree=render();
   await btn(tree,'安装 / 更新 Token').props.onClick();

@@ -76,6 +76,7 @@
 .onenew-up-prog-anim{background-image:linear-gradient(45deg,rgba(255,255,255,.26) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.26) 50%,rgba(255,255,255,.26) 75%,transparent 75%,transparent);background-size:14px 14px;animation:onenew-up-stripe .9s linear infinite}
 .onenew-up-prog-pct{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;color:hsl(var(--muted-foreground));min-width:34px;text-align:right}
 @keyframes onenew-up-stripe{from{background-position:14px 0}to{background-position:0 0}}
+.onenew-secret-input{-webkit-text-security:disc}
 .onenew-up-col-act{text-align:right;white-space:nowrap}
 .onenew-up-dash{color:hsl(var(--muted-foreground))}
 .onenew-tunnel-active{border-color:#2563eb!important;background:#3b82f618!important;color:#2563eb!important;font-weight:600;box-shadow:0 0 0 2px #3b82f638}
