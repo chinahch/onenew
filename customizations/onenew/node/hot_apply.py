@@ -241,6 +241,7 @@ func listenerTopologyChanged(previous, next *model.NodeSpec) bool {
                 raise ValueError('XHTTP H3 UDP socket ownership anchor changed')
             hub = hub.replace(old, new)
         hub_file.write_text(hub, encoding='utf-8', newline='\n')
+    patch_xhttp_client_lifecycle(source)
     for package in ['machine', 'service']:
         (source / f'internal/{package}/onenew_hot_apply_test.go').write_bytes((here / f'hot_apply_{package}_test.go').read_bytes())
     manifest_file = source / 'build-source.json'
@@ -256,6 +257,180 @@ func listenerTopologyChanged(previous, next *model.NodeSpec) bool {
                      'hot_apply_service_test.go', 'listener_lifecycle_test.go']
     }
     manifest_file.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+
+def patch_xhttp_client_lifecycle(source):
+    """Evict and close XHTTP client transports (and H3 UDP sockets) when an outbound handler closes."""
+    mem_file = source / '.onenew-xray-core/transport/internet/memory_settings.go'
+    mem = mem_file.read_text(encoding='utf-8')
+    if 'CloseMemoryStreamConfig' not in mem:
+        old_imp = 'import (\n\t"github.com/xtls/xray-core/common/net"\n'
+        new_imp = 'import (\n\t"sync"\n\n\t"github.com/xtls/xray-core/common/net"\n'
+        if mem.count(old_imp) != 1:
+            raise ValueError('MemoryStreamConfig import anchor changed')
+        mem = mem.replace(old_imp, new_imp, 1)
+        mem = mem.rstrip('\n') + '''
+
+var (
+\tmemoryStreamClosersMu sync.RWMutex
+\tmemoryStreamClosers   []func(*MemoryStreamConfig)
+)
+
+func RegisterMemoryStreamCloser(fn func(*MemoryStreamConfig)) {
+\tif fn == nil {
+\t\treturn
+\t}
+\tmemoryStreamClosersMu.Lock()
+\tmemoryStreamClosers = append(memoryStreamClosers, fn)
+\tmemoryStreamClosersMu.Unlock()
+}
+
+func CloseMemoryStreamConfig(mss *MemoryStreamConfig) {
+\tif mss == nil {
+\t\treturn
+\t}
+\tif mss.DownloadSettings != nil && mss.DownloadSettings != mss {
+\t\tCloseMemoryStreamConfig(mss.DownloadSettings)
+\t}
+\tmemoryStreamClosersMu.RLock()
+\tclosers := make([]func(*MemoryStreamConfig), len(memoryStreamClosers))
+\tcopy(closers, memoryStreamClosers)
+\tmemoryStreamClosersMu.RUnlock()
+\tfor _, fn := range closers {
+\t\tfn(mss)
+\t}
+}
+'''
+        mem_file.write_text(mem, encoding='utf-8', newline='\n')
+
+    handler_file = source / '.onenew-xray-core/app/proxyman/outbound/handler.go'
+    handler = handler_file.read_text(encoding='utf-8')
+    if 'CloseMemoryStreamConfig' not in handler:
+        old_close = 'func (h *Handler) Close() error {\n\tcommon.Close(h.mux)\n\tcommon.Close(h.proxy)\n\treturn nil\n}'
+        new_close = 'func (h *Handler) Close() error {\n\tcommon.Close(h.mux)\n\tcommon.Close(h.proxy)\n\tinternet.CloseMemoryStreamConfig(h.streamSettings)\n\treturn nil\n}'
+        if handler.count(old_close) != 1:
+            raise ValueError('Outbound Handler Close anchor changed')
+        handler_file.write_text(handler.replace(old_close, new_close, 1), encoding='utf-8', newline='\n')
+
+    client_file = source / '.onenew-xray-core/transport/internet/splithttp/client.go'
+    client = client_file.read_text(encoding='utf-8')
+    if 'func (c *DefaultDialerClient) Close()' not in client:
+        old_struct = '\tuploadRawPool  *sync.Pool\n\tdialUploadConn func(ctxInner context.Context) (net.Conn, error)\n}'
+        new_struct = '\tuploadRawPool  *sync.Pool\n\tdialUploadConn func(ctxInner context.Context) (net.Conn, error)\n\tcloseMu        sync.Mutex\n\tcloseFuncs     []func()\n}'
+        if client.count(old_struct) != 1:
+            raise ValueError('XHTTP DefaultDialerClient struct anchor changed')
+        client = client.replace(old_struct, new_struct, 1)
+        old_isclosed = 'func (c *DefaultDialerClient) IsClosed() bool {\n\treturn c.closed\n}'
+        new_isclosed = '''func (c *DefaultDialerClient) IsClosed() bool {
+\tc.closeMu.Lock()
+\tclosed := c.closed
+\tc.closeMu.Unlock()
+\treturn closed
+}
+
+func (c *DefaultDialerClient) addCloser(fn func()) {
+\tif fn == nil {
+\t\treturn
+\t}
+\tc.closeMu.Lock()
+\tif c.closed {
+\t\tc.closeMu.Unlock()
+\t\tfn()
+\t\treturn
+\t}
+\tc.closeFuncs = append(c.closeFuncs, fn)
+\tc.closeMu.Unlock()
+}
+
+func (c *DefaultDialerClient) Close() {
+\tc.closeMu.Lock()
+\tc.closed = true
+\tfns := c.closeFuncs
+\tc.closeFuncs = nil
+\tc.closeMu.Unlock()
+\tfor _, fn := range fns {
+\t\tfn()
+\t}
+}'''
+        if client.count(old_isclosed) != 1:
+            raise ValueError('XHTTP DefaultDialerClient IsClosed anchor changed')
+        client_file.write_text(client.replace(old_isclosed, new_isclosed, 1), encoding='utf-8', newline='\n')
+
+    mux_file = source / '.onenew-xray-core/transport/internet/splithttp/mux.go'
+    mux = mux_file.read_text(encoding='utf-8')
+    if 'func (m *XmuxManager) Close()' not in mux:
+        mux = mux.rstrip('\n') + '''
+
+func (m *XmuxManager) Close() {
+\tclients := m.xmuxClients
+\tm.xmuxClients = nil
+\tfor _, xmuxClient := range clients {
+\t\tif xmuxClient == nil {
+\t\t\tcontinue
+\t\t}
+\t\tif closer, ok := xmuxClient.XmuxConn.(interface{ Close() }); ok {
+\t\t\tcloser.Close()
+\t\t}
+\t}
+}
+'''
+        mux_file.write_text(mux, encoding='utf-8', newline='\n')
+
+    dialer_file = source / '.onenew-xray-core/transport/internet/splithttp/dialer.go'
+    dialer = dialer_file.read_text(encoding='utf-8')
+    if 'closeStreamDialers' not in dialer:
+        replacements = [
+            ('\tvar transport http.RoundTripper\n',
+             '\tclient := &DefaultDialerClient{\n\t\ttransportConfig: transportConfig,\n\t\thttpVersion:     httpVersion,\n\t\tuploadRawPool:   &sync.Pool{},\n\t\tdialUploadConn:  dialContext,\n\t}\n\n\tvar transport http.RoundTripper\n'),
+            ('\t\ttransport = &http3.Transport{\n',
+             '\t\th3Transport := &http3.Transport{\n'),
+            ('\t\t\t\tquicConn, err := quic.DialEarly(ctx, udpConn, udpAddr, tlsCfg, cfg)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn nil, err\n\t\t\t\t}\n',
+             '\t\t\t\tquicConn, err := quic.DialEarly(ctx, udpConn, udpAddr, tlsCfg, cfg)\n\t\t\t\tif err != nil {\n\t\t\t\t\t_ = udpConn.Close()\n\t\t\t\t\t_ = conn.Close()\n\t\t\t\t\treturn nil, err\n\t\t\t\t}\n\t\t\t\tclient.addCloser(func() {\n\t\t\t\t\t_ = quicConn.CloseWithError(0, "")\n\t\t\t\t\t_ = udpConn.Close()\n\t\t\t\t\t_ = conn.Close()\n\t\t\t\t})\n'),
+            ('\t\t\t\treturn quicConn, nil\n\t\t\t},\n\t\t}\n',
+             '\t\t\t\treturn quicConn, nil\n\t\t\t},\n\t\t}\n\t\ttransport = h3Transport\n\t\tclient.addCloser(func() { _ = h3Transport.Close() })\n'),
+            ('\t\ttransport = &http2.Transport{\n\t\t\tDialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {\n\t\t\t\treturn dialContext(ctxInner)\n\t\t\t},\n\t\t\tIdleConnTimeout: net.ConnIdleTimeout,\n\t\t\tReadIdleTimeout: keepAlivePeriod,\n\t\t}\n',
+             '\t\th2Transport := &http2.Transport{\n\t\t\tDialTLSContext: func(ctxInner context.Context, network string, addr string, cfg *gotls.Config) (net.Conn, error) {\n\t\t\t\treturn dialContext(ctxInner)\n\t\t\t},\n\t\t\tIdleConnTimeout: net.ConnIdleTimeout,\n\t\t\tReadIdleTimeout: keepAlivePeriod,\n\t\t}\n\t\ttransport = h2Transport\n\t\tclient.addCloser(func() { h2Transport.CloseIdleConnections() })\n'),
+            ('\t\ttransport = &http.Transport{\n\t\t\tDialTLSContext:  httpDialContext,\n\t\t\tDialContext:     httpDialContext,\n\t\t\tIdleConnTimeout: net.ConnIdleTimeout,\n\t\t\t// chunked transfer download with KeepAlives is buggy with\n\t\t\t// http.Client and our custom dial context.\n\t\t\tDisableKeepAlives: true,\n\t\t}\n',
+             '\t\th1Transport := &http.Transport{\n\t\t\tDialTLSContext:  httpDialContext,\n\t\t\tDialContext:     httpDialContext,\n\t\t\tIdleConnTimeout: net.ConnIdleTimeout,\n\t\t\t// chunked transfer download with KeepAlives is buggy with\n\t\t\t// http.Client and our custom dial context.\n\t\t\tDisableKeepAlives: true,\n\t\t}\n\t\ttransport = h1Transport\n\t\tclient.addCloser(func() { h1Transport.CloseIdleConnections() })\n'),
+            ('\tclient := &DefaultDialerClient{\n\t\ttransportConfig: transportConfig,\n\t\tclient: &http.Client{\n\t\t\tTransport: transport,\n\t\t},\n\t\thttpVersion:    httpVersion,\n\t\tuploadRawPool:  &sync.Pool{},\n\t\tdialUploadConn: dialContext,\n\t}\n\n\treturn client',
+             '\tclient.client = &http.Client{\n\t\tTransport: transport,\n\t}\n\n\treturn client'),
+            ('func init() {\n\tcommon.Must(internet.RegisterTransportDialer(protocolName, Dial))\n}',
+             '''func closeStreamDialers(mss *internet.MemoryStreamConfig) {
+\tif mss == nil {
+\t\treturn
+\t}
+\tglobalDialerAccess.Lock()
+\tvar managers []*XmuxManager
+\tfor key, mgr := range globalDialerMap {
+\t\tif key.MemoryStreamConfig == mss {
+\t\t\tdelete(globalDialerMap, key)
+\t\t\tmanagers = append(managers, mgr)
+\t\t}
+\t}
+\tglobalDialerAccess.Unlock()
+\tfor _, mgr := range managers {
+\t\tif mgr != nil {
+\t\t\tmgr.Close()
+\t\t}
+\t}
+}
+
+func GlobalDialerCount() int {
+\tglobalDialerAccess.Lock()
+\tdefer globalDialerAccess.Unlock()
+\treturn len(globalDialerMap)
+}
+
+func init() {
+\tcommon.Must(internet.RegisterTransportDialer(protocolName, Dial))
+\tinternet.RegisterMemoryStreamCloser(closeStreamDialers)
+}'''),
+        ]
+        for old, new in replacements:
+            if dialer.count(old) != 1:
+                raise ValueError(f'XHTTP dialer lifecycle anchor changed: {old[:60]!r}')
+            dialer = dialer.replace(old, new, 1)
+        dialer_file.write_text(dialer, encoding='utf-8', newline='\n')
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
