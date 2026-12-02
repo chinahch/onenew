@@ -14,7 +14,7 @@ final class CheckHealthAlerts extends Command
     protected $description = 'Send Telegram alerts when nodes or machines become unhealthy or recover';
 
     private const TTL = 86400 * 7;
-    private const FAULT_THRESHOLD = 2;
+    private const FAULT_THRESHOLD = 3;
 
     public function handle(ProbeStore $store): int
     {
@@ -45,6 +45,12 @@ final class CheckHealthAlerts extends Command
                         . "🖥 服务器：<b>{$name}</b> (SID:{$m->id})\n"
                         . "⏱ 已离线：约 {$mins} 分钟"
                     );
+                    TelegramOpsService::recordAlertHistory($store, [
+                        'ts' => $now,
+                        'kind' => 'machine_offline',
+                        'target' => "{$m->name} (SID:{$m->id})",
+                        'detail' => "已离线约 {$mins} 分钟",
+                    ]);
                     $cache->put($stateKey, 'offline', self::TTL);
                 }
             } elseif ($status === 'online') {
@@ -55,12 +61,18 @@ final class CheckHealthAlerts extends Command
                         . "━━━━━━━━━━━━━━━━\n"
                         . "🖥 服务器：<b>{$name}</b> (SID:{$m->id})"
                     );
+                    TelegramOpsService::recordAlertHistory($store, [
+                        'ts' => $now,
+                        'kind' => 'machine_online',
+                        'target' => "{$m->name} (SID:{$m->id})",
+                        'detail' => '',
+                    ]);
                 }
                 $cache->put($stateKey, 'online', self::TTL);
             }
         }
 
-        // 2. Node health fault / recovery alerts (debounced by 2 consecutive checks)
+        // 2. Node health fault / recovery alerts (debounced by 3 consecutive checks)
         $servers = Server::where('enabled', true)->where('show', true)->orderBy('id')->get();
         $probes = $store->latestMany($servers->pluck('id')->all());
         $faultLabels = [
@@ -115,6 +127,19 @@ final class CheckHealthAlerts extends Command
                         . '🖥 服务器：' . TelegramOpsService::escapeHtml($mName) . "\n"
                         . "❗ 状态：<b>{$faultLabels[$hs]}</b>{$landingLine}{$errLine}"
                     );
+                    $parts = [$faultLabels[$hs]];
+                    if ($failedLandings !== []) {
+                        $parts[] = '落地: ' . implode(', ', array_filter($failedLandings));
+                    }
+                    if ($err !== '') {
+                        $parts[] = $err;
+                    }
+                    TelegramOpsService::recordAlertHistory($store, [
+                        'ts' => $now,
+                        'kind' => 'node_fault',
+                        'target' => "#{$s->id} {$s->name} ({$mName})",
+                        'detail' => implode(' · ', $parts),
+                    ]);
                     $cache->put($stateKey, 'fault', self::TTL);
                 }
             } elseif ($hs === 'online') {
@@ -130,6 +155,12 @@ final class CheckHealthAlerts extends Command
                         . "📡 节点：<b>#" . $s->id . ' ' . TelegramOpsService::escapeHtml((string) $s->name) . "</b>\n"
                         . '🖥 服务器：' . TelegramOpsService::escapeHtml($mName)
                     );
+                    TelegramOpsService::recordAlertHistory($store, [
+                        'ts' => $now,
+                        'kind' => 'node_online',
+                        'target' => "#{$s->id} {$s->name} ({$mName})",
+                        'detail' => '',
+                    ]);
                 }
                 $cache->put($stateKey, 'online', self::TTL);
             }

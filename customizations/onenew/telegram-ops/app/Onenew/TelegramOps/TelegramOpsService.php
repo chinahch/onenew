@@ -375,7 +375,7 @@ final class TelegramOpsService
             return $handled;
         }
         $cmd = strtolower((string) ($msg->command ?? ''));
-        if (!in_array($cmd, ['/nodes', '/energy', '/orders'], true)) {
+        if (!in_array($cmd, ['/nodes', '/energy', '/orders', '/history'], true)) {
             return $handled;
         }
         $chatId = (int) ($msg->chat_id ?? 0);
@@ -390,6 +390,11 @@ final class TelegramOpsService
 
         if ($cmd === '/nodes') {
             self::sendHtml($chatId, self::buildNodesSummaryHtml());
+            return true;
+        }
+
+        if ($cmd === '/history') {
+            self::sendHtml($chatId, self::buildAlertHistoryHtml(app(ProbeStore::class)));
             return true;
         }
 
@@ -446,6 +451,46 @@ final class TelegramOpsService
             self::sendHtml($chatId, $html, self::energyKeyboard((string) $row->id));
         }
         return true;
+    }
+
+    public static function recordAlertHistory(ProbeStore $store, array $entry): void
+    {
+        $cache = $store->cache();
+        $list = $cache->get('onenew:tg_alert:history', []);
+        if (!is_array($list)) {
+            $list = [];
+        }
+        array_unshift($list, $entry);
+        $list = array_slice($list, 0, 50);
+        $cache->put('onenew:tg_alert:history', $list, 86400 * 7);
+    }
+
+    public static function buildAlertHistoryHtml(ProbeStore $store): string
+    {
+        $list = $store->cache()->get('onenew:tg_alert:history', []);
+        if (!is_array($list) || $list === []) {
+            return "📜 <b>最近告警历史</b>\n━━━━━━━━━━━━━━━━\n暂无异常或恢复记录（保留最近 7 天 / 50 条）。";
+        }
+        $icons = [
+            'node_fault' => '🔴',
+            'node_online' => '🟢',
+            'machine_offline' => '⚠️',
+            'machine_online' => '✅',
+        ];
+        $lines = [];
+        foreach (array_slice($list, 0, 15) as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $ts = (int) ($item['ts'] ?? 0);
+            $time = $ts > 0 ? date('m-d H:i', $ts + 8 * 3600) : '--:--';
+            $icon = $icons[$item['kind'] ?? ''] ?? '•';
+            $target = self::escapeHtml((string) ($item['target'] ?? ''));
+            $detail = trim((string) ($item['detail'] ?? ''));
+            $detailText = $detail !== '' ? ' — <code>' . self::escapeHtml($detail) . '</code>' : '';
+            $lines[] = "{$icon} <code>{$time}</code> <b>{$target}</b>{$detailText}";
+        }
+        return "📜 <b>最近告警历史（最新 " . count($lines) . " 条）</b>\n━━━━━━━━━━━━━━━━\n" . implode("\n", $lines);
     }
 
     public static function buildNodesSummaryHtml(): string
