@@ -201,13 +201,13 @@ final class TelegramOpsTest extends TestCase
         Http::assertSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), '节点恢复在线'));
 
         // /history command shows recorded fault & recovery entries
-        $admin = $this->makeAdmin(300099);
+        $admin = User::where('is_admin', 1)->firstOrFail();
         $this->assertTrue(TelegramOpsService::handleCommand(false, [(object) [
             'message_type' => 'message',
             'command' => '/history',
             'chat_id' => $admin->telegram_id,
         ]]));
-        Http::assertSent(fn ($r) => ($r['chat_id'] ?? null) === 300099 && str_contains((string) ($r['text'] ?? ''), '最近告警历史') && str_contains((string) ($r['text'] ?? ''), 'HK-VLESS'));
+        Http::assertSent(fn ($r) => ($r['chat_id'] ?? null) === (int) $admin->telegram_id && str_contains((string) ($r['text'] ?? ''), '最近告警历史') && str_contains((string) ($r['text'] ?? ''), 'HK-VLESS'));
     }
 
     public function test_nodes_command_returns_summary_for_admin(): void
