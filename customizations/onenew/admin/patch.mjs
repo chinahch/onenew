@@ -151,5 +151,10 @@ export function patchBundle(source,runtime){
   if(shellStart<0||shellEnd<0)throw new Error('已认证管理布局锚点不存在');
   const shell=replaceOnce(source.slice(shellStart,shellEnd),'children:Q.jsx(vg,{})})]})','children:Q.jsx(vg,{})}),Q.jsx(OnenewAdmin.AiLauncher,{react:H,get:IL,post:RL,Link:jg,useLocation:ig})]})');
   source=source.slice(0,shellStart)+shell+source.slice(shellEnd);
+  source=replaceOnce(source,'[v,b]=H.useState(!1),[y,x]=H.useState(!1),{isPluginEnabled:w}=','[v,b]=H.useState(!1),[y,x]=H.useState(!1),[onenewDel,onenewSetDel]=H.useState(!1),{isPluginEnabled:w}=');
+  source=replaceOnce(source,'Q.jsxs($st,{onClick:()=>b(!0),className:"text-red-600 focus:text-red-600",children:[i("actions.batch_ban"),Q.jsx("span",{className:"selected"===c?"ml-2 animate-pulse font-mono text-[10px] opacity-80":"ml-2 font-mono text-[10px] opacity-80",children:u})]})',
+    'Q.jsxs($st,{onClick:()=>b(!0),className:"text-red-600 focus:text-red-600",children:[i("actions.batch_ban"),Q.jsx("span",{className:"selected"===c?"ml-2 animate-pulse font-mono text-[10px] opacity-80":"ml-2 font-mono text-[10px] opacity-80",children:u})]}),Q.jsx(OnenewAdmin.BatchUserDeleteItem,{react:H,MenuItem:$st,ids:l,onOpen:()=>onenewSetDel(!0)})');
+  source=replaceOnce(source,'children:i(y?"actions.confirm_ban.banning":"actions.confirm_ban.confirm")})]})]})})',
+    'children:i(y?"actions.confirm_ban.banning":"actions.confirm_ban.confirm")})]})]})}),Q.jsx(OnenewAdmin.BatchUserDeleteDialog,{react:H,post:RL,ids:l,open:onenewDel,onClose:()=>onenewSetDel(!1),onSuccess:t,toast:r,resetSelection:()=>e.resetRowSelection()})');
   return runtime+'\n'+source;
 }
