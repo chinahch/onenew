@@ -65,6 +65,6 @@ export function LandingEditor({react:React,outbounds,routes,setOutbounds,setRout
       h('p',{className:'onenew-help'},'预览含代理凭据，仅在当前浏览器生成。尚未保存到节点。'),
       h('details',{open:true},h('summary',null,'出口与原生路由 JSON'),h('pre',null,JSON.stringify({custom_outbounds:preview.outbounds,custom_routes:preview.routes},null,2))),
       h('button',{type:'button',className:'onenew-button',onClick:stage,disabled:applied},applied?'已写入本次草稿':'确认使用此预览')),
-    h(LandingProbe,{react:React,nodeId,machineId,core,outbound:probeOutbound,post,get}),
+    h(LandingProbe,{react:React,nodeId,machineId,core,outbound:probeOutbound,clockSkew:actualMetrics?.clock_skew_seconds??null,post,get}),
     h('p',{className:'onenew-help',role:applied?'status':undefined},applied?'已更新弹窗草稿。点击下方“保存”提交；点击“取消”放弃。':existing.hasSaved?'已有配置可直接保存；填写新链接后可生成替换预览。取消弹窗不会提交本次草稿。':'先生成预览并确认使用，再点击下方“保存”。取消弹窗不会提交本次草稿。'));
 }

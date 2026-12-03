@@ -12,11 +12,19 @@ class ExitProbeController extends Controller
 {
     public function runtime(string $node)
     {
-        $record = Server::findOrFail((int) $node);
+        $record = Server::with('machine')->findOrFail((int) $node);
         $metrics = $record->metrics ?? [];
         return response()->json(['node_id' => (int) $record->id, 'machine_id' => (int) $record->machine_id,
             'kernel_type' => $metrics['kernel_type'] ?? null, 'onenew_runtime' => ($metrics['onenew_runtime'] ?? false) === true,
-            'updated_at' => $metrics['updated_at'] ?? null])->header('Cache-Control', 'no-store');
+            'updated_at' => $metrics['updated_at'] ?? null,
+            'clock_skew_seconds' => self::machineClockSkew($record->machine)])->header('Cache-Control', 'no-store');
+    }
+    public static function machineClockSkew(?ServerMachine $machine): ?int
+    {
+        if (!$machine || !is_numeric($machine->last_seen_at)) return null;
+        $load = is_array($machine->load_status) ? $machine->load_status : json_decode((string) ($machine->load_status ?? ''), true);
+        if (!is_array($load) || !is_numeric($load['updated_at'] ?? null)) return null;
+        return (int) round((float) $load['updated_at'] - (float) $machine->last_seen_at);
     }
     public function create(Request $request, ExitProbeService $service)
     {

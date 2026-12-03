@@ -117,4 +117,13 @@ class ExitProbeTest extends TestCase
         }
         $this->postJson('/api/onenew/admin/exit-probes',$this->draft($machine))->assertOk();
     }
+    public function test_runtime_and_probe_expose_machine_clock_skew_seconds(): void
+    {
+        [$machine,$admin]=$this->fixture();Sanctum::actingAs($admin);
+        $node=Server::where('machine_id',$machine->id)->firstOrFail();
+        $now=now()->timestamp;
+        $machine->forceFill(['last_seen_at'=>$now,'load_status'=>['updated_at'=>$now-172]])->save();
+        $this->getJson('/api/onenew/admin/node-runtime/'.$node->id)->assertOk()->assertJsonPath('clock_skew_seconds',-172);
+        $this->postJson('/api/onenew/admin/exit-probes',$this->draft($machine))->assertOk()->assertJsonPath('clock_skew_seconds',-172);
+    }
 }
