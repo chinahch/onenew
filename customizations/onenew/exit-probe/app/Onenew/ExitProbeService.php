@@ -37,6 +37,7 @@ class ExitProbeService
             $task = ['id' => (string) Str::uuid(), 'node_id' => $node ? (int) $node->id : null, 'machine_id' => (int) $machine->id,
                 'machine_identity' => (string) $machine->onenew_identity, 'node_identity' => $node ? (string) $node->onenew_identity : null,
                 'admin_id' => $admin, 'created_at' => now()->timestamp, 'expires_at' => now()->timestamp + 60,
+                'clock_skew_seconds' => ExitProbeController::machineClockSkew($machine),
                 'state' => 'pending', 'error_code' => '', 'ciphertext' => Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR))];
             $this->save($task);
             return $this->project($task);
@@ -115,7 +116,7 @@ class ExitProbeService
         $live = in_array($task['state'], ['pending', 'running'], true);
         $ttl = $live ? max(1, $task['expires_at'] - now()->timestamp) : 120;
         // A public status survives expiration, but credentials never do.
-        $public = array_intersect_key($task, array_flip(['id', 'node_id', 'machine_id', 'admin_id', 'state', 'error_code', 'exit_ip', 'country', 'expires_at']));
+        $public = array_intersect_key($task, array_flip(['id', 'node_id', 'machine_id', 'admin_id', 'state', 'error_code', 'exit_ip', 'country', 'expires_at', 'clock_skew_seconds']));
         $this->store->cache()->put($this->key('status:' . $task['id']), $public, 180);
         $this->store->cache()->put($this->key('task:' . $task['id']), $task, $ttl);
         if ($live) $this->store->cache()->put($this->key('machine:' . $task['machine_id']), $task, $ttl);
@@ -126,7 +127,8 @@ class ExitProbeService
         $expired = in_array($task['state'], ['pending', 'running'], true) && $task['expires_at'] <= now()->timestamp;
         return ['id' => $task['id'], 'node_id' => $task['node_id'], 'state' => $expired ? 'expired' : $task['state'],
             'error_code' => $expired ? 'expired' : $task['error_code'], 'exit_ip' => $task['exit_ip'] ?? null,
-            'country' => $task['country'] ?? null, 'source' => 'node machine · draft landing',
+            'country' => $task['country'] ?? null, 'clock_skew_seconds' => $task['clock_skew_seconds'] ?? null,
+            'source' => 'node machine · draft landing',
             'expires_at' => gmdate('Y-m-d\TH:i:s\Z', $task['expires_at'])];
     }
 }
