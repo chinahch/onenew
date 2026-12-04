@@ -120,6 +120,18 @@ final class SubscriptionGuardFeatureTest extends TestCase
         $this->assertDatabaseHas('v2_subscribe_log',['user_id'=>$user->id,'ip'=>'192.0.2.9']);
         $this->assertDatabaseCount('v2_subscribe_log',1);
     }
+    public function test_cloudflare_worker_ipv6_proxy_is_trusted_to_recover_real_client_ip():void
+    {
+        $user=$this->account();$guard=$this->guard();$guard->boot();
+        \Illuminate\Support\Facades\Route::get('/guard-cf-ipv6/{token}',function(){
+            \App\Services\Plugin\HookManager::call('client.subscribe.before');
+            return response()->json(['ok'=>true]);
+        })->middleware('client');
+        $this->withServerVariables(['REMOTE_ADDR'=>'127.0.0.1'])
+            ->withHeaders(['X-Forwarded-For'=>'198.51.100.77, 2a06:98c0:3600::103, 104.22.112.72'])
+            ->get('/guard-cf-ipv6/'.$user->token)->assertOk();
+        $this->assertDatabaseHas('v2_subscribe_log',['user_id'=>$user->id,'ip'=>'198.51.100.77']);
+    }
     public function test_data_and_actions_require_admin_auth_and_never_export_subscription_tokens():void
     {
         $base='/api/v2/guard-test/subscription-guard';

@@ -190,6 +190,17 @@ file_put_contents($web, str_replace("admin_setting('app_name', 'XBoard')", "admi
 replaceOnce($web, "    return view('admin', [", "    return response()->view('admin', [");
 replaceOnce($web, "    ]);\n});\n\nRoute::get('/' . (admin_setting('subscribe_path', 's'))",
     "    ])->header('Cache-Control', 'no-store');\n});\n\nRoute::get('/' . (admin_setting('subscribe_path', 's'))");
+replaceOnce($root . '/app/Http/Middleware/TrustProxies.php',
+    "        \"127.0.0.0/8\",\n    ];",
+    "        \"127.0.0.0/8\",\n"
+    . "        \"2400:cb00::/32\",\n"
+    . "        \"2606:4700::/32\",\n"
+    . "        \"2803:f800::/32\",\n"
+    . "        \"2405:b500::/32\",\n"
+    . "        \"2405:8100::/32\",\n"
+    . "        \"2a06:98c0::/29\",\n"
+    . "        \"2c0f:f248::/32\",\n"
+    . "    ];");
 
 // Rename runtime commands and worker process labels without changing model
 // identities, DB tables, protocol names, or third-party copyright notices.
