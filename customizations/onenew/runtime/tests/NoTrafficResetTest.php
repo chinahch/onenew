@@ -53,6 +53,7 @@ class NoTrafficResetTest extends TestCase
             'banned' => 0,
         ]);
         Sanctum::actingAs($admin);
+        \App\Services\Plugin\HookManager::reset();
 
         $this->postJson('/api/v2/admin/user/update', [
             'id' => $user->id,

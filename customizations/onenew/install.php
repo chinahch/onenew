@@ -210,6 +210,25 @@ replaceOnce($root . '/app/Models/User.php',
 replaceOnce($root . '/app/Services/TrafficResetService.php',
     "  public function calculateNextResetTime(User \$user): ?Carbon\n  {",
     "  public function calculateNextResetTime(User \$user): ?Carbon\n  {\n    if (\$user->onenew_no_traffic_reset) {\n      return null;\n    }");
+replaceOnce($root . '/app/Http/Requests/Admin/UserUpdate.php',
+    "            'device_limit' => 'nullable|integer'",
+    "            'device_limit' => 'nullable|integer',\n            'onenew_no_traffic_reset' => 'nullable|boolean'");
+replaceOnce($root . '/app/Http/Controllers/V2/Admin/UserController.php',
+    "        \$params = HookManager::filter('admin.user.update.params', \$params, \$request, \$user);",
+    "        \$params = HookManager::filter('admin.user.update.params', \$params, \$request, \$user);\n"
+    . "        if (array_key_exists('onenew_no_traffic_reset', \$params)) {\n"
+    . "            \$disabled = (bool) \$params['onenew_no_traffic_reset'];\n"
+    . "            \$params['onenew_no_traffic_reset'] = \$disabled;\n"
+    . "            if (\$disabled) {\n"
+    . "                \$params['next_reset_at'] = null;\n"
+    . "            } else {\n"
+    . "                \$probe = clone \$user;\n"
+    . "                \$probe->fill(\$params);\n"
+    . "                \$probe->onenew_no_traffic_reset = false;\n"
+    . "                \$next = app(\\App\\Services\\TrafficResetService::class)->calculateNextResetTime(\$probe);\n"
+    . "                \$params['next_reset_at'] = \$next?->timestamp;\n"
+    . "            }\n"
+    . "        }");
 
 // Rename runtime commands and worker process labels without changing model
 // identities, DB tables, protocol names, or third-party copyright notices.
