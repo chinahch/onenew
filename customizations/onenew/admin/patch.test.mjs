@@ -82,5 +82,6 @@ test('user edit dialog includes onenew_no_traffic_reset toggle',()=>{
  assert.ok(patched.includes('onenew_no_traffic_reset:!!t.onenew_no_traffic_reset'));
  assert.ok(patched.includes('name:"onenew_no_traffic_reset"'));
  assert.ok(patched.includes('children:"不重置流量"'));
+ assert.ok(patched.includes('children:"不重置"'));
 });
 
