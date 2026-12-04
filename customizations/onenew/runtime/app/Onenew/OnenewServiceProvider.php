@@ -53,6 +53,24 @@ class OnenewServiceProvider extends ServiceProvider
         });
         \App\Services\Plugin\HookManager::registerFilter('telegram.message.handle', [\App\Onenew\TelegramOps\TelegramOpsService::class, 'handleCommand'], 5);
         \App\Services\Plugin\HookManager::registerFilter('telegram.bot.commands', [\App\Onenew\TelegramOps\TelegramOpsService::class, 'registerCommands'], 20);
+        \App\Services\Plugin\HookManager::registerFilter('admin.user.update.rules', fn (array $rules): array => $rules + ['onenew_no_traffic_reset' => 'nullable|boolean']);
+        \App\Services\Plugin\HookManager::registerFilter('admin.user.update.params', function (array $params, $request, \App\Models\User $user): array {
+            if (!array_key_exists('onenew_no_traffic_reset', $params)) {
+                return $params;
+            }
+            $disabled = (bool) $params['onenew_no_traffic_reset'];
+            $params['onenew_no_traffic_reset'] = $disabled;
+            if ($disabled) {
+                $params['next_reset_at'] = null;
+            } else {
+                $probe = clone $user;
+                $probe->fill($params);
+                $probe->onenew_no_traffic_reset = false;
+                $next = app(\App\Services\TrafficResetService::class)->calculateNextResetTime($probe);
+                $params['next_reset_at'] = $next?->timestamp;
+            }
+            return $params;
+        });
         require $root . '/health/routes.php';
         require $root . '/user-portal/backend/routes.php';
         require $root . '/traffic/routes.php';

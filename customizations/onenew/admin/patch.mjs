@@ -156,5 +156,11 @@ export function patchBundle(source,runtime){
     'Q.jsxs($st,{onClick:()=>b(!0),className:"text-red-600 focus:text-red-600",children:[i("actions.batch_ban"),Q.jsx("span",{className:"selected"===c?"ml-2 animate-pulse font-mono text-[10px] opacity-80":"ml-2 font-mono text-[10px] opacity-80",children:u})]}),Q.jsx(OnenewAdmin.BatchUserDeleteItem,{react:H,MenuItem:$st,ids:l,onOpen:()=>onenewSetDel(!0)})');
   source=replaceOnce(source,'children:i(y?"actions.confirm_ban.banning":"actions.confirm_ban.confirm")})]})]})})',
     'children:i(y?"actions.confirm_ban.banning":"actions.confirm_ban.confirm")})]})]})}),Q.jsx(OnenewAdmin.BatchUserDeleteDialog,{react:H,post:RL,ids:l,open:onenewDel,onClose:()=>onenewSetDel(!1),onSuccess:t,toast:r,resetSelection:()=>e.resetRowSelection()})');
+  source=replaceOnce(source,'is_admin:uy().default(!1),is_staff:uy().default(!1),remarks:cy().nullable().default(null)',
+    'is_admin:uy().default(!1),is_staff:uy().default(!1),onenew_no_traffic_reset:uy().default(!1),remarks:cy().nullable().default(null)');
+  source=replaceOnce(source,'u.reset({...t,invite_user_email:e||null,',
+    'u.reset({...t,onenew_no_traffic_reset:!!t.onenew_no_traffic_reset,invite_user_email:e||null,');
+  source=replaceOnce(source,'Q.jsx($y,{control:u.control,name:"is_staff",render:({field:t})=>Q.jsxs(Gy,{children:[Q.jsx(Zy,{children:e("edit.form.is_staff")}),Q.jsx("div",{className:"py-2",children:Q.jsx(Yy,{children:Q.jsx(oZt,{checked:t.value,onCheckedChange:e=>t.onChange(e)})})})]})}),',
+    'Q.jsx($y,{control:u.control,name:"is_staff",render:({field:t})=>Q.jsxs(Gy,{children:[Q.jsx(Zy,{children:e("edit.form.is_staff")}),Q.jsx("div",{className:"py-2",children:Q.jsx(Yy,{children:Q.jsx(oZt,{checked:t.value,onCheckedChange:e=>t.onChange(e)})})})]})}),Q.jsx($y,{control:u.control,name:"onenew_no_traffic_reset",render:({field:t})=>Q.jsxs(Gy,{children:[Q.jsx(Zy,{children:"不重置流量"}),Q.jsx("div",{className:"py-2",children:Q.jsx(Yy,{children:Q.jsx(oZt,{checked:!!t.value,onCheckedChange:e=>t.onChange(e)})})}),Q.jsx(Qy,{})]})}),');
   return runtime+'\n'+source;
 }

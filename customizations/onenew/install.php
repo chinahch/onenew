@@ -201,6 +201,15 @@ replaceOnce($root . '/app/Http/Middleware/TrustProxies.php',
     . "        \"2a06:98c0::/29\",\n"
     . "        \"2c0f:f248::/32\",\n"
     . "    ];");
+replaceOnce($root . '/app/Models/User.php',
+    "        'is_staff' => 'boolean',",
+    "        'is_staff' => 'boolean',\n        'onenew_no_traffic_reset' => 'boolean',");
+replaceOnce($root . '/app/Models/User.php',
+    "        return \$this->isActive() &&\n               \$this->next_reset_at !== null &&\n               \$this->next_reset_at <= time();",
+    "        return !\$this->onenew_no_traffic_reset &&\n               \$this->isActive() &&\n               \$this->next_reset_at !== null &&\n               \$this->next_reset_at <= time();");
+replaceOnce($root . '/app/Services/TrafficResetService.php',
+    "  public function calculateNextResetTime(User \$user): ?Carbon\n  {",
+    "  public function calculateNextResetTime(User \$user): ?Carbon\n  {\n    if (\$user->onenew_no_traffic_reset) {\n      return null;\n    }");
 
 // Rename runtime commands and worker process labels without changing model
 // identities, DB tables, protocol names, or third-party copyright notices.

@@ -76,4 +76,11 @@ test('uTLS fingerprint selector includes chrome140 (support x25519mlkem768)',()=
  });
  assert.ok(patched.includes('OnenewAdmin.CloudflaredTunnel,{react:H,get:IL,post:RL,machineId:e.original.id,machineName:e.original.name,tunnelActive:!!e.original.tunnel_installed}'));
 });
+test('user edit dialog includes onenew_no_traffic_reset toggle',()=>{
+ const patched=patchBundle(source,'');
+ assert.ok(patched.includes('onenew_no_traffic_reset:uy().default(!1)'));
+ assert.ok(patched.includes('onenew_no_traffic_reset:!!t.onenew_no_traffic_reset'));
+ assert.ok(patched.includes('name:"onenew_no_traffic_reset"'));
+ assert.ok(patched.includes('children:"不重置流量"'));
+});
 
