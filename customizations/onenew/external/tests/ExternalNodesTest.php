@@ -147,4 +147,17 @@ class ExternalNodesTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         ShareLink::convert($link,'singbox','New name');
     }
+
+    public function test_vless_xhttp_h3_with_pcs_converts_to_clash_fingerprint(): void
+    {
+        $pin = str_repeat('a1', 32);
+        $link = 'vless://'.self::UUID.'@[2001:db8::39]:57863?encryption=none&security=tls&sni=www.bing.com&fp=chrome&alpn=h3&pcs='.$pin.'&type=xhttp&path=%2Fh3&mode=auto#HK';
+        $clash = ShareLink::convert($link, 'clash', 'HK');
+        $this->assertSame('vless', $clash['type']);
+        $this->assertSame('xhttp', $clash['network']);
+        $this->assertSame(['h3'], $clash['alpn']);
+        $this->assertSame('chrome', $clash['client-fingerprint']);
+        $this->assertSame($pin, $clash['fingerprint']);
+        $this->assertSame('/h3', $clash['xhttp-opts']['path']);
+    }
 }
