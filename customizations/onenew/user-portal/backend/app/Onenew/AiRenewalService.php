@@ -99,7 +99,9 @@ final class AiRenewalService
                     \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = true;
                 }
                 try {
-                    $order = OrderService::createFromRequest($lockedUser, $plan, $selected['period']);
+                    $orderPlan = clone $plan;
+                    $orderPlan->show = true;
+                    $order = OrderService::createFromRequest($lockedUser, $orderPlan, $selected['period']);
                 } finally {
                     if ($hasTg) {
                         \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = false;
