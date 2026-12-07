@@ -7,10 +7,15 @@ def payloads(root):
         'assets/install.sh':(base/'node/install.sh').read_text(encoding='utf-8'),
         'assets/panel-upgrade.sh':(base/'migration/upgrade-restored.sh').read_text(encoding='utf-8'),
         'assets/panel-restore.sh':(base/'migration/restore.sh').read_text(encoding='utf-8')}
-    old='BASE="https://github.com/chinahch/onenew/releases/download/$RELEASE"'
+    old='BASE="${ONENEW_RELEASE_BASE:-https://github.com/chinahch/onenew/releases/download}/$RELEASE"'
+    legacy='BASE="https://github.com/chinahch/onenew/releases/download/$RELEASE"'
     new='BASE="https://get.timi.baby/releases/$RELEASE"'
-    if files['assets/install.sh'].count(old)!=1: raise ValueError('Installer download contract changed')
-    files['assets/install.sh']=files['assets/install.sh'].replace(old,new)
+    if files['assets/install.sh'].count(old)==1:
+        files['assets/install.sh']=files['assets/install.sh'].replace(old,new)
+    elif files['assets/install.sh'].count(legacy)==1:
+        files['assets/install.sh']=files['assets/install.sh'].replace(legacy,new)
+    else:
+        raise ValueError('Installer download contract changed')
     for name,text in files.items():
         if not text.startswith('#!/usr/bin/env bash\n'): raise ValueError('Expected standalone Bash script')
         files[name]=text.replace('\r\n','\n')
