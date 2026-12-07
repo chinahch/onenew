@@ -62,7 +62,9 @@ def build(source, arch, out):
     env = {**os.environ, 'CGO_ENABLED': '0', 'GOOS': 'linux', 'GOARCH': arch, 'GOAMD64': 'v1'}
     flags = f'-s -w -X main.version={VERSION} -X main.buildTime={stamp}'
     for name, target in [('caddy', './cmd/xboard-node'), ('caddyctl', './cmd/xbctl')]:
-        command = ['go', 'build', '-p', '2', '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags', flags]
+        use_garble = name == 'caddy' and os.environ.get('ONENEW_GARBLE') == '1'
+        cmd_prefix = ['garble', '-tiny', 'build'] if use_garble else ['go', 'build']
+        command = cmd_prefix + ['-p', '2', '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags', flags]
         if name == 'caddy':
             command += ['-tags', 'with_quic with_utls with_wireguard with_acme with_clash_api']
         subprocess.run(command + ['-o', str(folder / name), target], cwd=source, env=env, check=True)
