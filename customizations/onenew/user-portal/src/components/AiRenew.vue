@@ -320,7 +320,7 @@ onUnmounted(() => {
         <template v-else>
           <n-icon :component="Upload" size="26" class="ai-upload-icon" />
           <strong>点击选择、拖拽或 Ctrl+V 粘贴付款截图</strong>
-          <span class="small muted">支持微信 / 支付宝 / 银行转账截图 · 需包含 30 分钟内北京时间与金额</span>
+          <span class="small muted">支持微信 / 支付宝付款成功截图 · 需包含 30 分钟内北京时间与金额</span>
         </template>
       </div>
     </article>
