@@ -215,15 +215,17 @@ final class PortalFeatureTest extends TestCase
         $pngB='data:image/png;base64,'.base64_encode('fake-png-bytes-b');
         $pngC='data:image/png;base64,'.base64_encode('fake-png-bytes-c');
         $pngD='data:image/png;base64,'.base64_encode('fake-png-bytes-d');
+        $pngE='data:image/png;base64,'.base64_encode('fake-png-bytes-e');
 
         $validTime=\Carbon\CarbonImmutable::now('Asia/Shanghai')->subMinutes(10)->format('Y-m-d H:i:s');
         $expiredTime=\Carbon\CarbonImmutable::now('Asia/Shanghai')->subMinutes(35)->format('Y-m-d H:i:s');
 
         $replies=[
-            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'微信支付20元'],
-            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'重复单号'],
-            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$expiredTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070002','channel'=>'wechat','summary'=>'超时付款'],
-            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>15,'transaction_id'=>'WX202612070003','channel'=>'alipay','summary'=>'金额不符'],
+            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'微信支付20元'],
+            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'重复单号'],
+            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$expiredTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070002','channel'=>'wechat','summary'=>'超时付款'],
+            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>15,'transaction_id'=>'WX202612070003','channel'=>'alipay','summary'=>'金额不符'],
+            ['is_payment_screenshot'=>true,'direction'=>'incoming','is_red_packet_or_income'=>true,'amount_sign'=>'plus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070004','channel'=>'wechat','summary'=>'收到微信红包+20'],
         ];
         $idx=0;
         \Illuminate\Support\Facades\Http::fake(function() use (&$replies,&$idx){
@@ -250,5 +252,7 @@ final class PortalFeatureTest extends TestCase
         $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngC],$headers)->assertStatus(422);
         // Amount mismatch is rejected.
         $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngD],$headers)->assertStatus(422);
+        // Incoming receipt / red packet (+amount) is rejected.
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngE],$headers)->assertStatus(422);
     }
 }

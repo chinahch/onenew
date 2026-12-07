@@ -42,6 +42,9 @@ final class AiRenewalService
         $extracted = $this->extractReceipt($normalizedUrl);
         abort_unless(($extracted['is_payment_screenshot'] ?? false) === true, 422, '未识别到有效的付款截图，请上传微信/支付宝/银行转账付款成功页面截图');
         abort_unless(($extracted['paid'] ?? false) === true, 422, '截图显示未完成付款或状态异常，请确认付款成功后重试');
+        abort_if(($extracted['is_red_packet_or_income'] ?? false) === true, 422, '检测到这是收款或红包入账截图，请上传向外付款成功的凭证截图');
+        abort_if(($extracted['amount_sign'] ?? 'none') === 'plus', 422, '截图金额为收入（+），请上传付款支出（-）或支付成功详情页截图');
+        abort_unless(($extracted['direction'] ?? 'unknown') === 'outgoing', 422, '未能确认该截图为付款支出凭证（收款、红包或非付款详情页不支持），请上传付款成功详情页截图');
 
         $rawTime = trim((string) ($extracted['payment_time_beijing'] ?? ''));
         $paymentTime = $this->parseBeijingTime($rawTime);
@@ -185,7 +188,10 @@ final class AiRenewalService
             '当前北京时间（UTC+8）是：' . $nowBeijing . '。',
             '请仔细查看用户上传的图片，只返回一个合法 JSON 对象，不要输出任何额外文字或解释。',
             'JSON 字段要求：',
-            '- is_payment_screenshot: boolean，是否为付款/转账凭证截图',
+            '- is_payment_screenshot: boolean，是否为付款/转账凭证详情页截图',
+            '- direction: string，取值 "outgoing" | "incoming" | "unknown"。只有明确显示“我方付款支出/转账给他人/扫码付款成功/支付成功”（如金额带负号 -、有“付款时间”“支付成功”“付款方式”“收款方/商户全称”）才返回 "outgoing"；凡是收款、收红包、已存入零钱、金额带正号 +、有“收款时间”“来自xxx”、退款入账，必须返回 "incoming"',
+            '- is_red_packet_or_income: boolean，只要是红包（微信红包/支付宝红包）、收款记录、已存入零钱、或退款入账，必须返回 true',
+            '- amount_sign: string，取值 "minus" | "plus" | "none"，金额前是否有减号(-)、加号(+)或无符号',
             '- paid: boolean，是否明确显示支付成功/已付款/已转账（待支付、已取消、失败、退款均返回 false）',
             '- payment_time_beijing: string|null，截图中的付款时间，统一转换为北京时间（UTC+8）格式 "YYYY-MM-DD HH:MM:SS"（若截图只有到分钟则补 ":00"，若缺少日期或年份则结合当前北京时间补全，无法确定则返回 null）',
             '- amount_yuan: number|null，实际付款金额（人民币元，例如 20 或 19.99），无法确定则返回 null',
