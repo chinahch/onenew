@@ -398,6 +398,155 @@ func (c *Client) ReportUpgradeStatus(ctx context.Context, jobID, lease, state, v
 	resp.Body.Close()
 	return nil
 }
+
+type TunnelJob struct {
+	ID      string `json:"id"`
+	Lease   string `json:"lease"`
+	Expires int64  `json:"expires_at"`
+	Action  string `json:"action"`
+	Token   string `json:"token,omitempty"`
+}
+
+func (c *Client) PollTunnel(ctx context.Context, installed, running bool, version, assistantVersion string) (*TunnelJob, error) {
+	instStr, runStr := "0", "0"
+	if installed {
+		instStr = "1"
+	}
+	if running {
+		runStr = "1"
+	}
+	q := url.Values{
+		"machine_id":        {fmt.Sprint(c.machineID)},
+		"arch":              {runtime.GOARCH},
+		"installed":         {instStr},
+		"running":           {runStr},
+		"version":           {version},
+		"assistant_version": {assistantVersion},
+	}
+	u := c.baseURL + "/api/v3/server/tunnel/poll?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	client := *c.httpClient
+	client.Timeout = 15 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("tunnel poll status %d", resp.StatusCode)
+	}
+	var out struct {
+		Job *TunnelJob `json:"job"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Job, nil
+}
+
+func (c *Client) ReportTunnelStatus(ctx context.Context, jobID, lease, state string, installed, running bool, version, errorCode string) error {
+	if jobID == "" || lease == "" {
+		return errors.New("missing tunnel job lease")
+	}
+	body := map[string]any{
+		"machine_id": c.machineID,
+		"lease":      lease,
+		"state":      state,
+		"installed":  installed,
+		"running":    running,
+		"version":    version,
+		"error_code": errorCode,
+	}
+	resp, err := c.probeRequest(ctx, "POST", "/api/v3/server/tunnel/"+jobID+"/status", body)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+type SelfStealJob struct {
+	ID      string `json:"id"`
+	Lease   string `json:"lease"`
+	Expires int64  `json:"expires_at"`
+	Action  string `json:"action"`
+	Domain  string `json:"domain,omitempty"`
+	Port    int    `json:"port,omitempty"`
+}
+
+func (c *Client) PollSelfSteal(ctx context.Context, installed, running bool, domain string, port int, version, assistantVersion string) (*SelfStealJob, error) {
+	instStr, runStr := "0", "0"
+	if installed {
+		instStr = "1"
+	}
+	if running {
+		runStr = "1"
+	}
+	q := url.Values{
+		"machine_id":        {fmt.Sprint(c.machineID)},
+		"arch":              {runtime.GOARCH},
+		"installed":         {instStr},
+		"running":           {runStr},
+		"domain":            {domain},
+		"port":              {fmt.Sprint(port)},
+		"version":           {version},
+		"assistant_version": {assistantVersion},
+	}
+	u := c.baseURL + "/api/v3/server/self-steal/poll?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	client := *c.httpClient
+	client.Timeout = 15 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("self-steal poll status %d", resp.StatusCode)
+	}
+	var out struct {
+		Job *SelfStealJob `json:"job"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Job, nil
+}
+
+func (c *Client) ReportSelfStealStatus(ctx context.Context, jobID, lease, state string, installed, running bool, domain string, port int, version, errorCode string) error {
+	if jobID == "" || lease == "" {
+		return errors.New("missing self-steal job lease")
+	}
+	body := map[string]any{
+		"machine_id": c.machineID,
+		"lease":      lease,
+		"state":      state,
+		"installed":  installed,
+		"running":    running,
+		"domain":     domain,
+		"port":       port,
+		"version":    version,
+		"error_code": errorCode,
+	}
+	resp, err := c.probeRequest(ctx, "POST", "/api/v3/server/self-steal/"+jobID+"/status", body)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
 '''
 
 MACHINE_SELF_UPDATE_GO = r'''package machine
@@ -669,6 +818,8 @@ func (o *Orchestrator) rollbackOnDiscoveryFailure(ctx context.Context) {
 func (o *Orchestrator) runSelfUpdater(ctx context.Context) {
 	// Immediate poll marks assistant online, then poll every 30s.
 	o.pollAndApplyUpgrade(ctx)
+	o.pollAndApplyTunnel(ctx)
+	o.pollAndApplySelfSteal(ctx)
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -677,6 +828,8 @@ func (o *Orchestrator) runSelfUpdater(ctx context.Context) {
 			return
 		case <-ticker.C:
 			o.pollAndApplyUpgrade(ctx)
+			o.pollAndApplyTunnel(ctx)
+			o.pollAndApplySelfSteal(ctx)
 		}
 	}
 }
@@ -771,6 +924,554 @@ func (o *Orchestrator) pollAndApplyUpgrade(ctx context.Context) {
 		_ = os.Rename(prevPath, exePath)
 		_ = os.Remove(upgradeTxPath)
 		_ = o.client.ReportUpgradeStatus(ctx, job.ID, job.Lease, "rolled_back", cur, "install_failed")
+	}
+}
+'''
+
+MACHINE_OPS_GO = r'''package machine
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/cedar2025/xboard-node/internal/config"
+)
+
+const (
+	cloudflaredURLBase = "https://github.com/cloudflare/cloudflared/releases/latest/download/"
+	disguiseCaddyVer   = "2.9.1"
+	disguiseCaddyBase  = "https://github.com/caddyserver/caddy/releases/download/v" + disguiseCaddyVer + "/"
+	caddySiteBinPath   = "/usr/local/bin/caddy-site"
+	caddySiteDirPath   = "/etc/caddy-site"
+	caddySiteDataPath  = "/var/lib/caddy-site"
+	caddySiteUnitPath  = "/etc/systemd/system/caddy-site.service"
+	cloudflaredBinPath = "/usr/local/bin/cloudflared"
+)
+
+var (
+	tunnelTokenRE    = regexp.MustCompile(`^[A-Za-z0-9_-]+={0,2}$`)
+	cloudflaredVerRE = regexp.MustCompile(`([0-9]{4}\.[0-9]+\.[0-9]+)`)
+	disguiseDomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	disguiseVerRE    = regexp.MustCompile(`v([0-9]+\.[0-9]+\.[0-9]+)`)
+)
+
+func detectServiceManager() string {
+	if _, err := exec.LookPath("rc-service"); err == nil {
+		if _, err2 := exec.LookPath("supervise-daemon"); err2 == nil {
+			return "openrc"
+		}
+	}
+	return "systemd"
+}
+
+type tunnelState struct {
+	Installed bool
+	Running   bool
+	Version   string
+}
+
+func currentTunnelState(mgr string) tunnelState {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var st tunnelState
+	if out, err := exec.CommandContext(ctx, cloudflaredBinPath, "--version").Output(); err == nil {
+		st.Installed = true
+		if m := cloudflaredVerRE.FindStringSubmatch(string(out)); len(m) == 2 {
+			st.Version = m[1]
+		}
+	}
+	if st.Installed {
+		if mgr == "systemd" {
+			if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "cloudflared.service").Run() == nil {
+				st.Running = true
+			}
+		} else {
+			if exec.CommandContext(ctx, "rc-service", "cloudflared", "status").Run() == nil {
+				st.Running = true
+			}
+		}
+	}
+	return st
+}
+
+func downloadCloudflaredBin(ctx context.Context) error {
+	arch := runtime.GOARCH
+	if arch != "amd64" && arch != "arm64" {
+		return errors.New("unsupported")
+	}
+	client := newDownloadClient([]string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"})
+	req, err := http.NewRequestWithContext(ctx, "GET", cloudflaredURLBase+"cloudflared-linux-"+arch, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("download status %d", resp.StatusCode)
+	}
+	tmp := cloudflaredBinPath + ".new"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, io.LimitReader(resp.Body, 128<<20))
+	_ = f.Chmod(0755)
+	_ = f.Sync()
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmp)
+		return errors.New("write cloudflared failed")
+	}
+	if err := os.Rename(tmp, cloudflaredBinPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (o *Orchestrator) pollAndApplyTunnel(ctx context.Context) {
+	cur := normalizeSemver(config.NodeVersion())
+	if cur == "" {
+		return
+	}
+	mgr := detectServiceManager()
+	st := currentTunnelState(mgr)
+	job, err := o.client.PollTunnel(ctx, st.Installed, st.Running, st.Version, cur)
+	if err != nil || job == nil {
+		return
+	}
+	report := func(state, code string) {
+		curSt := currentTunnelState(mgr)
+		_ = o.client.ReportTunnelStatus(ctx, job.ID, job.Lease, state, curSt.Installed, curSt.Running, curSt.Version, code)
+	}
+	if !uuidRE.MatchString(job.ID) || len(job.Lease) != 64 {
+		return
+	}
+	report("running", "")
+	opCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+
+	switch job.Action {
+	case "install":
+		if len(job.Token) < 32 || len(job.Token) > 1024 || !tunnelTokenRE.MatchString(job.Token) {
+			report("failed", "invalid_token")
+			return
+		}
+		if err := downloadCloudflaredBin(opCtx); err != nil {
+			report("failed", "download_failed")
+			return
+		}
+		if mgr == "systemd" {
+			_ = exec.CommandContext(opCtx, cloudflaredBinPath, "service", "uninstall").Run()
+			if exec.CommandContext(opCtx, cloudflaredBinPath, "service", "install", job.Token).Run() != nil {
+				report("failed", "install_failed")
+				return
+			}
+			_ = exec.CommandContext(opCtx, "systemctl", "enable", "--now", "cloudflared.service").Run()
+			if exec.CommandContext(opCtx, "systemctl", "restart", "cloudflared.service").Run() != nil {
+				report("failed", "service_failed")
+				return
+			}
+		} else {
+			report("failed", "unsupported")
+			return
+		}
+		if !currentTunnelState(mgr).Running {
+			report("failed", "service_failed")
+			return
+		}
+		report("succeeded", "")
+	case "restart":
+		var rErr error
+		if mgr == "systemd" {
+			rErr = exec.CommandContext(opCtx, "systemctl", "restart", "cloudflared.service").Run()
+		} else {
+			rErr = exec.CommandContext(opCtx, "rc-service", "cloudflared", "restart").Run()
+		}
+		if rErr != nil || !currentTunnelState(mgr).Running {
+			report("failed", "service_failed")
+			return
+		}
+		report("succeeded", "")
+	case "uninstall":
+		if mgr == "systemd" {
+			_ = exec.CommandContext(opCtx, "systemctl", "disable", "--now", "cloudflared.service").Run()
+			_ = exec.CommandContext(opCtx, cloudflaredBinPath, "service", "uninstall").Run()
+		} else {
+			_ = exec.CommandContext(opCtx, "rc-service", "cloudflared", "stop").Run()
+		}
+		if err := os.Remove(cloudflaredBinPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			report("failed", "uninstall_failed")
+			return
+		}
+		report("succeeded", "")
+	default:
+		report("failed", "invalid_task")
+	}
+}
+
+type selfStealSavedState struct {
+	Mode   string `json:"mode,omitempty"`
+	Domain string `json:"domain"`
+	Port   int    `json:"port"`
+}
+
+type selfStealStatus struct {
+	Installed bool
+	Running   bool
+	Domain    string
+	Port      int
+	Version   string
+}
+
+type tlsProbeInfo struct {
+	Reachable bool
+	CertValid bool
+	TLS13     bool
+	HTTP2     bool
+}
+
+func probeLocalTLS(domain string, port int) tlsProbeInfo {
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	if conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
+		ServerName: domain,
+		NextProtos: []string{"h2", "http/1.1"},
+		MinVersion: tls.VersionTLS12,
+	}); err == nil {
+		cs := conn.ConnectionState()
+		_ = conn.Close()
+		return tlsProbeInfo{Reachable: true, CertValid: true, TLS13: cs.Version == tls.VersionTLS13, HTTP2: cs.NegotiatedProtocol == "h2"}
+	}
+	if conn2, err2 := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
+		ServerName:         domain,
+		NextProtos:         []string{"h2", "http/1.1"},
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+	}); err2 == nil {
+		cs := conn2.ConnectionState()
+		_ = conn2.Close()
+		return tlsProbeInfo{Reachable: true, CertValid: false, TLS13: cs.Version == tls.VersionTLS13, HTTP2: cs.NegotiatedProtocol == "h2"}
+	}
+	return tlsProbeInfo{}
+}
+
+func validDisguiseDomain(raw string) (string, bool) {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	if len(d) < 3 || len(d) > 253 {
+		return "", false
+	}
+	return d, disguiseDomainRE.MatchString(d)
+}
+
+func renderDisguiseCaddyfile(domain string, port int, siteDir string) (string, error) {
+	d, ok := validDisguiseDomain(domain)
+	if !ok {
+		return "", errors.New("invalid_domain")
+	}
+	if port < 1 || port > 65535 || port == 80 {
+		return "", errors.New("invalid_port")
+	}
+	if port == 443 {
+		return fmt.Sprintf("{\n\tadmin off\n}\n\n%s {\n\troot * %s\n\tfile_server\n}\n", d, siteDir), nil
+	}
+	return fmt.Sprintf("{\n\tadmin off\n}\n\nhttp://%s:80 {\n\trespond \"OK\" 200\n}\n\nhttps://%s:%d {\n\tbind 127.0.0.1\n\troot * %s\n\tfile_server\n}\n", d, d, port, siteDir), nil
+}
+
+func currentSelfStealStatus(mgr string) selfStealStatus {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var st selfStealStatus
+	var saved selfStealSavedState
+	if raw, err := os.ReadFile(filepath.Join(caddySiteDirPath, "state.json")); err == nil {
+		_ = json.Unmarshal(raw, &saved)
+		st.Domain = saved.Domain
+		st.Port = saved.Port
+	}
+	if saved.Mode == "existing" && saved.Domain != "" && saved.Port > 0 {
+		st.Installed = true
+		st.Version = "existing-h2-tls13"
+		res := probeLocalTLS(saved.Domain, saved.Port)
+		st.Running = res.Reachable && res.CertValid && res.TLS13 && res.HTTP2
+		return st
+	}
+	if out, err := exec.CommandContext(ctx, caddySiteBinPath, "version").Output(); err == nil {
+		st.Installed = true
+		if m := disguiseVerRE.FindStringSubmatch(string(out)); len(m) == 2 {
+			st.Version = m[1]
+		}
+	}
+	if st.Installed {
+		if mgr == "systemd" {
+			st.Running = exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "caddy-site.service").Run() == nil
+		} else {
+			st.Running = exec.CommandContext(ctx, "rc-service", "caddy-site", "status").Run() == nil
+		}
+	}
+	return st
+}
+
+func downloadCaddySiteBin(ctx context.Context) error {
+	arch := runtime.GOARCH
+	if arch != "amd64" && arch != "arm64" {
+		return errors.New("unsupported")
+	}
+	asset := fmt.Sprintf("caddy_%s_linux_%s.tar.gz", disguiseCaddyVer, arch)
+	client := newDownloadClient([]string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"})
+	req, err := http.NewRequestWithContext(ctx, "GET", disguiseCaddyBase+asset, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("download status %d", resp.StatusCode)
+	}
+	gz, err := gzip.NewReader(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	tmp := caddySiteBinPath + ".new"
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == "caddy" {
+			f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0755)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(f, io.LimitReader(tr, 128<<20))
+			_ = f.Chmod(0755)
+			_ = f.Sync()
+			closeErr := f.Close()
+			if copyErr != nil || closeErr != nil {
+				_ = os.Remove(tmp)
+				return errors.New("write caddy-site failed")
+			}
+			if err := os.Rename(tmp, caddySiteBinPath); err != nil {
+				_ = os.Remove(tmp)
+				return err
+			}
+			return nil
+		}
+	}
+	return errors.New("caddy binary missing in archive")
+}
+
+func (o *Orchestrator) pollAndApplySelfSteal(ctx context.Context) {
+	cur := normalizeSemver(config.NodeVersion())
+	if cur == "" {
+		return
+	}
+	mgr := detectServiceManager()
+	st := currentSelfStealStatus(mgr)
+	job, err := o.client.PollSelfSteal(ctx, st.Installed, st.Running, st.Domain, st.Port, st.Version, cur)
+	if err != nil || job == nil {
+		return
+	}
+	report := func(state, code string) {
+		curSt := currentSelfStealStatus(mgr)
+		_ = o.client.ReportSelfStealStatus(ctx, job.ID, job.Lease, state, curSt.Installed, curSt.Running, curSt.Domain, curSt.Port, curSt.Version, code)
+	}
+	if !uuidRE.MatchString(job.ID) || len(job.Lease) != 64 {
+		return
+	}
+	report("running", "")
+	if mgr != "systemd" {
+		report("failed", "unsupported")
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+
+	switch job.Action {
+	case "install":
+		domain, ok := validDisguiseDomain(job.Domain)
+		if !ok {
+			report("failed", "invalid_domain")
+			return
+		}
+		port := job.Port
+		if port == 0 {
+			port = 8443
+		}
+		if port < 1 || port > 65535 || port == 80 {
+			report("failed", "invalid_port")
+			return
+		}
+		if !currentSelfStealStatus(mgr).Running {
+			if existing := probeLocalTLS(domain, 443); existing.Reachable {
+				if !existing.CertValid {
+					report("failed", "cert_invalid")
+					return
+				}
+				if !existing.TLS13 {
+					report("failed", "missing_tls13")
+					return
+				}
+				if !existing.HTTP2 {
+					report("failed", "missing_http2")
+					return
+				}
+				if err := os.MkdirAll(caddySiteDirPath, 0755); err != nil {
+					report("failed", "install_failed")
+					return
+				}
+				sb, _ := json.Marshal(selfStealSavedState{Mode: "existing", Domain: domain, Port: 443})
+				if err := os.WriteFile(filepath.Join(caddySiteDirPath, "state.json"), sb, 0644); err != nil {
+					report("failed", "install_failed")
+					return
+				}
+				report("succeeded", "")
+				return
+			}
+			if ln, err := net.Listen("tcp", ":80"); err != nil {
+				report("failed", "port_80_in_use")
+				return
+			} else {
+				_ = ln.Close()
+			}
+		}
+
+		if _, err := os.Stat(caddySiteBinPath); err != nil {
+			if err := downloadCaddySiteBin(opCtx); err != nil {
+				report("failed", "download_failed")
+				return
+			}
+		}
+		siteDir := filepath.Join(caddySiteDirPath, "site")
+		if err := os.MkdirAll(siteDir, 0755); err != nil {
+			report("failed", "install_failed")
+			return
+		}
+		indexPath := filepath.Join(siteDir, "index.html")
+		if _, err := os.Stat(indexPath); err != nil {
+			html := fmt.Sprintf("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>%s - Edge Portal</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:10vh auto;padding:0 20px;color:#0f172a;line-height:1.7}h1{font-size:1.5rem}p{color:#64748b}</style></head><body><h1>%s</h1><p>Edge Gateway Service Operational. Powered by Caddy.</p></body></html>\n", domain, domain)
+			if err := os.WriteFile(indexPath, []byte(html), 0644); err != nil {
+				report("failed", "install_failed")
+				return
+			}
+		}
+		caddyfile, err := renderDisguiseCaddyfile(domain, port, siteDir)
+		if err != nil {
+			report("failed", "install_failed")
+			return
+		}
+		if err := os.WriteFile(filepath.Join(caddySiteDirPath, "Caddyfile"), []byte(caddyfile), 0644); err != nil {
+			report("failed", "install_failed")
+			return
+		}
+		sb, _ := json.Marshal(selfStealSavedState{Mode: "managed", Domain: domain, Port: port})
+		if err := os.WriteFile(filepath.Join(caddySiteDirPath, "state.json"), sb, 0644); err != nil {
+			report("failed", "install_failed")
+			return
+		}
+		unit := fmt.Sprintf(`[Unit]
+Description=Caddy Static File Server
+Documentation=https://caddyserver.com/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=XDG_DATA_HOME=%s
+Environment=XDG_CONFIG_HOME=%s
+ExecStart=%s run --config %s/Caddyfile --adapter caddyfile
+ExecReload=%s reload --config %s/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+`, caddySiteDataPath, caddySiteDirPath, caddySiteBinPath, caddySiteDirPath, caddySiteBinPath, caddySiteDirPath)
+		if err := os.WriteFile(caddySiteUnitPath, []byte(unit), 0644); err != nil {
+			report("failed", "install_failed")
+			return
+		}
+		_ = exec.CommandContext(opCtx, "systemctl", "daemon-reload").Run()
+		if exec.CommandContext(opCtx, "systemctl", "enable", "--now", "caddy-site.service").Run() != nil ||
+			exec.CommandContext(opCtx, "systemctl", "restart", "caddy-site.service").Run() != nil {
+			report("failed", "service_failed")
+			return
+		}
+		time.Sleep(2 * time.Second)
+		if exec.CommandContext(opCtx, "systemctl", "is-active", "--quiet", "caddy-site.service").Run() != nil {
+			report("failed", "service_failed")
+			return
+		}
+		report("succeeded", "")
+
+	case "restart":
+		var saved selfStealSavedState
+		if raw, err := os.ReadFile(filepath.Join(caddySiteDirPath, "state.json")); err == nil {
+			_ = json.Unmarshal(raw, &saved)
+		}
+		if saved.Mode == "existing" {
+			res := probeLocalTLS(saved.Domain, saved.Port)
+			if !res.Reachable {
+				report("failed", "service_failed")
+			} else if !res.CertValid {
+				report("failed", "cert_invalid")
+			} else if !res.TLS13 {
+				report("failed", "missing_tls13")
+			} else if !res.HTTP2 {
+				report("failed", "missing_http2")
+			} else {
+				report("succeeded", "")
+			}
+			return
+		}
+		if exec.CommandContext(opCtx, "systemctl", "restart", "caddy-site.service").Run() != nil {
+			report("failed", "service_failed")
+			return
+		}
+		time.Sleep(2 * time.Second)
+		if exec.CommandContext(opCtx, "systemctl", "is-active", "--quiet", "caddy-site.service").Run() != nil {
+			report("failed", "service_failed")
+			return
+		}
+		report("succeeded", "")
+
+	case "uninstall":
+		_ = exec.CommandContext(opCtx, "systemctl", "disable", "--now", "caddy-site.service").Run()
+		_ = os.Remove(caddySiteUnitPath)
+		_ = exec.CommandContext(opCtx, "systemctl", "daemon-reload").Run()
+		_ = os.RemoveAll(caddySiteDirPath)
+		_ = os.RemoveAll(caddySiteDataPath)
+		_ = os.Remove(caddySiteBinPath)
+		report("succeeded", "")
+
+	default:
+		report("failed", "invalid_task")
 	}
 }
 '''
@@ -954,6 +1655,28 @@ func TestDownloadAndExtractCaddyChecksumAndExtraction(t *testing.T) {
 '''
 
 
+MACHINE_OPS_TEST_GO = '''package machine
+
+import "testing"
+
+func TestDisguiseDomainAndCaddyfileRender(t *testing.T) {
+	if d, ok := validDisguiseDomain("Blog.Example.COM"); !ok || d != "blog.example.com" {
+		t.Fatalf("unexpected domain result: %q %v", d, ok)
+	}
+	if _, ok := validDisguiseDomain("bad domain"); ok {
+		t.Fatal("expected invalid domain to fail")
+	}
+	cfg8443, err := renderDisguiseCaddyfile("blog.example.com", 8443, "/etc/caddy-site/site")
+	if err != nil || cfg8443 == "" {
+		t.Fatalf("render 8443 failed: %v", err)
+	}
+	cfg443, err := renderDisguiseCaddyfile("blog.example.com", 443, "/etc/caddy-site/site")
+	if err != nil || cfg443 == "" {
+		t.Fatalf("render 443 failed: %v", err)
+	}
+}
+'''
+
 def patch(source):
     source = Path(source)
 
@@ -974,6 +1697,8 @@ def patch(source):
     (source / "cmd/xboard-node/caddy_cli_windows.go").write_text(CADDY_CLI_WINDOWS_GO, encoding="utf-8", newline="\n")
     (source / "internal/panel/self_update.go").write_text(PANEL_SELF_UPDATE_GO, encoding="utf-8", newline="\n")
     (source / "internal/machine/self_update.go").write_text(MACHINE_SELF_UPDATE_GO, encoding="utf-8", newline="\n")
+    (source / "internal/machine/machine_ops.go").write_text(MACHINE_OPS_GO, encoding="utf-8", newline="\n")
+    (source / "internal/machine/machine_ops_test.go").write_text(MACHINE_OPS_TEST_GO, encoding="utf-8", newline="\n")
     (source / "internal/machine/self_update_unix.go").write_text(MACHINE_SELF_UPDATE_UNIX_GO, encoding="utf-8", newline="\n")
     (source / "internal/machine/self_update_windows.go").write_text(MACHINE_SELF_UPDATE_WINDOWS_GO, encoding="utf-8", newline="\n")
     (source / "internal/machine/self_update_test.go").write_text(SELF_UPDATE_TEST_GO, encoding="utf-8", newline="\n")
@@ -1094,6 +1819,11 @@ def patch(source):
     # 4. Move per-node cert dir out of /etc/caddy/node-<id> into /var/lib/caddy/pki/site-<id>
     edit(
         "internal/config/config.go",
+        'nodeCfg.Kernel.ConfigDir = fmt.Sprintf("%s/node-%d", c.Kernel.ConfigDir, entry.NodeID)',
+        'nodeCfg.Kernel.ConfigDir = fmt.Sprintf("/var/lib/caddy/pki/site-%d", entry.NodeID)',
+    )
+    edit(
+        "internal/config/config.go",
         'nodeCfg.Kernel.ConfigDir = fmt.Sprintf("%s/node-%d", c.Kernel.ConfigDir, nodeID)',
         'nodeCfg.Kernel.ConfigDir = fmt.Sprintf("/var/lib/caddy/pki/site-%d", nodeID)',
     )
@@ -1132,7 +1862,7 @@ def patch(source):
         edit(
             "internal/machine/caddy_enrollment_test.go",
             'if r.URL.Path == "/api/v3/server/probes" {',
-            '''if r.URL.Path == "/api/v3/server/upgrade/poll" {
+            '''if r.URL.Path == "/api/v3/server/upgrade/poll" || r.URL.Path == "/api/v3/server/tunnel/poll" || r.URL.Path == "/api/v3/server/self-steal/poll" {
 \t\t\tif r.Method != "GET" || r.URL.Query().Get("machine_id") != "7" || r.URL.Query().Get("token") != "" || r.Header.Get("Authorization") != "Bearer fixture-private-machine-token" {
 \t\t\t\tbadAuth.Store(true)
 \t\t\t}
