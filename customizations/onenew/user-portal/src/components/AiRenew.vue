@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { NAlert, NButton, NIcon, NSelect, NTag, useMessage } from 'naive-ui'
-import { Check, Clock, Photo, Send, Sparkles, Upload } from '@vicons/tabler'
+import { Check, Clock, Photo, Receipt, Send, Upload } from '@vicons/tabler'
 import { api, stamp } from '../api'
 import { energy, energyName } from '../energy'
 
@@ -145,8 +145,9 @@ function onDrop(event: DragEvent) {
 function onPaste(event: ClipboardEvent) {
   const items = event.clipboardData?.items
   if (!items) return
-  for (const item of items) {
-    if (item.type.startsWith('image/')) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item && item.type.startsWith('image/')) {
       handleFile(item.getAsFile())
       break
     }
@@ -237,7 +238,7 @@ onUnmounted(() => {
       <p>上传 30 分钟内（北京时间）的付款截图，自动核验时间与金额并完成续费。</p>
     </div>
     <n-tag round :bordered="false" type="success">
-      <template #icon><n-icon :component="Sparkles" /></template>
+      <template #icon><n-icon :component="Receipt" /></template>
       仅限续费权限
     </n-tag>
   </div>
@@ -279,7 +280,7 @@ onUnmounted(() => {
         >
           <div class="ai-bubble">
             <div class="ai-bubble-head">
-              <n-icon v-if="item.role === 'ai'" :component="item.status === 'success' ? Check : Sparkles" size="15" />
+              <n-icon v-if="item.role === 'ai'" :component="item.status === 'success' ? Check : Receipt" size="15" />
               <span>{{ item.role === 'ai' ? 'AI 续费助手' : '我' }}</span>
             </div>
             <p class="ai-bubble-text">{{ item.text }}</p>

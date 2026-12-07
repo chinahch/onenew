@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,defineAsyncComponent,onMounted,onUnmounted,ref } from 'vue'
 import { NAlert,NButton,NDropdown,NIcon,NInput,NSpin,NTag,useMessage } from 'naive-ui'
-import { Dashboard,Users,LayersLinked as Layers,Link,Sun,Moon,ArrowRight,Mail,Lock,User,Apps,Bolt,Sparkles } from '@vicons/tabler'
+import { Dashboard,Users,LayersLinked as Layers,Link,Sun,Moon,ArrowRight,Mail,Lock,User,Apps,Bolt,Receipt } from '@vicons/tabler'
 import { api,ApiError,login as nativeLogin,logout as nativeLogout } from './api'
 import { createAccountState } from './account'
 import BrandMark from './components/BrandMark.vue'
@@ -32,9 +32,9 @@ function showLogin(){publicView.value='login';history.pushState(null,'','#login'
 function showHome(){publicView.value='home';history.pushState(null,'',location.pathname+location.search)}
 function syncPublicView(){publicView.value=initialPublicView(location.hash,location.search)}
 const customerShell=computed(()=>true)
-const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Sparkles},{key:'orders',label:'套餐续期',icon:Layers},{key:'energy',label:'补充能量',icon:Bolt},{key:'invite',label:'邀请好友',icon:Users}]
+const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Receipt},{key:'orders',label:'套餐续期',icon:Layers},{key:'energy',label:'补充能量',icon:Bolt},{key:'invite',label:'邀请好友',icon:Users}]
 const moreOptions=[{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
-const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Sparkles},{key:'orders',label:'续期',icon:Layers}]
+const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Receipt},{key:'orders',label:'续期',icon:Layers}]
 const mobileMoreOptions=[{label:'补充能量',key:'energy'},{label:'邀请好友',key:'invite'},{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
 const profileOptions=computed(()=>[{label:me.value?.email||'',key:'email',disabled:true},...(me.value?.admin_path?[{label:'管理后台',key:'admin'}]:[]),{label:'退出登录',key:'logout'}])
 function profileAction(key:string){if(key==='logout')logout();else if(key==='admin'&&me.value?.admin_path)location.assign(me.value.admin_path)}
