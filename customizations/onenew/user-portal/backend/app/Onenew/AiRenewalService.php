@@ -190,11 +190,11 @@ final class AiRenewalService
             '当前北京时间（UTC+8）是：' . $nowBeijing . '。',
             '请仔细查看用户上传的图片，只返回一个合法 JSON 对象，不要输出任何额外文字或解释。',
             'JSON 字段要求：',
-            '- is_payment_screenshot: boolean，是否为付款/转账凭证详情页截图',
-            '- direction: string，取值 "outgoing" | "incoming" | "unknown"。只有明确显示“我方付款支出/转账给他人/扫码付款成功/支付成功”（如金额带负号 -、有“付款时间”“支付成功”“付款方式”“收款方/商户全称”）才返回 "outgoing"；凡是收款、收红包、已存入零钱、金额带正号 +、有“收款时间”“来自xxx”、退款入账，必须返回 "incoming"',
+            '- is_payment_screenshot: boolean，是否为微信/支付宝付款或转账凭证详情页截图（包括微信“转账-等待对方确认收钱/对方已收钱”的支出详情页）',
+            '- direction: string，取值 "outgoing" | "incoming" | "unknown"。只有明确显示“我方付款支出/转账给他人/扫码付款成功/支付成功”（如金额带负号 -、有“付款时间”“转账时间”“支付成功”“付款方式”“收款方/商户全称”）才返回 "outgoing"；凡是收款、收红包、已存入零钱、金额带正号 +、有“收款时间”“来自xxx”、退款入账，必须返回 "incoming"',
             '- is_red_packet_or_income: boolean，只要是红包（微信红包/支付宝红包）、收款记录、已存入零钱、或退款入账，必须返回 true',
             '- amount_sign: string，取值 "minus" | "plus" | "none"，金额前是否有减号(-)、加号(+)或无符号',
-            '- paid: boolean，是否明确显示支付成功/已付款/已转账（待支付、已取消、失败、退款均返回 false）',
+            '- paid: boolean，是否明确显示支付成功/已付款/已转账（含微信转账“等待对方确认收钱”“对方已收钱”且金额为支出；待支付、已取消、失败、退款均返回 false）',
             '- payment_time_beijing: string|null，截图中的付款时间，统一转换为北京时间（UTC+8）格式 "YYYY-MM-DD HH:MM:SS"（若截图只有到分钟则补 ":00"，若缺少日期或年份则结合当前北京时间补全，无法确定则返回 null）',
             '- amount_yuan: number|null，实际付款金额（人民币元，例如 20 或 19.99），无法确定则返回 null',
             '- transaction_id: string|null，订单号/交易单号/商户单号，没有则返回 null',
@@ -217,7 +217,7 @@ final class AiRenewalService
                         ['type' => 'image_url', 'image_url' => ['url' => $dataUrl]],
                     ]],
                 ],
-                $tokenParam => 300,
+                $tokenParam => 800,
                 'temperature' => 0,
             ]);
 
