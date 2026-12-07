@@ -23,6 +23,15 @@ final class NodeInstallCommand
         if ($token === '') {
             throw new \InvalidArgumentException('服务器 Token 不能为空。');
         }
+        $mirror = trim((string) (function_exists('env') ? env('ONENEW_RELEASE_BASE_URL', '') : (getenv('ONENEW_RELEASE_BASE_URL') ?: '')));
+        if (!$upgrade && $mirror !== '' && str_starts_with($mirror, 'https://')) {
+            $base = rtrim($mirror, '/');
+            $entry = $base . '/install.sh';
+            return "printf '%s\\n' " . self::quote($token)
+                . " | ONENEW_RELEASE_BASE=" . self::quote($base)
+                . " bash <(curl -fsSL " . self::quote($entry) . " || printf '\\nexit 1\\n')"
+                . " --token-stdin --panel " . self::quote(rtrim($panel, '/')) . " --machine-id " . $machineId;
+        }
         // The short entry atomically downloads and hashes the complete installer,
         // handles sudo using the terminal, and keeps the machine token on stdin.
         $entry = self::BASE . ($upgrade ? '/upgrade' : '/install');

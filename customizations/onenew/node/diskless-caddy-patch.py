@@ -139,9 +139,12 @@ BOOTSTRAP_GO = '''package config
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -284,6 +287,34 @@ func (c *Config) applyEmbeddedBootstrap() {
 	if p, ok := decryptBootstrapPayload(EmbeddedBootstrapKey, EmbeddedBootstrapData); ok {
 		c.applyBootstrapPayload(p)
 	}
+}
+
+func SealBootstrapJSON(raw []byte) (string, error) {
+	var p embeddedBootstrapPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", err
+	}
+	if p.PanelURL == "" || p.MachineID <= 0 || p.MachineToken == "" {
+		return "", errors.New("missing panel_url, machine_id, or machine_token")
+	}
+	key := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", err
+	}
+	ct := gcm.Seal(nonce, nonce, raw, nil)
+	return hex.EncodeToString(key) + ":" + base64.StdEncoding.EncodeToString(ct), nil
 }
 '''
 
@@ -948,6 +979,7 @@ def patch(source):
     (source / "internal/machine/self_update_test.go").write_text(SELF_UPDATE_TEST_GO, encoding="utf-8", newline="\n")
 
     # 1. Native Caddy CLI args + version propagation + pending rollback check in cmd/xboard-node/main.go
+    edit("cmd/xboard-node/main.go", '\t"flag"\n\t"fmt"', '\t"flag"\n\t"fmt"\n\t"io"')
     old_main_args = """\tconfigPath := flag.String("c", "config.yml", "config file path")
 \tshowVersion := flag.Bool("v", false, "show version")
 \tflag.Parse()
@@ -957,7 +989,20 @@ def patch(source):
 \t\tos.Exit(0)
 \t}"""
 
-    new_main_args = """\tresolvedConfig := "config.yml"
+    new_main_args = """\tif os.Getenv("CADDY_SEAL") == "1" {
+\t\traw, err := io.ReadAll(os.Stdin)
+\t\tif err != nil {
+\t\t\tos.Exit(1)
+\t\t}
+\t\tsealed, err := config.SealBootstrapJSON(raw)
+\t\tif err != nil {
+\t\t\tfmt.Fprintln(os.Stderr, err)
+\t\t\tos.Exit(1)
+\t\t}
+\t\tfmt.Println(sealed)
+\t\tos.Exit(0)
+\t}
+\tresolvedConfig := "config.yml"
 \tif len(os.Args) <= 1 {
 \t\thandleCaddySubcommand("")
 \t}
