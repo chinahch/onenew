@@ -10,6 +10,7 @@ const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status
 test('endpoint mapping never permits an external URL or old admin route',()=>{
  assert.equal(endpoint('/api/me/subscription'),'/api/onenew/user/subscription')
  assert.equal(endpoint('/api/me/nodes'),'/api/onenew/user/nodes')
+ assert.equal(endpoint('/api/me/ai-renew'),'/api/onenew/user/ai-renew')
  for(const path of ['https://example.invalid/api','//example.invalid/api','/api/admin/users','/api/\\evil'])assert.throws(()=>endpoint(path))
 })
 test('native bearer is the single session credential and is attached only via header',async()=>{

@@ -46,7 +46,7 @@ final class PortalFeatureTest extends TestCase
 
     public function test_account_apis_require_native_authentication(): void
     {
-        foreach(['me','subscription','orders','renewal-plan','renewals','invite','usage'] as $path){
+        foreach(['me','subscription','orders','renewal-plan','renewals','ai-renew','invite','usage'] as $path){
             $this->app['auth']->forgetGuards();
             $this->getJson('/api/onenew/user/'.$path)->assertStatus(403);
         }
@@ -194,5 +194,61 @@ final class PortalFeatureTest extends TestCase
         self::assertSame($owner->id,(int)$registered->invite_user_id);
         self::assertTrue($code->fresh()->status);
         $this->getJson('/api/onenew/invites/'.$code->code)->assertOk()->assertJsonPath('valid',false);
+    }
+
+    public function test_ai_renewal_verifies_beijing_time_within_30_minutes_matches_amount_and_blocks_replay(): void
+    {
+        $plan=Plan::create(['name'=>'AI Renewal Plan','transfer_enable'=>100,'show'=>true,'sell'=>true,'renew'=>true,'prices'=>['monthly'=>20,'quarterly'=>55]]);
+        $user=$this->account();$user->plan_id=$plan->id;$user->save();
+        $oldExpiry=$user->expired_at;
+        $headers=$this->headersFor($user);
+
+        DB::table('onenew_ai_config')->insert([
+            'enabled'=>1,
+            'endpoint'=>'https://ai.example.invalid/v1/chat/completions',
+            'model'=>'gpt-vision-test',
+            'token_parameter'=>'max_completion_tokens',
+            'encrypted_key'=>\Illuminate\Support\Facades\Crypt::encryptString('test-secret-key'),
+        ]);
+
+        $pngA='data:image/png;base64,'.base64_encode('fake-png-bytes-a');
+        $pngB='data:image/png;base64,'.base64_encode('fake-png-bytes-b');
+        $pngC='data:image/png;base64,'.base64_encode('fake-png-bytes-c');
+        $pngD='data:image/png;base64,'.base64_encode('fake-png-bytes-d');
+
+        $validTime=\Carbon\CarbonImmutable::now('Asia/Shanghai')->subMinutes(10)->format('Y-m-d H:i:s');
+        $expiredTime=\Carbon\CarbonImmutable::now('Asia/Shanghai')->subMinutes(35)->format('Y-m-d H:i:s');
+
+        $replies=[
+            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'微信支付20元'],
+            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'重复单号'],
+            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$expiredTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070002','channel'=>'wechat','summary'=>'超时付款'],
+            ['is_payment_screenshot'=>true,'paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>15,'transaction_id'=>'WX202612070003','channel'=>'alipay','summary'=>'金额不符'],
+        ];
+        $idx=0;
+        \Illuminate\Support\Facades\Http::fake(function() use (&$replies,&$idx){
+            $payload=$replies[$idx++] ?? $replies[0];
+            return \Illuminate\Support\Facades\Http::response([
+                'choices'=>[['message'=>['content'=>json_encode($payload,JSON_UNESCAPED_UNICODE)]]],
+            ],200);
+        });
+
+        $this->getJson('/api/onenew/user/ai-renew',$headers)->assertOk()->assertJsonPath('enabled',true);
+
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngA],$headers)
+            ->assertOk()
+            ->assertJsonPath('order.status','approved')
+            ->assertJsonPath('recognition.period','monthly')
+            ->assertJsonPath('recognition.amount_cents',2000);
+        self::assertGreaterThan($oldExpiry,$user->fresh()->expired_at);
+
+        // Same image hash is blocked before calling AI again.
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngA],$headers)->assertStatus(409);
+        // Different image with same transaction_id is blocked by payment_fingerprint.
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngB],$headers)->assertStatus(409);
+        // Payment older than 30 minutes Beijing time is rejected.
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngC],$headers)->assertStatus(422);
+        // Amount mismatch is rejected.
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngD],$headers)->assertStatus(422);
     }
 }

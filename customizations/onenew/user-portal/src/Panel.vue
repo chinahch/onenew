@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,defineAsyncComponent,onMounted,onUnmounted,ref } from 'vue'
 import { NAlert,NButton,NDropdown,NIcon,NInput,NSpin,NTag,useMessage } from 'naive-ui'
-import { Dashboard,Users,LayersLinked as Layers,Link,Sun,Moon,ArrowRight,Mail,Lock,User,Apps,Bolt } from '@vicons/tabler'
+import { Dashboard,Users,LayersLinked as Layers,Link,Sun,Moon,ArrowRight,Mail,Lock,User,Apps,Bolt,Sparkles } from '@vicons/tabler'
 import { api,ApiError,login as nativeLogin,logout as nativeLogout } from './api'
 import { createAccountState } from './account'
 import BrandMark from './components/BrandMark.vue'
@@ -21,6 +21,7 @@ const Orders=defineAsyncComponent(()=>import('./components/Orders.vue'))
 const Energy=defineAsyncComponent(()=>import('./components/Energy.vue'))
 const Invites=defineAsyncComponent(()=>import('./components/Invites.vue'))
 const NodeHealth=defineAsyncComponent(()=>import('./components/NodeHealth.vue'))
+const AiRenew=defineAsyncComponent(()=>import('./components/AiRenew.vue'))
 defineProps<{dark:boolean}>();defineEmits(['theme'])
 const account=createAccountState<any>();const me=account.user,zone=account.timezone
 const loading=ref(true),error=ref(''),page=ref('overview'),email=ref(''),password=ref(''),signing=ref(false),mobile=ref(false),accountError=ref('');let accountTimer:ReturnType<typeof setInterval>|undefined
@@ -31,10 +32,10 @@ function showLogin(){publicView.value='login';history.pushState(null,'','#login'
 function showHome(){publicView.value='home';history.pushState(null,'',location.pathname+location.search)}
 function syncPublicView(){publicView.value=initialPublicView(location.hash,location.search)}
 const customerShell=computed(()=>true)
-const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'orders',label:'套餐续期',icon:Layers},{key:'energy',label:'补充能量',icon:Bolt},{key:'invite',label:'邀请好友',icon:Users}]
+const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Sparkles},{key:'orders',label:'套餐续期',icon:Layers},{key:'energy',label:'补充能量',icon:Bolt},{key:'invite',label:'邀请好友',icon:Users}]
 const moreOptions=[{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
-const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'orders',label:'续期',icon:Layers},{key:'energy',label:'能量',icon:Bolt}]
-const mobileMoreOptions=[{label:'邀请好友',key:'invite'},{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
+const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Sparkles},{key:'orders',label:'续期',icon:Layers}]
+const mobileMoreOptions=[{label:'补充能量',key:'energy'},{label:'邀请好友',key:'invite'},{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
 const profileOptions=computed(()=>[{label:me.value?.email||'',key:'email',disabled:true},...(me.value?.admin_path?[{label:'管理后台',key:'admin'}]:[]),{label:'退出登录',key:'logout'}])
 function profileAction(key:string){if(key==='logout')logout();else if(key==='admin'&&me.value?.admin_path)location.assign(me.value.admin_path)}
 const invitation=inviteCode(location.search),registering=ref(!!invitation),inviteValid=ref(false),inviteLoading=ref(!!invitation),registrationNotice=ref('')
@@ -62,7 +63,7 @@ onMounted(()=>{window.addEventListener('onenew-session',sessionChanged);window.a
  </div>
  <div v-else class="app-shell" :class="{'customer-shell':customerShell}">
    <div class="main-wrap"><header v-if="customerShell" class="customer-topbar"><a class="brand customer-brand" href="#" @click.prevent="select('overview')"><BrandMark/>{{identity.name}}</a><nav class="customer-nav"><button v-for="item in customerTabs" :key="item.key" :class="{active:page===item.key}" @click="select(item.key)"><n-icon :component="item.icon" size="18"/><span>{{item.label}}</span></button><n-dropdown trigger="click" :options="moreOptions" @select="select"><button :class="{active:['connectivity','usage'].includes(page)}"><n-icon :component="Apps" size="18"/><span>更多</span></button></n-dropdown></nav><div class="customer-tools"><SeasonSelector/><n-button circle secondary :title="dark?'浅色模式':'深色模式'" @click="$emit('theme')"><n-icon :component="dark?Sun:Moon"/></n-button><n-dropdown trigger="click" :options="profileOptions" @select="profileAction"><n-button circle secondary title="账户菜单"><n-icon :component="User"/></n-button></n-dropdown></div></header>
-   <main class="main-content"><n-alert v-if="accountError" type="warning" class="space-bottom">{{accountError}}</n-alert><Transition name="page-fade" mode="out-in"><UserDashboard v-if="page==='overview'&&customerShell" :key="'overview'" :me="me" :zone="zone" @navigate="select"/><Usage v-else-if="page==='usage'" :key="'usage'" :me="me" :zone="zone"/><NodeHealth v-else-if="page==='connectivity'" :key="'connectivity'"/><Orders v-else-if="page==='orders'" :key="'orders'" :me="me" @changed="refreshAccount"/><Energy v-else-if="page==='energy'" :key="'energy'" :me="me" @changed="refreshAccount"/><Invites v-else-if="page==='invite'" :key="'invite'"/><Subscription v-else :key="'subscription'" :me="me" :zone="zone" @renew="select('orders')"/></Transition></main><footer class="main-footer"><span>{{seasonCopy[season].footer}}</span></footer></div>
-   <nav v-if="customerShell" class="mobile-bottom-nav" aria-label="移动端导航"><button v-for="item in mobileTabs" :key="item.key" :class="{active:page===item.key}" @click="select(item.key)"><n-icon :component="item.icon" size="20"/><span>{{item.label}}</span></button><n-dropdown trigger="click" placement="top-end" :options="mobileMoreOptions" @select="select"><button :class="{active:['invite','connectivity','usage'].includes(page)}"><n-icon :component="Apps" size="20"/><span>更多</span></button></n-dropdown></nav>
+   <main class="main-content"><n-alert v-if="accountError" type="warning" class="space-bottom">{{accountError}}</n-alert><Transition name="page-fade" mode="out-in"><UserDashboard v-if="page==='overview'&&customerShell" :key="'overview'" :me="me" :zone="zone" @navigate="select"/><Usage v-else-if="page==='usage'" :key="'usage'" :me="me" :zone="zone"/><NodeHealth v-else-if="page==='connectivity'" :key="'connectivity'"/><AiRenew v-else-if="page==='ai-renew'" :key="'ai-renew'" :me="me" @changed="refreshAccount" @navigate="select"/><Orders v-else-if="page==='orders'" :key="'orders'" :me="me" @changed="refreshAccount"/><Energy v-else-if="page==='energy'" :key="'energy'" :me="me" @changed="refreshAccount"/><Invites v-else-if="page==='invite'" :key="'invite'"/><Subscription v-else :key="'subscription'" :me="me" :zone="zone" @renew="select('orders')"/></Transition></main><footer class="main-footer"><span>{{seasonCopy[season].footer}}</span></footer></div>
+   <nav v-if="customerShell" class="mobile-bottom-nav" aria-label="移动端导航"><button v-for="item in mobileTabs" :key="item.key" :class="{active:page===item.key}" @click="select(item.key)"><n-icon :component="item.icon" size="20"/><span>{{item.label}}</span></button><n-dropdown trigger="click" placement="top-end" :options="mobileMoreOptions" @select="select"><button :class="{active:['energy','invite','connectivity','usage'].includes(page)}"><n-icon :component="Apps" size="20"/><span>更多</span></button></n-dropdown></nav>
  </div>
 </template>
