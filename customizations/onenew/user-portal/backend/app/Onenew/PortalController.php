@@ -127,6 +127,46 @@ final class PortalController extends Controller
         return app(OrderController::class)->cancel($request);
     }
 
+    public function aiRenewHistory(Request $request)
+    {
+        $user = $request->user();
+        $service = app(AiRenewalService::class);
+        $records = DB::table('onenew_ai_renewals')
+            ->where('user_id', $user->id)
+            ->orderByDesc('id')
+            ->limit(20)
+            ->get()
+            ->map(fn($r) => [
+                'id' => $r->id,
+                'trade_no' => $r->trade_no,
+                'payment_time_beijing' => $r->payment_time_beijing,
+                'amount_cents' => (int) $r->amount_cents,
+                'channel' => $r->channel,
+                'transaction_id' => $r->transaction_id,
+                'period' => $r->period,
+                'status' => $r->status,
+                'ai_summary' => $r->ai_summary,
+                'created_at' => PortalData::iso((int) $r->created_at),
+            ]);
+        return response()->json([
+            'enabled' => $service->isConfigured(),
+            'plan' => PortalData::plan($user->plan),
+            'expires_at' => PortalData::iso($user->expired_at),
+            'records' => $records,
+        ]);
+    }
+
+    public function aiRenew(Request $request)
+    {
+        $input = $request->validate([
+            'image' => 'required|string|max:8000000',
+            'period' => 'nullable|string|max:32',
+        ]);
+        return response()->json(
+            app(AiRenewalService::class)->process($request->user(), $input['image'], $input['period'] ?? null)
+        );
+    }
+
     public function invite(Request $request)
     {
         $native=app(InviteController::class)->fetch($request)->getData(true)['data'];

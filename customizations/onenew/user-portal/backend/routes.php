@@ -14,6 +14,8 @@ Route::prefix('api/onenew')->middleware(['api'])->group(function(){
         Route::get('renewals',[PortalController::class,'orders']);
         Route::post('renewals',[PortalController::class,'renew'])->middleware('throttle:20,1');
         Route::post('renewals/{trade}/cancel',[PortalController::class,'cancel']);
+        Route::get('ai-renew',[PortalController::class,'aiRenewHistory']);
+        Route::post('ai-renew',[PortalController::class,'aiRenew'])->middleware('throttle:6,1');
         Route::get('invite',[PortalController::class,'invite']);
         Route::post('invite',[PortalController::class,'createInvite'])->middleware('throttle:10,1');
         Route::get('usage',[PortalController::class,'usage']);
