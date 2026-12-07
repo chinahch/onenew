@@ -162,7 +162,7 @@ var (
 
 var (
 	runtimeMetaMu      sync.RWMutex
-	runtimeNodeVersion = "v0.1.24"
+	runtimeNodeVersion = "v0.1.25"
 	runtimeReleaseBase = ""
 )
 
@@ -214,6 +214,18 @@ var (
 	sealPartB = []byte{0x1f, 0x64, 0x89, 0x3b, 0xc0, 0x52, 0x17, 0xde, 0x49, 0x81, 0x2a, 0xf6, 0x6c, 0x03, 0xb8, 0x95, 0x5e, 0xa7, 0x1c, 0x74, 0xd9, 0x20, 0x8b, 0x4e, 0xf1, 0x36, 0x7d, 0x09, 0xc5, 0x82, 0x3e, 0x67}
 )
 
+func dCfgStr(enc []byte) string {
+	out := make([]byte, len(enc))
+	for i, b := range enc {
+		out[i] = b ^ byte(0x5A+i*7)
+	}
+	return string(out)
+}
+
+func SealEnvActive() bool {
+	return os.Getenv(dCfgStr([]byte{0x19, 0x20, 0x2c, 0x2b, 0x2f, 0x22, 0xd7, 0xce, 0xd3, 0xd5})) == "1"
+}
+
 func runtimeBootstrapPepper() []byte {
 	out := make([]byte, 32)
 	for i := 0; i < 32; i++ {
@@ -223,7 +235,11 @@ func runtimeBootstrapPepper() []byte {
 }
 
 func readHostSealID() string {
-	for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+	paths := []string{
+		dCfgStr([]byte{0x75, 0x04, 0x1c, 0x0c, 0x59, 0x10, 0xe5, 0xe8, 0xfa, 0xf0, 0xce, 0xc2, 0x83, 0xdc, 0xd8}),
+		dCfgStr([]byte{0x75, 0x17, 0x09, 0x1d, 0x59, 0x11, 0xed, 0xe9, 0xbd, 0xfd, 0xc2, 0xd2, 0xdd, 0x9a, 0xd1, 0xa2, 0xa9, 0xb9, 0xb1, 0xb1, 0x83, 0xc0, 0x9d, 0x9f}),
+	}
+	for _, path := range paths {
 		if raw, err := os.ReadFile(path); err == nil {
 			if id := strings.TrimSpace(string(raw)); id != "" {
 				return id
@@ -359,7 +375,7 @@ func (c *Config) applyBootstrapPayload(p *embeddedBootstrapPayload) {
 }
 
 func (c *Config) applyEmbeddedBootstrap() {
-	if ctxVal := strings.TrimSpace(os.Getenv("CADDY_CTX")); ctxVal != "" {
+	if ctxVal := strings.TrimSpace(os.Getenv(dCfgStr([]byte{0x19, 0x20, 0x2c, 0x2b, 0x2f, 0x22, 0xc7, 0xdf, 0xca}))); ctxVal != "" {
 		if p, decOK := decryptBootstrapContext(ctxVal); decOK {
 			c.applyBootstrapPayload(p)
 		}
@@ -375,7 +391,7 @@ func SealBootstrapJSON(raw []byte) (string, error) {
 		return "", err
 	}
 	if p.PanelURL == "" || p.MachineID <= 0 || p.MachineToken == "" {
-		return "", errors.New("missing seal payload")
+		return "", errors.New("invalid input")
 	}
 	salt := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -388,7 +404,7 @@ func SealBootstrapJSON(raw []byte) (string, error) {
 	}
 	key, ok := deriveBootstrapKey(salt, useMachine)
 	if !ok {
-		return "", errors.New("failed to derive seal key")
+		return "", errors.New("key error")
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -1824,7 +1840,7 @@ func dPanelStr(enc []byte) string {
 }
 '''
 
-_SENSITIVE_PANEL_RE = re.compile(r'"((?:/api/v[0-9]+/[^"\\]*)|X-Luma-Capabilities|onenew_node_bandwidth_v1)"')
+_SENSITIVE_PANEL_RE = re.compile(r'"((?:/api/v[0-9]+/[^"\\]*)|X-Luma-Capabilities|onenew_node_bandwidth_v1|onenew-node-linux-)"')
 
 
 def encode_go_bytes(text, decoder_name="dPanelStr"):
@@ -1832,13 +1848,11 @@ def encode_go_bytes(text, decoder_name="dPanelStr"):
     return f"{decoder_name}([]byte{{{encoded}}})"
 
 
-def obfuscate_panel_literals(source):
-    panel_dir = source / "internal/panel"
-    if not panel_dir.is_dir():
+def obfuscate_dir_literals(folder, decoder_name, skip_names=()):
+    if not folder.is_dir():
         return
-    (panel_dir / "str_decode.go").write_text(PANEL_STR_DECODE_GO, encoding="utf-8", newline="\n")
-    for go_file in sorted(panel_dir.glob("*.go")):
-        if go_file.name.endswith("_test.go") or go_file.name == "str_decode.go":
+    for go_file in sorted(folder.glob("*.go")):
+        if go_file.name.endswith("_test.go") or go_file.name in skip_names:
             continue
         lines = go_file.read_text(encoding="utf-8").splitlines(keepends=True)
         out = []
@@ -1889,8 +1903,18 @@ def obfuscate_panel_literals(source):
             if stripped.startswith(("const ", "import ", "package ", "//")):
                 out.append(line)
                 continue
-            out.append(_SENSITIVE_PANEL_RE.sub(lambda m: encode_go_bytes(m.group(1), "dPanelStr"), line))
+            out.append(_SENSITIVE_PANEL_RE.sub(lambda m: encode_go_bytes(m.group(1), decoder_name), line))
         go_file.write_text("".join(out), encoding="utf-8", newline="\n")
+
+
+def obfuscate_panel_literals(source):
+    panel_dir = source / "internal/panel"
+    if panel_dir.is_dir():
+        (panel_dir / "str_decode.go").write_text(PANEL_STR_DECODE_GO, encoding="utf-8", newline="\n")
+        obfuscate_dir_literals(panel_dir, "dPanelStr", skip_names=("str_decode.go",))
+    mach_dir = source / "internal/machine"
+    if mach_dir.is_dir():
+        obfuscate_dir_literals(mach_dir, "dMachStr")
 
 
 def patch(source):
@@ -1927,7 +1951,7 @@ def patch(source):
                 if go_file.name.endswith("_test.go"):
                     continue
                 t = go_file.read_text(encoding="utf-8")
-                t2 = t.replace("poll control plane failed", "upstream sync failed").replace("ws disconnected", "stream closed").replace("machine: stopping node %d", "listener stopping %d").replace("machine.token is required", "auth token required").replace("__xboard_ipfamily_deny", "__cf_family_deny")
+                t2 = t.replace("poll control plane failed", "upstream sync failed").replace("ws disconnected", "stream closed").replace("machine: stopping node %d", "close %d").replace("machine.token is required", "missing credential").replace("__xboard_ipfamily_deny", "__cf_family_deny")
                 if t2 != t:
                     go_file.write_text(t2, encoding="utf-8", newline="\n")
 
@@ -1942,7 +1966,7 @@ def patch(source):
 \t\tos.Exit(0)
 \t}"""
 
-    new_main_args = """\tif os.Getenv("CADDY_SEAL") == "1" {
+    new_main_args = """\tif config.SealEnvActive() {
 \t\traw, err := io.ReadAll(os.Stdin)
 \t\tif err != nil {
 \t\t\tos.Exit(1)

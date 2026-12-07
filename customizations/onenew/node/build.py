@@ -63,7 +63,7 @@ def build(source, arch, out):
     flags = f'-s -w -X main.version={VERSION} -X main.buildTime={stamp}'
     for name, target in [('caddy', './cmd/xboard-node'), ('caddyctl', './cmd/xbctl')]:
         use_garble = name == 'caddy' and os.environ.get('ONENEW_GARBLE') == '1'
-        cmd_prefix = ['garble', '-tiny', '-literals', 'build'] if use_garble else ['go', 'build']
+        cmd_prefix = ['garble', '-tiny', 'build'] if use_garble else ['go', 'build']
         command = cmd_prefix + ['-p', '2', '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags', flags]
         if name == 'caddy':
             command += ['-tags', 'with_quic with_utls with_wireguard with_acme with_clash_api']
