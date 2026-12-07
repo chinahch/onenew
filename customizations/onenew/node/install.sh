@@ -4,7 +4,7 @@ set -Eeuo pipefail
 umask 077
 VERSION=onenew-v0.1.22
 RELEASE=node-v0.1.22
-BASE="https://github.com/chinahch/onenew/releases/download/$RELEASE"
+BASE="${ONENEW_RELEASE_BASE:-https://github.com/chinahch/onenew/releases/download}/$RELEASE"
 ROOT=/etc/caddy
 PANEL= TOKEN= MACHINE= CHECK=0 UPGRADE=0 REFRESH=0
 fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
