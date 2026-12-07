@@ -69,13 +69,7 @@ final class PortalController extends Controller
 
     public function rotate(Request $request)
     {
-        return DB::transaction(function() use ($request) {
-            User::whereKey($request->user()->id)->lockForUpdate()->firstOrFail();
-            $response=app(UserController::class)->resetSecurity($request);
-            $data=$response->getData(true);
-            abort_unless($response->isSuccessful(),422,$data['message']??'重置失败');
-            return response()->json(['path'=>$this->stableLink($request)]);
-        },3);
+        abort(403, '订阅链接重置已关闭，请联系管理员');
     }
 
     public function logout(Request $request)

@@ -62,9 +62,9 @@ final class PortalFeatureTest extends TestCase
         $second=$this->getJson('/api/onenew/user/subscription',$headers)->assertOk()->json('path');
         self::assertSame($first,$second);self::assertStringContainsString($user->token,$first);
         self::assertStringNotContainsString($user->token,DB::table('onenew_user_subscription_links')->where('user_id',$user->id)->value('encrypted_url'));
-        $rotated=$this->postJson('/api/onenew/user/subscription-token',[],$headers)->assertOk()->json('path');
-        self::assertNotSame($first,$rotated);self::assertStringContainsString($user->fresh()->token,$rotated);
-        $this->getJson('/api/onenew/user/subscription',$headers)->assertOk()->assertJsonPath('path',$rotated);
+        $this->postJson('/api/onenew/user/subscription-token',[],$headers)->assertForbidden();
+        self::assertSame($first,$this->getJson('/api/onenew/user/subscription',$headers)->assertOk()->json('path'));
+        self::assertStringContainsString($user->fresh()->token,$first);
         $this->postJson('/api/onenew/user/logout',[],$headers)->assertOk();
         $this->app['auth']->forgetGuards();
         $this->getJson('/api/onenew/user/me',$headers)->assertStatus(403);
@@ -123,8 +123,9 @@ final class PortalFeatureTest extends TestCase
         $fresh=$user->fresh();$this->assertSame($token,$fresh->token);$this->assertSame($uuid,$fresh->uuid);$this->assertGreaterThan(time(),$fresh->expired_at);
         $this->getJson('/api/onenew/user/subscription',$headers)->assertOk()->assertJsonPath('path',$link);
         $this->app['auth']->forgetGuards();$this->get($path)->assertOk();
-        // An explicit security reset still revokes the old URL; no compatibility alias is created.
-        $this->postJson('/api/onenew/user/subscription-token',[],$headers)->assertOk();$this->app['auth']->forgetGuards();$this->get($path)->assertStatus(403);
+        $this->postJson('/api/onenew/user/subscription-token',[],$headers)->assertForbidden();$this->app['auth']->forgetGuards();$this->get($path)->assertOk();
+        // Rotating the token via native security reset still revokes the old URL; no compatibility alias is created.
+        $user->forceFill(['token'=>bin2hex(random_bytes(16))])->save();$this->app['auth']->forgetGuards();$this->get($path)->assertStatus(403);
     }
 
     public function test_subscription_tokens_remain_strictly_bounded_and_case_sensitive(): void
