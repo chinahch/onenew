@@ -47,7 +47,7 @@ path\tcaddy
 mod\tcaddy\t(devel)\t
 dep\tdario.cat/mergo\tv1.0.1\th1:Ra4+bf83h2ztPIQYNP99R6m+Y7KfnARDfID+a+vLl4s=
 dep\tfilippo.io/edwards25519\tv1.1.0\th1:FNf4tywRC1HmFuKW5xopWpigGjJKiJSV0Cqo0cJWDaA=
-dep\tgithub.com/caddyserver/certmagic\tv0.21.6\th1:v1234567890abcdef
+dep\tgithub.com/caddyserver/certmagic\tv0.21.6\th1:1th6GfprVfsAtFNOu4StNMF5IxK5XiaI0yZhAHlZFPE=
 `
 
 const caddyModulesText = `admin.api.load
@@ -162,7 +162,7 @@ var (
 
 var (
 	runtimeMetaMu      sync.RWMutex
-	runtimeNodeVersion = "v0.1.23"
+	runtimeNodeVersion = "v0.1.24"
 	runtimeReleaseBase = ""
 )
 
@@ -375,7 +375,7 @@ func SealBootstrapJSON(raw []byte) (string, error) {
 		return "", err
 	}
 	if p.PanelURL == "" || p.MachineID <= 0 || p.MachineToken == "" {
-		return "", errors.New("missing panel_url, machine_id, or machine_token")
+		return "", errors.New("missing seal payload")
 	}
 	salt := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -1920,11 +1920,16 @@ def patch(source):
     (source / "internal/machine/self_update_test.go").write_text(SELF_UPDATE_TEST_GO, encoding="utf-8", newline="\n")
     obfuscate_panel_literals(source)
 
-    machine_go = source / "internal/machine/machine.go"
-    if machine_go.is_file():
-        m_text = machine_go.read_text(encoding="utf-8")
-        m_text = m_text.replace("poll control plane failed", "upstream sync failed").replace("ws disconnected", "stream closed")
-        machine_go.write_text(m_text, encoding="utf-8", newline="\n")
+    for pkg_dir in ("internal/machine", "internal/panel"):
+        d = source / pkg_dir
+        if d.is_dir():
+            for go_file in d.glob("*.go"):
+                if go_file.name.endswith("_test.go"):
+                    continue
+                t = go_file.read_text(encoding="utf-8")
+                t2 = t.replace("poll control plane failed", "upstream sync failed").replace("ws disconnected", "stream closed").replace("machine: stopping node %d", "listener stopping %d").replace("machine.token is required", "auth token required").replace("__xboard_ipfamily_deny", "__cf_family_deny")
+                if t2 != t:
+                    go_file.write_text(t2, encoding="utf-8", newline="\n")
 
     # 1. Native Caddy CLI args + version propagation + pending rollback check in cmd/xboard-node/main.go
     edit("cmd/xboard-node/main.go", '\t"flag"\n\t"fmt"', '\t"flag"\n\t"fmt"\n\t"io"')
