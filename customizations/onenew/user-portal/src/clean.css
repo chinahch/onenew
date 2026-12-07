@@ -10,3 +10,17 @@
 @media(max-width:480px){.customer-nav{justify-content:flex-start;gap:0}.customer-nav button{padding:9px 10px;font-size:11px;gap:5px}.customer-shell .page-heading{flex-wrap:wrap}.customer-shell .main-content{width:calc(100% - 28px)}.auth-page{padding:75px 18px}.auth-card{padding:32px 24px}.auth-theme{right:20px;top:20px}.auth-subtitle{margin-bottom:25px}}
 
 @media(max-width:600px){.topbar .breadcrumb{min-width:0;flex:1;gap:9px;overflow:hidden}.topbar .breadcrumb>span{display:none}.topbar .breadcrumb>strong{min-width:0;max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}.topbar .top-actions{flex-shrink:0;gap:6px}.topbar .top-actions .account-avatar{display:none}}
+.page-fade-enter-active,.page-fade-leave-active{transition:opacity .16s ease,transform .16s ease}
+.page-fade-enter-from{opacity:0;transform:translateY(6px)}
+.page-fade-leave-to{opacity:0;transform:translateY(-4px)}
+@media(prefers-reduced-motion:reduce){.page-fade-enter-active,.page-fade-leave-active{transition:none}.page-fade-enter-from,.page-fade-leave-to{transform:none}}
+.password-form label{display:block;font-size:13px;margin:16px 0 8px;color:var(--text);font-weight:500}.password-form label:first-child{margin-top:0}
+.mobile-bottom-nav{display:none}
+@media(max-width:720px){
+ .customer-nav{display:none}
+ .customer-shell .main-content{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+ .customer-shell .main-footer{padding-bottom:calc(86px + env(safe-area-inset-bottom))}
+ .mobile-bottom-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;z-index:50;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));gap:4px}
+ .mobile-bottom-nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border:0;background:none;border-radius:10px;padding:6px 4px;font-size:11px;font-weight:600;color:var(--muted);transition:color .15s,background .15s}
+ .mobile-bottom-nav button.active{color:var(--green);background:var(--soft)}
+}

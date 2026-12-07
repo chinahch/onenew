@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,defineAsyncComponent,onMounted,onUnmounted,ref } from 'vue'
-import { NAlert,NButton,NDropdown,NIcon,NInput,NSpin,NTag,useMessage } from 'naive-ui'
-import { Dashboard,Users,LayersLinked as Layers,Link,Sun,Moon,ArrowRight,Mail,Lock,User,Apps,Bolt } from '@vicons/tabler'
+import { NAlert,NButton,NDropdown,NIcon,NInput,NModal,NSpin,NTag,useMessage } from 'naive-ui'
+import { Dashboard,Users,LayersLinked as Layers,Link,Sun,Moon,ArrowRight,Mail,Lock,User,Apps,Bolt,Key } from '@vicons/tabler'
 import { api,ApiError,login as nativeLogin,logout as nativeLogout } from './api'
 import { createAccountState } from './account'
 import BrandMark from './components/BrandMark.vue'
@@ -33,8 +33,26 @@ function syncPublicView(){publicView.value=initialPublicView(location.hash,locat
 const customerShell=computed(()=>true)
 const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'orders',label:'套餐续期',icon:Layers},{key:'energy',label:'补充能量',icon:Bolt},{key:'invite',label:'邀请好友',icon:Users}]
 const moreOptions=[{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
-const profileOptions=computed(()=>[{label:me.value?.email||'',key:'email',disabled:true},...(me.value?.admin_path?[{label:'管理后台',key:'admin'}]:[]),{label:'退出登录',key:'logout'}])
-function profileAction(key:string){if(key==='logout')logout();else if(key==='admin'&&me.value?.admin_path)location.assign(me.value.admin_path)}
+const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'orders',label:'续期',icon:Layers},{key:'energy',label:'能量',icon:Bolt}]
+const mobileMoreOptions=[{label:'邀请好友',key:'invite'},{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
+const profileOptions=computed(()=>[{label:me.value?.email||'',key:'email',disabled:true},{label:'修改密码',key:'password'},...(me.value?.admin_path?[{label:'管理后台',key:'admin'}]:[]),{label:'退出登录',key:'logout'}])
+const passwordOpen=ref(false),oldPassword=ref(''),newPassword=ref(''),confirmPassword=ref(''),changingPassword=ref(false),passwordError=ref('')
+function openPasswordModal(){oldPassword.value='';newPassword.value='';confirmPassword.value='';passwordError.value='';passwordOpen.value=true}
+async function submitPassword(){
+ if(changingPassword.value)return
+ passwordError.value=''
+ if(!oldPassword.value){passwordError.value='请输入当前密码';return}
+ if(newPassword.value.length<8){passwordError.value='新密码长度不能少于 8 位';return}
+ if(newPassword.value!==confirmPassword.value){passwordError.value='两次输入的新密码不一致';return}
+ changingPassword.value=true
+ try{
+  await api('/api/v1/user/changePassword',{method:'POST',body:JSON.stringify({old_password:oldPassword.value,new_password:newPassword.value})})
+  passwordOpen.value=false
+  oldPassword.value='';newPassword.value='';confirmPassword.value=''
+  message.success('密码已修改，其他设备登录已失效')
+ }catch(e){passwordError.value=(e as Error).message}finally{changingPassword.value=false}
+}
+function profileAction(key:string){if(key==='logout')logout();else if(key==='password')openPasswordModal();else if(key==='admin'&&me.value?.admin_path)location.assign(me.value.admin_path)}
 const invitation=inviteCode(location.search),registering=ref(!!invitation),inviteValid=ref(false),inviteLoading=ref(!!invitation),registrationNotice=ref('')
 async function verifyInvite(){if(!invitation)return;inviteLoading.value=true;try{const data=await api('/api/invites/'+encodeURIComponent(invitation));inviteValid.value=data.valid===true;emailRequired.value=data.email_verify===true;if(data.captcha_enable){inviteValid.value=false;error.value='此站点已启用人机验证，当前用户界面暂不支持此注册方式，请联系管理员。'}else if(!inviteValid.value)error.value='邀请链接已失效。'}catch(e){error.value=(e as Error).message;inviteValid.value=false}finally{inviteLoading.value=false}}
 async function sendCode(){sendingCode.value=true;try{await api('/api/v1/passport/comm/sendEmailVerify',{method:'POST',body:JSON.stringify({email:email.value})});message.success('验证码已发送，请检查邮箱')}catch(e){error.value=(e as Error).message}finally{sendingCode.value=false}}
@@ -60,6 +78,19 @@ onMounted(()=>{window.addEventListener('onenew-session',sessionChanged);window.a
  </div>
  <div v-else class="app-shell" :class="{'customer-shell':customerShell}">
    <div class="main-wrap"><header v-if="customerShell" class="customer-topbar"><a class="brand customer-brand" href="#" @click.prevent="select('overview')"><BrandMark/>{{identity.name}}</a><nav class="customer-nav"><button v-for="item in customerTabs" :key="item.key" :class="{active:page===item.key}" @click="select(item.key)"><n-icon :component="item.icon" size="18"/><span>{{item.label}}</span></button><n-dropdown trigger="click" :options="moreOptions" @select="select"><button :class="{active:['connectivity','usage'].includes(page)}"><n-icon :component="Apps" size="18"/><span>更多</span></button></n-dropdown></nav><div class="customer-tools"><SeasonSelector/><n-button circle secondary :title="dark?'浅色模式':'深色模式'" @click="$emit('theme')"><n-icon :component="dark?Sun:Moon"/></n-button><n-dropdown trigger="click" :options="profileOptions" @select="profileAction"><n-button circle secondary title="账户菜单"><n-icon :component="User"/></n-button></n-dropdown></div></header>
-   <main class="main-content"><n-alert v-if="accountError" type="warning" class="space-bottom">{{accountError}}</n-alert><UserDashboard v-if="page==='overview'&&customerShell" :me="me" :zone="zone" @navigate="select"/><Usage v-else-if="page==='usage'" :me="me" :zone="zone"/><NodeHealth v-else-if="page==='connectivity'"/><Orders v-else-if="page==='orders'" :me="me" @changed="refreshAccount"/><Energy v-else-if="page==='energy'" :me="me" @changed="refreshAccount"/><Invites v-else-if="page==='invite'"/><Subscription v-else :me="me" :zone="zone" @renew="select('orders')"/></main><footer class="main-footer"><span>{{seasonCopy[season].footer}}</span></footer></div>
+   <main class="main-content"><n-alert v-if="accountError" type="warning" class="space-bottom">{{accountError}}</n-alert><Transition name="page-fade" mode="out-in"><UserDashboard v-if="page==='overview'&&customerShell" :key="'overview'" :me="me" :zone="zone" @navigate="select"/><Usage v-else-if="page==='usage'" :key="'usage'" :me="me" :zone="zone"/><NodeHealth v-else-if="page==='connectivity'" :key="'connectivity'"/><Orders v-else-if="page==='orders'" :key="'orders'" :me="me" @changed="refreshAccount"/><Energy v-else-if="page==='energy'" :key="'energy'" :me="me" @changed="refreshAccount"/><Invites v-else-if="page==='invite'" :key="'invite'"/><Subscription v-else :key="'subscription'" :me="me" :zone="zone" @renew="select('orders')"/></Transition></main><footer class="main-footer"><span>{{seasonCopy[season].footer}}</span></footer></div>
+   <nav v-if="customerShell" class="mobile-bottom-nav" aria-label="移动端导航"><button v-for="item in mobileTabs" :key="item.key" :class="{active:page===item.key}" @click="select(item.key)"><n-icon :component="item.icon" size="20"/><span>{{item.label}}</span></button><n-dropdown trigger="click" placement="top-end" :options="mobileMoreOptions" @select="select"><button :class="{active:['invite','connectivity','usage'].includes(page)}"><n-icon :component="Apps" size="20"/><span>更多</span></button></n-dropdown></nav>
+   <n-modal v-model:show="passwordOpen" preset="card" class="resource-modal" title="修改密码">
+    <n-alert v-if="passwordError" type="error" class="space-bottom">{{passwordError}}</n-alert>
+    <form class="password-form" @submit.prevent="submitPassword">
+     <label for="old-pwd">当前密码</label>
+     <n-input v-model:value="oldPassword" type="password" show-password-on="click" placeholder="请输入当前密码" :input-props="{id:'old-pwd',autocomplete:'current-password',required:true}"><template #prefix><n-icon :component="Lock"/></template></n-input>
+     <label for="new-pwd">新密码（至少 8 位）</label>
+     <n-input v-model:value="newPassword" type="password" show-password-on="click" placeholder="请输入至少 8 位新密码" :input-props="{id:'new-pwd',autocomplete:'new-password',required:true,minlength:8}"><template #prefix><n-icon :component="Key"/></template></n-input>
+     <label for="confirm-pwd">确认新密码</label>
+     <n-input v-model:value="confirmPassword" type="password" show-password-on="click" placeholder="请再次输入新密码" :input-props="{id:'confirm-pwd',autocomplete:'new-password',required:true,minlength:8}"><template #prefix><n-icon :component="Key"/></template></n-input>
+     <div class="modal-footer" style="margin-top:22px"><n-button @click="passwordOpen=false">取消</n-button><n-button type="primary" attr-type="submit" :loading="changingPassword">确认修改</n-button></div>
+    </form>
+   </n-modal>
  </div>
 </template>
