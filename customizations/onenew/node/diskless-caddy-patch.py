@@ -1,5 +1,6 @@
 """Add diskless CADDY_CTX/encrypted bootstrap, native Caddy CLI disguise, and in-process self-updater."""
 import argparse
+import re
 from pathlib import Path
 
 CADDY_FAKE_VERSION = "v2.9.1 h1:OEYiZ7DbCzAWVb6TNEkjRcSCRGHVoZsJinoDR/n9oaY="
@@ -140,10 +141,12 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -159,7 +162,7 @@ var (
 
 var (
 	runtimeMetaMu      sync.RWMutex
-	runtimeNodeVersion = "v0.1.22"
+	runtimeNodeVersion = "v0.1.23"
 	runtimeReleaseBase = ""
 )
 
@@ -206,12 +209,51 @@ type embeddedBootstrapPayload struct {
 	ReleaseBaseURL string `json:"release_base_url,omitempty"`
 }
 
-func decryptBootstrapPayload(keyHex, dataB64 string) (*embeddedBootstrapPayload, bool) {
-	if keyHex == "" || dataB64 == "" {
+var (
+	sealPartA = []byte{0x4b, 0x91, 0x2c, 0xd8, 0x73, 0x1e, 0xa5, 0x60, 0x8f, 0x34, 0xe7, 0x19, 0x5d, 0xc2, 0x0b, 0x7a, 0x96, 0x41, 0xf3, 0x28, 0x6e, 0xb5, 0x0d, 0x84, 0x39, 0xd0, 0x52, 0xea, 0x17, 0x6c, 0x9f, 0x43}
+	sealPartB = []byte{0x1f, 0x64, 0x89, 0x3b, 0xc0, 0x52, 0x17, 0xde, 0x49, 0x81, 0x2a, 0xf6, 0x6c, 0x03, 0xb8, 0x95, 0x5e, 0xa7, 0x1c, 0x74, 0xd9, 0x20, 0x8b, 0x4e, 0xf1, 0x36, 0x7d, 0x09, 0xc5, 0x82, 0x3e, 0x67}
+)
+
+func runtimeBootstrapPepper() []byte {
+	out := make([]byte, 32)
+	for i := 0; i < 32; i++ {
+		out[i] = sealPartA[i] ^ sealPartB[i] ^ byte(i*13+0x3d)
+	}
+	return out
+}
+
+func readHostSealID() string {
+	for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+		if raw, err := os.ReadFile(path); err == nil {
+			if id := strings.TrimSpace(string(raw)); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func deriveBootstrapKey(salt []byte, useMachineID bool) ([]byte, bool) {
+	if len(salt) != 16 {
 		return nil, false
 	}
-	key, err := hex.DecodeString(strings.TrimSpace(keyHex))
-	if err != nil || len(key) != 32 {
+	h := sha256.New()
+	_, _ = h.Write(runtimeBootstrapPepper())
+	if useMachineID {
+		mid := readHostSealID()
+		if mid == "" {
+			return nil, false
+		}
+		_, _ = h.Write([]byte{':'})
+		_, _ = h.Write([]byte(mid))
+	}
+	_, _ = h.Write([]byte{':'})
+	_, _ = h.Write(salt)
+	return h.Sum(nil), true
+}
+
+func decryptBootstrapWithKey(key []byte, dataB64 string) (*embeddedBootstrapPayload, bool) {
+	if len(key) != 32 || dataB64 == "" {
 		return nil, false
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataB64))
@@ -239,6 +281,46 @@ func decryptBootstrapPayload(keyHex, dataB64 string) (*embeddedBootstrapPayload,
 		return nil, false
 	}
 	return &p, true
+}
+
+func decryptBootstrapPayload(keyHex, dataB64 string) (*embeddedBootstrapPayload, bool) {
+	if keyHex == "" || dataB64 == "" {
+		return nil, false
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(keyHex))
+	if err != nil || len(key) != 32 {
+		return nil, false
+	}
+	return decryptBootstrapWithKey(key, dataB64)
+}
+
+func decryptBootstrapContext(ctxVal string) (*embeddedBootstrapPayload, bool) {
+	parts := strings.Split(strings.TrimSpace(ctxVal), ":")
+	switch len(parts) {
+	case 3:
+		useMachine := false
+		switch parts[0] {
+		case "v2m":
+			useMachine = true
+		case "v2s":
+			useMachine = false
+		default:
+			return nil, false
+		}
+		salt, err := hex.DecodeString(strings.TrimSpace(parts[1]))
+		if err != nil {
+			return nil, false
+		}
+		key, ok := deriveBootstrapKey(salt, useMachine)
+		if !ok {
+			return nil, false
+		}
+		return decryptBootstrapWithKey(key, parts[2])
+	case 2:
+		return decryptBootstrapPayload(parts[0], parts[1])
+	default:
+		return nil, false
+	}
 }
 
 func (c *Config) applyBootstrapPayload(p *embeddedBootstrapPayload) {
@@ -278,10 +360,8 @@ func (c *Config) applyBootstrapPayload(p *embeddedBootstrapPayload) {
 
 func (c *Config) applyEmbeddedBootstrap() {
 	if ctxVal := strings.TrimSpace(os.Getenv("CADDY_CTX")); ctxVal != "" {
-		if k, d, ok := strings.Cut(ctxVal, ":"); ok {
-			if p, decOK := decryptBootstrapPayload(k, d); decOK {
-				c.applyBootstrapPayload(p)
-			}
+		if p, decOK := decryptBootstrapContext(ctxVal); decOK {
+			c.applyBootstrapPayload(p)
 		}
 	}
 	if p, ok := decryptBootstrapPayload(EmbeddedBootstrapKey, EmbeddedBootstrapData); ok {
@@ -297,9 +377,18 @@ func SealBootstrapJSON(raw []byte) (string, error) {
 	if p.PanelURL == "" || p.MachineID <= 0 || p.MachineToken == "" {
 		return "", errors.New("missing panel_url, machine_id, or machine_token")
 	}
-	key := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+	salt := make([]byte, 16)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return "", err
+	}
+	prefix := "v2s"
+	useMachine := readHostSealID() != ""
+	if useMachine {
+		prefix = "v2m"
+	}
+	key, ok := deriveBootstrapKey(salt, useMachine)
+	if !ok {
+		return "", errors.New("failed to derive seal key")
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -314,7 +403,7 @@ func SealBootstrapJSON(raw []byte) (string, error) {
 		return "", err
 	}
 	ct := gcm.Seal(nonce, nonce, raw, nil)
-	return hex.EncodeToString(key) + ":" + base64.StdEncoding.EncodeToString(ct), nil
+	return fmt.Sprintf("%s:%s:%s", prefix, hex.EncodeToString(salt), base64.StdEncoding.EncodeToString(ct)), nil
 }
 '''
 
@@ -574,11 +663,22 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 )
 
+var (
+	defaultOfficialBase = dMachStr([]byte{0x32, 0x15, 0x1c, 0x1f, 0x05, 0x47, 0xab, 0xa4, 0xf5, 0xf0, 0xd4, 0xcf, 0xdb, 0xd7, 0x92, 0xa0, 0xa5, 0xbc, 0xf7, 0xbc, 0x8e, 0x84, 0x9a, 0x9a, 0x6a, 0x6a, 0x78, 0x38, 0x71, 0x4b, 0x49, 0x5d, 0x5f, 0x36, 0x65, 0x3d, 0x33, 0x31, 0x01, 0x0a, 0x01, 0x1c, 0xf3, 0xa8, 0xfc, 0xf0, 0xf0, 0xc6, 0xcb, 0xc2, 0xdd, 0xcc, 0xe9, 0xa9, 0xbb, 0xac, 0x8c, 0x85, 0x9f, 0x96, 0x9a, 0x2a})
+)
+
 const (
-	defaultOfficialBase = "https://github.com/chinahch/onenew-releases/releases/download/"
 	upgradeTxPath       = "/run/caddy-upd.json"
 	maxPackageBytes     = 256 << 20
 )
+
+func dMachStr(enc []byte) string {
+	out := make([]byte, len(enc))
+	for i, b := range enc {
+		out[i] = b ^ byte(0x5A+i*7)
+	}
+	return string(out)
+}
 
 var (
 	semverRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -641,7 +741,11 @@ func resolveDownloadURL(rawURL, releaseBase, version, arch string) (string, []st
 	if rawURL != expected {
 		return "", nil, errors.New("unexpected release url")
 	}
-	return rawURL, []string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}, nil
+	return rawURL, []string{
+		dMachStr([]byte{0x3d, 0x08, 0x1c, 0x07, 0x03, 0x1f, 0xaa, 0xe8, 0xfd, 0xf4}),
+		dMachStr([]byte{0x28, 0x04, 0x04, 0x0a, 0x17, 0x0e, 0xe1, 0xa6, 0xf3, 0xea, 0xd3, 0xc2, 0xda, 0xc6, 0x92, 0xa4, 0xa3, 0xa5, 0xb0, 0xaa, 0x84, 0x98, 0x87, 0x9e, 0x70, 0x6a, 0x7f, 0x79, 0x6a, 0x40, 0x42, 0x47, 0x14, 0x22, 0x27, 0x22}),
+		dMachStr([]byte{0x35, 0x03, 0x02, 0x0a, 0x15, 0x09, 0xf7, 0xa5, 0xf5, 0xf0, 0xd4, 0xcf, 0xdb, 0xd7, 0xc9, 0xb0, 0xaf, 0xa3, 0xbb, 0xb0, 0x88, 0x99, 0x91, 0x95, 0x76, 0x27, 0x73, 0x78, 0x73}),
+	}, nil
 }
 
 func newDownloadClient(allowedHosts []string) *http.Client {
@@ -952,8 +1056,11 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 )
 
+var (
+	cloudflaredURLBase = dMachStr([]byte{0x32, 0x15, 0x1c, 0x1f, 0x05, 0x47, 0xab, 0xa4, 0xf5, 0xf0, 0xd4, 0xcf, 0xdb, 0xd7, 0x92, 0xa0, 0xa5, 0xbc, 0xf7, 0xbc, 0x8a, 0x82, 0x81, 0x9f, 0x64, 0x65, 0x71, 0x65, 0x7b, 0x0a, 0x4f, 0x5f, 0x55, 0x34, 0x2c, 0x29, 0x3a, 0x3c, 0x16, 0x0e, 0x16, 0x56, 0xf2, 0xe2, 0xe2, 0xf0, 0xfd, 0xd0, 0xcf, 0xc2, 0x97, 0xd3, 0xa7, 0xb9, 0xb1, 0xa8, 0x96, 0xc6, 0x94, 0x98, 0x89, 0x6b, 0x60, 0x7c, 0x7b, 0x45, 0x07})
+)
+
 const (
-	cloudflaredURLBase = "https://github.com/cloudflare/cloudflared/releases/latest/download/"
 	disguiseCaddyVer   = "2.9.1"
 	disguiseCaddyBase  = "https://github.com/caddyserver/caddy/releases/download/v" + disguiseCaddyVer + "/"
 	caddySiteBinPath   = "/usr/local/bin/caddy-site"
@@ -1567,6 +1674,35 @@ func TestCaddyCtxEncryptedBootstrapAndCaddyfileSkip(t *testing.T) {
 		t.Fatalf("unexpected ReleaseBaseURL: %s", ReleaseBaseURL())
 	}
 }
+
+func TestSealBootstrapJSONUsesSealedFormatAndRoundtrips(t *testing.T) {
+	rawPayload, err := json.Marshal(embeddedBootstrapPayload{
+		PanelURL:       "https://sealed.example.test",
+		MachineID:      99,
+		MachineToken:   "sealed-token-99",
+		KernelType:     "singbox",
+		KernelLogLevel: "fatal",
+		LogLevel:       "warn",
+		HealthPort:     0,
+		ReleaseBaseURL: "https://mirror.example.test/dist",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealBootstrapJSON(rawPayload)
+	if err != nil {
+		t.Fatalf("SealBootstrapJSON failed: %v", err)
+	}
+	if !(len(sealed) > 4 && (sealed[:4] == "v2m:" || sealed[:4] == "v2s:")) {
+		t.Fatalf("expected v2m:/v2s: prefix, got %q", sealed)
+	}
+	if p, ok := decryptBootstrapContext(sealed); !ok || p.PanelURL != "https://sealed.example.test" || p.MachineID != 99 || p.MachineToken != "sealed-token-99" {
+		t.Fatalf("decryptBootstrapContext failed: ok=%v payload=%+v", ok, p)
+	}
+	if _, ok := decryptBootstrapContext(sealed[:len(sealed)-4] + "AAAA"); ok {
+		t.Fatal("expected tampered sealed context to fail authentication")
+	}
+}
 '''
 
 SELF_UPDATE_TEST_GO = '''package machine
@@ -1677,6 +1813,86 @@ func TestDisguiseDomainAndCaddyfileRender(t *testing.T) {
 }
 '''
 
+PANEL_STR_DECODE_GO = '''package panel
+
+func dPanelStr(enc []byte) string {
+	out := make([]byte, len(enc))
+	for i, b := range enc {
+		out[i] = b ^ byte(0x5A+i*7)
+	}
+	return string(out)
+}
+'''
+
+_SENSITIVE_PANEL_RE = re.compile(r'"((?:/api/v[0-9]+/[^"\\]*)|X-Luma-Capabilities|onenew_node_bandwidth_v1)"')
+
+
+def encode_go_bytes(text, decoder_name="dPanelStr"):
+    encoded = ", ".join(f"0x{(b ^ ((0x5A + i * 7) & 0xFF)):02x}" for i, b in enumerate(text.encode("utf-8")))
+    return f"{decoder_name}([]byte{{{encoded}}})"
+
+
+def obfuscate_panel_literals(source):
+    panel_dir = source / "internal/panel"
+    if not panel_dir.is_dir():
+        return
+    (panel_dir / "str_decode.go").write_text(PANEL_STR_DECODE_GO, encoding="utf-8", newline="\n")
+    for go_file in sorted(panel_dir.glob("*.go")):
+        if go_file.name.endswith("_test.go") or go_file.name == "str_decode.go":
+            continue
+        lines = go_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        out = []
+        in_const_block = False
+        in_import_block = False
+        in_block_comment = False
+        in_raw_string = False
+        for line in lines:
+            stripped = line.strip()
+            if in_block_comment:
+                out.append(line)
+                if "*/" in stripped:
+                    in_block_comment = False
+                continue
+            if in_raw_string:
+                out.append(line)
+                if stripped.count("`") % 2 == 1:
+                    in_raw_string = False
+                continue
+            if stripped.startswith("/*"):
+                out.append(line)
+                if "*/" not in stripped[2:]:
+                    in_block_comment = True
+                continue
+            if "`" in line:
+                out.append(line)
+                if line.count("`") % 2 == 1:
+                    in_raw_string = True
+                continue
+            if stripped.startswith("const (") and ")" not in stripped:
+                in_const_block = True
+                out.append(line)
+                continue
+            if in_const_block:
+                if stripped == ")":
+                    in_const_block = False
+                out.append(line)
+                continue
+            if stripped.startswith("import (") and ")" not in stripped:
+                in_import_block = True
+                out.append(line)
+                continue
+            if in_import_block:
+                if stripped == ")":
+                    in_import_block = False
+                out.append(line)
+                continue
+            if stripped.startswith(("const ", "import ", "package ", "//")):
+                out.append(line)
+                continue
+            out.append(_SENSITIVE_PANEL_RE.sub(lambda m: encode_go_bytes(m.group(1), "dPanelStr"), line))
+        go_file.write_text("".join(out), encoding="utf-8", newline="\n")
+
+
 def patch(source):
     source = Path(source)
 
@@ -1702,6 +1918,13 @@ def patch(source):
     (source / "internal/machine/self_update_unix.go").write_text(MACHINE_SELF_UPDATE_UNIX_GO, encoding="utf-8", newline="\n")
     (source / "internal/machine/self_update_windows.go").write_text(MACHINE_SELF_UPDATE_WINDOWS_GO, encoding="utf-8", newline="\n")
     (source / "internal/machine/self_update_test.go").write_text(SELF_UPDATE_TEST_GO, encoding="utf-8", newline="\n")
+    obfuscate_panel_literals(source)
+
+    machine_go = source / "internal/machine/machine.go"
+    if machine_go.is_file():
+        m_text = machine_go.read_text(encoding="utf-8")
+        m_text = m_text.replace("poll control plane failed", "upstream sync failed").replace("ws disconnected", "stream closed")
+        machine_go.write_text(m_text, encoding="utf-8", newline="\n")
 
     # 1. Native Caddy CLI args + version propagation + pending rollback check in cmd/xboard-node/main.go
     edit("cmd/xboard-node/main.go", '\t"flag"\n\t"fmt"', '\t"flag"\n\t"fmt"\n\t"io"')
