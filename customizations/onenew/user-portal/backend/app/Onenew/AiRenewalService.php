@@ -91,7 +91,17 @@ final class AiRenewalService
                 );
                 $order = $pending;
             } else {
-                $order = OrderService::createFromRequest($lockedUser, $plan, $selected['period']);
+                $hasTg = class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class);
+                if ($hasTg) {
+                    \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = true;
+                }
+                try {
+                    $order = OrderService::createFromRequest($lockedUser, $plan, $selected['period']);
+                } finally {
+                    if ($hasTg) {
+                        \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = false;
+                    }
+                }
             }
 
             $callbackNo = 'ai-screenshot:' . substr($paymentFingerprint, 0, 16);
@@ -116,9 +126,23 @@ final class AiRenewalService
             ]);
 
             $lockedUser->refresh();
+            $loadedOrder = $order->load('plan');
+
+            try {
+                if (class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class)) {
+                    \App\Onenew\TelegramOps\TelegramOpsService::notifyAiRenewalSucceeded(
+                        $lockedUser,
+                        $loadedOrder,
+                        $paymentTime->format('Y-m-d H:i:s'),
+                        $channel,
+                        $transactionId
+                    );
+                }
+            } catch (\Throwable) {
+            }
 
             return [
-                'order' => PortalData::order($order->load('plan')),
+                'order' => PortalData::order($loadedOrder),
                 'expires_at' => PortalData::iso($lockedUser->expired_at),
                 'recognition' => [
                     'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),

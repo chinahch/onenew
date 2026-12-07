@@ -139,9 +139,11 @@ final class TelegramOpsService
         self::sendAdminHtml($html, self::energyKeyboard((string) $row->id));
     }
 
+    public static bool $suppressOrderCreated = false;
+
     public static function notifyOrderCreated(Order $order): void
     {
-        if (!self::enabled() || (int) $order->status !== Order::STATUS_PENDING) {
+        if (self::$suppressOrderCreated || !self::enabled() || (int) $order->status !== Order::STATUS_PENDING) {
             return;
         }
         $user = User::find($order->user_id);
@@ -156,6 +158,37 @@ final class TelegramOpsService
             . "💵 金额：<b>¥{$amount}</b>\n"
             . "🧾 订单号：<code>{$tradeNo}</code>";
         self::sendAdminHtml($html, self::orderKeyboard((string) $order->trade_no));
+    }
+
+    public static function notifyAiRenewalSucceeded(User $user, Order $order, string $paymentTimeBeijing, string $channel, ?string $transactionId = null): void
+    {
+        if (!self::enabled()) {
+            return;
+        }
+        $email = self::escapeHtml((string) $user->email);
+        $planName = self::escapeHtml((string) ($order->plan?->name ?? ('套餐 #' . $order->plan_id)));
+        $amount = number_format(((int) $order->total_amount) / 100, 2, '.', '');
+        $channelText = match ($channel) {
+            'wechat' => '微信支付',
+            'alipay' => '支付宝',
+            'bank' => '银行转账',
+            default => '其他渠道',
+        };
+        $tradeNo = self::escapeHtml((string) $order->trade_no);
+        $timeText = self::escapeHtml($paymentTimeBeijing);
+        $expiryText = $user->expired_at
+            ? date('Y-m-d H:i:s', (int) $user->expired_at)
+            : '不限';
+        $html = "🤖 <b>AI 自助续费成功</b>\n"
+            . "━━━━━━━━━━━━━━━━\n"
+            . "👤 用户：<code>{$email}</code>\n"
+            . "📦 套餐：{$planName}\n"
+            . "💵 金额：<b>¥{$amount}</b>（{$channelText}）\n"
+            . "🕒 北京时间：<code>{$timeText}</code>\n"
+            . ($transactionId ? "🔢 交易单号：<code>" . self::escapeHtml($transactionId) . "</code>\n" : '')
+            . "🧾 订单号：<code>{$tradeNo}</code>\n"
+            . "📅 最新到期：<code>{$expiryText}</code>";
+        self::sendAdminHtml($html);
     }
 
     public static function handleCallbackQuery(array $callback): bool
