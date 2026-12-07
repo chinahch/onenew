@@ -254,5 +254,20 @@ final class PortalFeatureTest extends TestCase
         $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngD],$headers)->assertStatus(422);
         // Incoming receipt / red packet (+amount) is rejected.
         $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngE],$headers)->assertStatus(422);
+
+        // Expired user on a hidden (show=false) renewable plan can still self-renew via AI screenshot.
+        $hiddenPlan=Plan::create(['name'=>'Hidden Renewal Plan','transfer_enable'=>100,'show'=>false,'sell'=>false,'renew'=>true,'prices'=>['monthly'=>25]]);
+        $expiredUser=$this->account();
+        $expiredUser->plan_id=$hiddenPlan->id;
+        $expiredUser->expired_at=time()-86400;
+        $expiredUser->save();
+        $expiredHeaders=$this->headersFor($expiredUser);
+        $pngF='data:image/png;base64,'.base64_encode('fake-png-bytes-f');
+        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>25,'transaction_id'=>'WX202612070005','channel'=>'wechat','summary'=>'过期用户微信续费25元'];
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngF],$expiredHeaders)
+            ->assertOk()
+            ->assertJsonPath('order.status','approved')
+            ->assertJsonPath('recognition.amount_cents',2500);
+        self::assertGreaterThan(time(),$expiredUser->fresh()->expired_at);
     }
 }
