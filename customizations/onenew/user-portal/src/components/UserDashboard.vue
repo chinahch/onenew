@@ -77,5 +77,6 @@ onMounted(async()=>{requestAnimationFrame(()=>{progressReady.value=true});const 
 .announcement-item b{color:var(--text);font-weight:700}
 @keyframes announcement-scroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 @media(prefers-reduced-motion:reduce){.announcement-track{animation:none}}
+@media(max-width:720px){.user-shortcuts{display:none}}
 @media(max-width:560px){.announcement-bar{gap:10px;padding:11px 14px}.announcement-item{font-size:12px;padding-right:42px}}
 </style>
