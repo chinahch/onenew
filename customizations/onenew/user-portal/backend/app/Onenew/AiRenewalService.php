@@ -40,7 +40,7 @@ final class AiRenewalService
         );
 
         $extracted = $this->extractReceipt($normalizedUrl);
-        abort_unless(($extracted['is_payment_screenshot'] ?? false) === true, 422, '未识别到有效的付款截图，请上传微信/支付宝/银行转账付款成功页面截图');
+        abort_unless(($extracted['is_payment_screenshot'] ?? false) === true, 422, '未识别到有效的付款截图，请上传微信或支付宝付款成功页面截图');
         abort_unless(($extracted['paid'] ?? false) === true, 422, '截图显示未完成付款或状态异常，请确认付款成功后重试');
         abort_if(($extracted['is_red_packet_or_income'] ?? false) === true, 422, '检测到这是收款或红包入账截图，请上传向外付款成功的凭证截图');
         abort_if(($extracted['amount_sign'] ?? 'none') === 'plus', 422, '截图金额为收入（+），请上传付款支出（-）或支付成功详情页截图');
