@@ -564,6 +564,43 @@ class ProbeHealthTest extends TestCase
         $this->assertSame('online',app(ProbeService::class)->status($node)['health_state']);
     }
 
+    public function test_switching_network_prunes_stale_network_settings_for_probe(): void
+    {
+        [, $node, $user] = $this->fixture();
+        $node->update([
+            'protocol_settings' => [
+                'tls' => 0,
+                'network' => 'ws',
+                'network_settings' => [
+                    'acceptProxyProtocol' => false,
+                    'path' => '/ws-path',
+                    'headers' => ['Host' => 'ws.example.com'],
+                ],
+            ],
+        ]);
+        $node->update([
+            'protocol_settings' => [
+                'tls' => 0,
+                'network' => 'tcp',
+                'network_settings' => [
+                    'acceptProxyProtocol' => false,
+                    'path' => '/ws-path',
+                    'headers' => ['Host' => 'ws.example.com'],
+                    'header' => ['type' => 'none'],
+                ],
+            ],
+        ]);
+
+        $fresh = $node->fresh();
+        $this->assertSame([
+            'acceptProxyProtocol' => false,
+            'header' => ['type' => 'none'],
+        ], $fresh->protocol_settings['network_settings']);
+
+        $built = ProbeOutboundBuilder::build($fresh, $user);
+        $this->assertSame('vmess', $built['protocol']);
+    }
+
     private function fixture(): array
     {
         $machine = ServerMachine::create(['name' => 'probe-machine', 'token' => 'machine-secret-' . bin2hex(random_bytes(6)), 'is_active' => true]);
