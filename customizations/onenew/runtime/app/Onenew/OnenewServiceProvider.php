@@ -51,6 +51,20 @@ class OnenewServiceProvider extends ServiceProvider
         \App\Models\Order::created(function (\App\Models\Order $order): void {
             try {\App\Onenew\TelegramOps\TelegramOpsService::notifyOrderCreated($order);} catch (\Throwable) {}
         });
+        \App\Models\Server::creating(function (\App\Models\Server $server): void {
+            if (!empty($server->route_ids)) {
+                return;
+            }
+            $defaultRoutes = \App\Models\ServerRoute::whereIn('remarks', ['新闻', '敏感', 'BT'])
+                ->orderBy('id')
+                ->pluck('id')
+                ->map(fn ($id): string => (string) $id)
+                ->values()
+                ->all();
+            if ($defaultRoutes !== []) {
+                $server->route_ids = $defaultRoutes;
+            }
+        });
         \App\Models\Server::saving(function (\App\Models\Server $server): void {
             if (! $server->isDirty('protocol_settings')) {
                 return;
