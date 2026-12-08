@@ -4,8 +4,14 @@ namespace App\Onenew;
 /** Only the parser's single proxy envelope is accepted; no route/direct/command target. */
 class ExitProbePayload
 {
-    public static function build(string $core, array $out): array
+    public static function build(string $core, array $out, ?string $target = null): array
     {
+        $target ??= ExitProbeService::TARGET;
+        abort_unless(in_array($target, [
+            ExitProbeService::TARGET,
+            'https://chatgpt.com/cdn-cgi/trace',
+            'https://claude.ai/cdn-cgi/trace',
+        ], true), 422);
         abort_unless(in_array($core, ['singbox', 'xray', 'xray-caddy'], true), 422);
         abort_if(strlen(json_encode($out, JSON_THROW_ON_ERROR)) > 32768 || array_diff(array_keys($out), ['tag', 'protocol', 'settings', 'stream_settings']), 422);
         $protocol = $out['protocol'] ?? '';
@@ -27,7 +33,7 @@ class ExitProbePayload
             if (isset($out['stream_settings'])) self::safeKeys($out['stream_settings']);
         }
         $out = self::restoreObjectSlots($out);
-        return ['action' => 'exit_trace', 'kernel_type' => $core === 'singbox' ? 'singbox' : 'xray', 'outbound' => $out, 'target' => ExitProbeService::TARGET];
+        return ['action' => 'exit_trace', 'kernel_type' => $core === 'singbox' ? 'singbox' : 'xray', 'outbound' => $out, 'target' => $target];
     }
     /** Laravel loses {} versus [] during request decoding. Repair only schema maps. */
     private static function restoreObjectSlots(array $value): array

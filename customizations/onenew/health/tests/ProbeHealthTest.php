@@ -628,6 +628,7 @@ class ProbeHealthTest extends TestCase
             ->json();
 
         $task1 = $this->withToken($machine->token)->getJson('/api/v3/server/exit-probes?machine_id=' . $machine->id)->assertOk()->json('tasks.0');
+        $this->assertSame('https://chatgpt.com/cdn-cgi/trace', $task1['payload']['target']);
         $this->withToken($machine->token)->postJson('/api/v3/server/exit-probes/' . $task1['id'] . '/result', [
             'machine_id' => $machine->id, 'lease' => $task1['lease'], 'state' => 'succeeded', 'exit_ip' => '203.0.113.10', 'country' => 'US',
         ])->assertOk();
@@ -638,6 +639,7 @@ class ProbeHealthTest extends TestCase
             ->assertJsonPath('gpt.exit_ip', '203.0.113.10');
 
         $task2 = $this->withToken($machine->token)->getJson('/api/v3/server/exit-probes?machine_id=' . $machine->id)->assertOk()->json('tasks.0');
+        $this->assertSame('https://claude.ai/cdn-cgi/trace', $task2['payload']['target']);
         $this->withToken($machine->token)->postJson('/api/v3/server/exit-probes/' . $task2['id'] . '/result', [
             'machine_id' => $machine->id, 'lease' => $task2['lease'], 'state' => 'succeeded', 'exit_ip' => '198.51.100.22', 'country' => 'US',
         ])->assertOk();
