@@ -121,17 +121,19 @@ class LandingLibraryTest extends TestCase
     public function test_machine_change_auto_detaches_and_restores_landing_when_new_machine_reports_kernel(): void {
         $this->admin();
         $id=$this->postJson(self::URL,$this->draft())->assertOk()->json('id');
+        $m1=\App\Models\ServerMachine::create(['name'=>'M1','token'=>bin2hex(random_bytes(16)),'is_active'=>true]);
+        $m2=\App\Models\ServerMachine::create(['name'=>'M2','token'=>bin2hex(random_bytes(16)),'is_active'=>true]);
         $node=$this->node();
-        $node->machine_id=1;
+        $node->machine_id=$m1->id;
         $node->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
         $node->save();
         $this->assertSame('landing_'.$id,$node->fresh()->custom_outbounds[0]['tag']);
 
         // Switching machine_id with existing bindings succeeds without 422, detaches active bindings, and queues restore.
-        $node->machine_id=2;
+        $node->machine_id=$m2->id;
         $node->save();
         $detached=$node->fresh();
-        $this->assertSame(2,(int)$detached->machine_id);
+        $this->assertSame($m2->id,(int)$detached->machine_id);
         $this->assertSame([],$detached->onenew_landing_bindings);
         $this->assertSame([],$detached->custom_outbounds);
         $this->assertSame([],$detached->custom_routes);
