@@ -118,4 +118,35 @@ class LandingLibraryTest extends TestCase
         $this->assertSame('landing_'.$id,$fresh->custom_outbounds[0]['tag']);
     }
 
+    public function test_machine_change_auto_detaches_and_restores_landing_when_new_machine_reports_kernel(): void {
+        $this->admin();
+        $id=$this->postJson(self::URL,$this->draft())->assertOk()->json('id');
+        $node=$this->node();
+        $node->machine_id=1;
+        $node->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
+        $node->save();
+        $this->assertSame('landing_'.$id,$node->fresh()->custom_outbounds[0]['tag']);
+
+        // Switching machine_id with existing bindings succeeds without 422, detaches active bindings, and queues restore.
+        $node->machine_id=2;
+        $node->save();
+        $detached=$node->fresh();
+        $this->assertSame(2,(int)$detached->machine_id);
+        $this->assertSame([],$detached->onenew_landing_bindings);
+        $this->assertSame([],$detached->custom_outbounds);
+        $this->assertSame([],$detached->custom_routes);
+        $this->assertSame([['landing_id'=>$id,'global'=>true,'domains'=>[]]],$detached->onenew_pending_landing_bindings);
+        $this->assertSame(1,Library::references($id)->count());
+        $this->postJson(self::URL.'/'.$id.'/delete',['version'=>1])->assertConflict();
+
+        // Once the new machine reports its kernel, pending bindings are automatically restored and compiled for the new kernel.
+        ServerService::updateMetrics($detached,['kernel_type'=>'xray','onenew_runtime'=>false]);
+        $restored=$node->fresh();
+        $this->assertNull($restored->onenew_pending_landing_bindings);
+        $this->assertSame([['landing_id'=>$id,'global'=>true,'domains'=>[]]],$restored->onenew_landing_bindings);
+        $this->assertSame('landing_'.$id,$restored->custom_outbounds[0]['tag']);
+        $this->assertSame('socks',$restored->custom_outbounds[0]['protocol']);
+        $this->assertArrayHasKey('servers',$restored->custom_outbounds[0]['settings']);
+    }
+
 }
