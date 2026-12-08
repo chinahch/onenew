@@ -125,6 +125,7 @@ class ExitProbeTest extends TestCase
         $machine->forceFill(['last_seen_at'=>$now,'load_status'=>['updated_at'=>$now-172]])->save();
         $this->getJson('/api/onenew/admin/node-runtime/'.$node->id)->assertOk()->assertJsonPath('clock_skew_seconds',null);
         $this->postJson('/api/onenew/admin/exit-probes',$this->draft($machine))->assertOk()->assertJsonPath('clock_skew_seconds',null);
+        $this->travel(61)->seconds();$now=now()->timestamp;
         $machine->forceFill(['last_seen_at'=>$now,'load_status'=>['updated_at'=>$now,'node_timestamp'=>$now-172]])->save();
         $this->getJson('/api/onenew/admin/node-runtime/'.$node->id)->assertOk()->assertJsonPath('clock_skew_seconds',-172);
         $this->postJson('/api/onenew/admin/exit-probes',$this->draft($machine))->assertOk()->assertJsonPath('clock_skew_seconds',-172);
