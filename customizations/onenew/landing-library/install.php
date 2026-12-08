@@ -11,18 +11,9 @@ function applyOnenewLandingLibrary(string $root): void
     // Keep meaningful compile errors and prevent credential-bearing exception logging.
     foreach(['保存失败','创建失败'] as $message){
         $indent=$message==='保存失败'?'            ':'        ';
-        replaceOnce($controller,$indent.'    replaceOnce($root.'/app/Services/ServerService.php',
-        "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n    }",
-        "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n        \\App\\Onenew\\LandingLibrary\\Library::restorePendingBindings(\$node, \$metrics);\n    }");
-} catch (\\Exception $e) {'."\n".$indent.'    Log::error($e);'."\n".$indent.'    return $this->fail([500, '."'$message']);",
-            $indent.'    replaceOnce($root.'/app/Services/ServerService.php',
-        "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n    }",
-        "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n        \\App\\Onenew\\LandingLibrary\\Library::restorePendingBindings(\$node, \$metrics);\n    }");
-} catch (\\Exception $e) {'."\n".$indent.'    if ($e instanceof \\Symfony\\Component\\HttpKernel\\Exception\\HttpExceptionInterface) throw $e;'."\n".$indent.'    return $this->fail([500, '."'$message']);");
-        replaceOnce($root.'/app/Services/ServerService.php',
-        "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n    }",
-        "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n        \\App\\Onenew\\LandingLibrary\\Library::restorePendingBindings(\$node, \$metrics);\n    }");
-}
+        replaceOnce($controller,$indent.'} catch (\\Exception $e) {'."\n".$indent.'    Log::error($e);'."\n".$indent.'    return $this->fail([500, '."'$message']);",
+            $indent.'} catch (\\Exception $e) {'."\n".$indent.'    if ($e instanceof \\Symfony\\Component\\HttpKernel\\Exception\\HttpExceptionInterface) throw $e;'."\n".$indent.'    return $this->fail([500, '."'$message']);");
+    }
     replaceOnce($root.'/app/Services/ServerService.php',
         "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n    }",
         "        Cache::put(\n            CacheKey::get('SERVER_' . \$nodeType . '_METRICS', \$nodeId),\n            \$metricsData,\n            \$cacheTime\n        );\n        \\App\\Onenew\\LandingLibrary\\Library::restorePendingBindings(\$node, \$metrics);\n    }");
