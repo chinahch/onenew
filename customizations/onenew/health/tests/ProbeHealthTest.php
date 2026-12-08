@@ -623,8 +623,8 @@ class ProbeHealthTest extends TestCase
         $start = $this->postJson('/api/onenew/user/nodes/' . $node->id . '/ai-exit-check')
             ->assertOk()
             ->assertJsonPath('state', 'running')
-            ->assertJsonPath('gpt.label', 'US-Frontier')
-            ->assertJsonPath('claude.label', 'Claude-LAX')
+            ->assertJsonMissingPath('gpt.label')
+            ->assertJsonMissingPath('claude.label')
             ->json();
 
         $task1 = $this->withToken($machine->token)->getJson('/api/v3/server/exit-probes?machine_id=' . $machine->id)->assertOk()->json('tasks.0');

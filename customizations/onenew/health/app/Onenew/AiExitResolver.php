@@ -37,7 +37,7 @@ final class AiExitResolver
 
     public static function toPublic(array $exit): array
     {
-        unset($exit['outbound']);
+        unset($exit['outbound'], $exit['label'], $exit['landing_id'], $exit['exit_key']);
         return $exit;
     }
 
