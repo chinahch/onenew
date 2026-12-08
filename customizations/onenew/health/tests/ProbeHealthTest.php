@@ -651,6 +651,29 @@ class ProbeHealthTest extends TestCase
             ->assertJsonPath('claude.exit_ip', '198.51.100.22');
     }
 
+    public function test_new_server_defaults_to_unified_block_routes_when_omitted(): void
+    {
+        $r1 = ServerRoute::create(['remarks' => '新闻', 'match' => ['example.news'], 'action' => 'block']);
+        $r2 = ServerRoute::create(['remarks' => '敏感', 'match' => ['example.sensitive'], 'action' => 'block']);
+        $r3 = ServerRoute::create(['remarks' => 'BT', 'match' => ['example.bt'], 'action' => 'block']);
+        $other = ServerRoute::create(['remarks' => '其他', 'match' => ['example.other'], 'action' => 'block']);
+
+        [, $node] = $this->fixture();
+        $expected = [(string) $r1->id, (string) $r2->id, (string) $r3->id];
+        $this->assertSame($expected, $node->fresh()->route_ids);
+
+        $custom = Server::create([
+            'name' => 'custom-route-node', 'type' => 'vmess', 'host' => 'custom.example', 'port' => 443,
+            'server_port' => 12346, 'rate' => '1', 'machine_id' => $node->machine_id, 'group_ids' => ['1'],
+            'route_ids' => [(string) $other->id], 'enabled' => true, 'show' => true,
+            'protocol_settings' => ['tls' => 0, 'network' => 'tcp'],
+        ]);
+        $this->assertSame([(string) $other->id], $custom->fresh()->route_ids);
+
+        $node->update(['route_ids' => []]);
+        $this->assertSame([], $node->fresh()->route_ids);
+    }
+
     private function fixture(): array
     {
         $machine = ServerMachine::create(['name' => 'probe-machine', 'token' => 'machine-secret-' . bin2hex(random_bytes(6)), 'is_active' => true]);
