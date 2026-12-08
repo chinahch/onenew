@@ -597,7 +597,7 @@ class ProbeHealthTest extends TestCase
             'header' => ['type' => 'none'],
         ], $fresh->protocol_settings['network_settings']);
 
-        $built = ProbeOutboundBuilder::build($fresh, $user);
+        $built = app(ProbeOutboundBuilder::class)->build($fresh, $user);
         $this->assertSame('vmess', $built['protocol']);
     }
 
