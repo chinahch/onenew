@@ -5,7 +5,7 @@ const getApi=(get,url)=>get(url,{baseURL:'/'});
 const postApi=(post,url,data)=>post(url,data,{baseURL:'/'});
 export function restoreCommand(revision,filename){
  if(!/^[a-f0-9]{40}$/.test(revision)||!/^onenew-migration-[a-f0-9-]{36}\.onm$/.test(filename))throw new Error('迁移版本或文件名无效');
- return `bash <(curl -fsSL 'https://get.timi.baby/panel/restore' || printf '\\nexit 1\\n') --revision '${revision}' --package '/root/${filename}' --target '/opt/onenew'`;
+ return `bash <(curl -fsSL 'https://get.timi.loc.cc/panel/restore' || printf '\\nexit 1\\n') --revision '${revision}' --package '/root/${filename}' --target '/opt/onenew'`;
 }
 export const stopOldServerCommand = `cd /opt/onenew && env -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE docker compose --env-file /dev/null -f /opt/onenew/compose.yaml down --remove-orphans`;
 export const cleanOldServerCommand = `# 仅在旧服务器执行；先确认新站登录、订阅及节点正常，并保存迁移包。

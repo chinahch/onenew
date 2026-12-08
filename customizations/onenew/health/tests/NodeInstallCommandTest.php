@@ -9,7 +9,7 @@ final class NodeInstallCommandTest extends TestCase
     public function test_own_installer_and_shell_safe_machine_arguments(): void
     {
         $command = NodeInstallCommand::make('https://panel.example.test/', "fixture'\$token", 7);
-        self::assertStringContainsString('https://get.timi.baby/install', $command);
+        self::assertStringContainsString('https://get.timi.loc.cc/install', $command);
         self::assertStringNotContainsString('cedar2025', $command);
         self::assertStringContainsString('--machine-id 7', $command);
         self::assertStringContainsString('--token-stdin', $command);
@@ -28,7 +28,7 @@ final class NodeInstallCommandTest extends TestCase
     public function test_upgrade_command_uses_current_installer_and_embeds_token_without_prompt(): void
     {
         $command = NodeInstallCommand::upgrade('https://panel.example.test/', 15, "fixture'private-token");
-        self::assertStringContainsString('https://get.timi.baby/upgrade', $command);
+        self::assertStringContainsString('https://get.timi.loc.cc/upgrade', $command);
         self::assertStringNotContainsString('/master/customizations/onenew/node/install.sh', $command);
         self::assertStringContainsString('/upgrade', $command);
         self::assertStringContainsString('--token-stdin', $command);
