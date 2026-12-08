@@ -598,7 +598,7 @@ class ProbeHealthTest extends TestCase
         ], $fresh->protocol_settings['network_settings']);
 
         $built = app(ProbeOutboundBuilder::class)->build($fresh, $user);
-        $this->assertSame('vmess', $built['protocol']);
+        $this->assertSame('vmess', $built['outbound']['protocol']);
     }
 
     private function fixture(): array
