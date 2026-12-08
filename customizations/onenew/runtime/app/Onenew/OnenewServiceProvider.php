@@ -51,6 +51,35 @@ class OnenewServiceProvider extends ServiceProvider
         \App\Models\Order::created(function (\App\Models\Order $order): void {
             try {\App\Onenew\TelegramOps\TelegramOpsService::notifyOrderCreated($order);} catch (\Throwable) {}
         });
+        \App\Models\Server::saving(function (\App\Models\Server $server): void {
+            if (! $server->isDirty('protocol_settings')) {
+                return;
+            }
+            $settings = is_array($server->protocol_settings) ? $server->protocol_settings : null;
+            if ($settings === null) {
+                return;
+            }
+            $network = strtolower((string) ($settings['network'] ?? ''));
+            $networkSettings = $settings['network_settings'] ?? null;
+            if (! is_array($networkSettings)) {
+                return;
+            }
+            $allowed = match ($network) {
+                'tcp' => ['acceptProxyProtocol', 'header', 'alpn'],
+                'ws' => ['acceptProxyProtocol', 'path', 'headers', 'host', 'alpn', 'max_early_data', 'early_data_header_name'],
+                'grpc' => ['acceptProxyProtocol', 'serviceName', 'service_name', 'multiMode', 'alpn'],
+                'httpupgrade' => ['acceptProxyProtocol', 'path', 'host', 'headers', 'alpn'],
+                default => null,
+            };
+            if ($allowed === null) {
+                return;
+            }
+            $filtered = array_intersect_key($networkSettings, array_flip($allowed));
+            if ($filtered !== $networkSettings) {
+                $settings['network_settings'] = $filtered;
+                $server->protocol_settings = $settings;
+            }
+        });
         \App\Services\Plugin\HookManager::registerFilter('telegram.message.handle', [\App\Onenew\TelegramOps\TelegramOpsService::class, 'handleCommand'], 5);
         \App\Services\Plugin\HookManager::registerFilter('telegram.bot.commands', [\App\Onenew\TelegramOps\TelegramOpsService::class, 'registerCommands'], 20);
         require $root . '/health/routes.php';
