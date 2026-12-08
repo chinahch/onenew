@@ -5,7 +5,7 @@ namespace App\Onenew;
 
 final class NodeInstallCommand
 {
-    private const BASE = 'https://get.timi.baby';
+    private const BASE = 'https://get.timi.loc.cc';
 
     public static function make(string $panel, string $token, int $machineId): string
     {
@@ -34,7 +34,9 @@ final class NodeInstallCommand
         }
         // The short entry atomically downloads and hashes the complete installer,
         // handles sudo using the terminal, and keeps the machine token on stdin.
-        $entry = self::BASE . ($upgrade ? '/upgrade' : '/install');
+        $customBase = trim((string) (function_exists('env') ? env('ONENEW_GET_BASE_URL', '') : (getenv('ONENEW_GET_BASE_URL') ?: '')));
+        $entryBase = ($customBase !== '' && str_starts_with($customBase, 'https://')) ? rtrim($customBase, '/') : self::BASE;
+        $entry = $entryBase . ($upgrade ? '/upgrade' : '/install');
         return "printf '%s\\n' " . self::quote($token)
             . " | bash <(curl -fsSL " . self::quote($entry) . " || printf '\\nexit 1\\n')"
             . " --token-stdin --panel " . self::quote(rtrim($panel, '/')) . " --machine-id " . $machineId;
