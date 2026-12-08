@@ -12,9 +12,14 @@ final class Library
     public static function lock(): void { DB::table('onenew_landing_lock')->where('id',1)->update(['revision'=>DB::raw('revision + 1')]); }
     public static function payload(object $row): array { return json_decode(Crypt::decryptString($row->link_ciphertext),true,32,JSON_THROW_ON_ERROR); }
     public static function references(int $id,bool $lock=false) {
-        $query=Server::whereNotNull('onenew_landing_bindings')->orderBy('id');
+        $query=Server::where(function($q){
+            $q->whereNotNull('onenew_landing_bindings')->orWhereNotNull('onenew_pending_landing_bindings');
+        })->orderBy('id');
         if($lock)$query->lockForUpdate();
-        return $query->get()->filter(fn($node)=>collect($node->onenew_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id));
+        return $query->get()->filter(fn($node)=>
+            collect($node->onenew_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id)
+            || collect($node->onenew_pending_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id)
+        );
     }
     public static function summary(object $row): array {
         $link=ShareLink::parse(self::payload($row)['link']);
@@ -38,7 +43,6 @@ final class Library
         return ['link'=>$link,'variants'=>$variants];
     }
     public static function core(Server $node): string {
-        abort_if($node->exists && $node->isDirty('machine_id'),422,'请先保存归属服务器变更，等待新服务器上报内核后再设置落地');
         $m=$node->metrics??[];
         if(empty($m) && $node->exists && ($node->isDirty('type') || $node->isDirty('parent_id'))){
             $origType=strtoupper((string)$node->getOriginal('type'));
@@ -61,5 +65,21 @@ final class Library
             if($override && $id===$override['id'])return $override;
             $row=DB::table(self::TABLE)->find($id);return $row?self::payload($row)+['enabled'=>(bool)$row->enabled]:null;
         });}catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){abort($e->getStatusCode(),'节点 '.$node->id.'：'.$e->getMessage());}
+    }
+    public static function restorePendingBindings(Server $node,array $metrics): void {
+        if(empty($node->onenew_pending_landing_bindings))return;
+        if(!in_array($metrics['kernel_type']??null,['xray','singbox'],true))return;
+        try{
+            DB::transaction(function()use($node){
+                self::lock();
+                $fresh=Server::lockForUpdate()->find($node->id);
+                if(!$fresh || empty($fresh->onenew_pending_landing_bindings))return;
+                $fresh->onenew_landing_bindings=$fresh->onenew_pending_landing_bindings;
+                $fresh->onenew_pending_landing_bindings=null;
+                $fresh->save();
+            });
+        }catch(\Throwable $e){
+            \Illuminate\Support\Facades\Log::warning('Pending landing restore deferred for node '.$node->id.': '.$e->getMessage());
+        }
     }
 }
