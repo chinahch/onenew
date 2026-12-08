@@ -21,10 +21,10 @@ class ExitProbeController extends Controller
     }
     public static function machineClockSkew(?ServerMachine $machine): ?int
     {
-        if (!$machine || !is_numeric($machine->last_seen_at)) return null;
+        if (!$machine) return null;
         $load = is_array($machine->load_status) ? $machine->load_status : json_decode((string) ($machine->load_status ?? ''), true);
-        if (!is_array($load) || !is_numeric($load['updated_at'] ?? null)) return null;
-        return (int) round((float) $load['updated_at'] - (float) $machine->last_seen_at);
+        if (!is_array($load) || !is_numeric($load['node_timestamp'] ?? null) || !is_numeric($load['updated_at'] ?? null)) return null;
+        return (int) round((float) $load['node_timestamp'] - (float) $load['updated_at']);
     }
     public function create(Request $request, ExitProbeService $service)
     {
