@@ -614,6 +614,7 @@ class ProbeHealthTest extends TestCase
         $claudeId = \Illuminate\Support\Facades\DB::table('onenew_landings')->insertGetId([
             'name' => 'Claude-LAX', 'enabled' => true, 'sort' => 0, 'version' => 1, 'link_ciphertext' => $cipher,
         ]);
+        ServerService::updateMetrics($node, ['kernel_type' => 'singbox', 'onenew_runtime' => true]);
         $node->update([
             'onenew_landing_bindings' => [
                 ['landing_id' => $claudeId, 'global' => false, 'domains' => ['claude.ai', 'anthropic.com']],
