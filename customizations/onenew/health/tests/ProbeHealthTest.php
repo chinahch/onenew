@@ -394,7 +394,9 @@ class ProbeHealthTest extends TestCase
         Sanctum::actingAs($user);
         $response = $this->getJson('/api/onenew/user/nodes')->assertOk()->assertJsonCount(1);
         $this->assertSame($node->id, $response->json('0.id'));
-        $this->assertSame(['id', 'name', 'type', 'active', 'machine_last_report_at', 'machine_online', 'latest_probe'], array_keys($response->json('0')));
+        $this->assertSame(['id', 'name', 'type', 'active', 'machine_last_report_at', 'machine_online', 'latest_probe', 'ai_exits'], array_keys($response->json('0')));
+        $this->assertSame('本机直连', $response->json('0.ai_exits.gpt.label'));
+        $this->assertSame('本机直连', $response->json('0.ai_exits.claude.label'));
         $this->assertTrue($response->json('0.machine_online'));
         foreach ([$user->uuid, $machine->token, 'secret.example', 'outbound', 'lease', 'ciphertext'] as $secret) {
             $this->assertStringNotContainsString($secret, $response->getContent());
@@ -599,6 +601,33 @@ class ProbeHealthTest extends TestCase
 
         $built = app(ProbeOutboundBuilder::class)->build($fresh, $user);
         $this->assertSame('vmess', $built['outbound']['protocol']);
+    }
+
+    public function test_user_node_ai_exit_endpoint_resolves_gpt_and_claude_landings(): void
+    {
+        [, $node, $user] = $this->fixture();
+        $out = ['tag' => 'draft', 'protocol' => 'socks', 'settings' => ['server' => 'exit.example', 'server_port' => 1080]];
+        $cipher = \Illuminate\Support\Facades\Crypt::encryptString(json_encode(['link' => 'socks://exit.example:1080', 'variants' => ['singbox' => $out]], JSON_THROW_ON_ERROR));
+        $globalId = \Illuminate\Support\Facades\DB::table('onenew_landings')->insertGetId([
+            'name' => 'US-Frontier', 'enabled' => true, 'sort' => 0, 'version' => 1, 'link_ciphertext' => $cipher,
+        ]);
+        $claudeId = \Illuminate\Support\Facades\DB::table('onenew_landings')->insertGetId([
+            'name' => 'Claude-LAX', 'enabled' => true, 'sort' => 0, 'version' => 1, 'link_ciphertext' => $cipher,
+        ]);
+        ServerService::updateMetrics($node, ['kernel_type' => 'singbox', 'onenew_runtime' => true]);
+        $node->update([
+            'onenew_landing_bindings' => [
+                ['landing_id' => $claudeId, 'global' => false, 'domains' => ['claude.ai', 'anthropic.com']],
+                ['landing_id' => $globalId, 'global' => true, 'domains' => []],
+            ],
+        ]);
+        Sanctum::actingAs($user, ['*']);
+        $this->getJson('/api/onenew/user/nodes/' . $node->id . '/ai-exit')
+            ->assertOk()
+            ->assertJsonPath('ai_exits.gpt.label', 'US-Frontier')
+            ->assertJsonPath('ai_exits.gpt.landing_id', $globalId)
+            ->assertJsonPath('ai_exits.claude.label', 'Claude-LAX')
+            ->assertJsonPath('ai_exits.claude.landing_id', $claudeId);
     }
 
     private function fixture(): array
