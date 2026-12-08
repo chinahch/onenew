@@ -394,9 +394,7 @@ class ProbeHealthTest extends TestCase
         Sanctum::actingAs($user);
         $response = $this->getJson('/api/onenew/user/nodes')->assertOk()->assertJsonCount(1);
         $this->assertSame($node->id, $response->json('0.id'));
-        $this->assertSame(['id', 'name', 'type', 'active', 'machine_last_report_at', 'machine_online', 'latest_probe', 'ai_exits'], array_keys($response->json('0')));
-        $this->assertSame('本机直连', $response->json('0.ai_exits.gpt.label'));
-        $this->assertSame('本机直连', $response->json('0.ai_exits.claude.label'));
+        $this->assertSame(['id', 'name', 'type', 'active', 'machine_last_report_at', 'machine_online', 'latest_probe'], array_keys($response->json('0')));
         $this->assertTrue($response->json('0.machine_online'));
         foreach ([$user->uuid, $machine->token, 'secret.example', 'outbound', 'lease', 'ciphertext'] as $secret) {
             $this->assertStringNotContainsString($secret, $response->getContent());
@@ -603,9 +601,9 @@ class ProbeHealthTest extends TestCase
         $this->assertSame('vmess', $built['outbound']['protocol']);
     }
 
-    public function test_user_node_ai_exit_endpoint_resolves_gpt_and_claude_landings(): void
+    public function test_user_node_ai_exit_check_returns_gpt_and_claude_exit_ips(): void
     {
-        [, $node, $user] = $this->fixture();
+        [$machine, $node, $user] = $this->fixture();
         $out = ['tag' => 'draft', 'protocol' => 'socks', 'settings' => ['server' => 'exit.example', 'server_port' => 1080]];
         $cipher = \Illuminate\Support\Facades\Crypt::encryptString(json_encode(['link' => 'socks://exit.example:1080', 'variants' => ['singbox' => $out]], JSON_THROW_ON_ERROR));
         $globalId = \Illuminate\Support\Facades\DB::table('onenew_landings')->insertGetId([
@@ -622,12 +620,33 @@ class ProbeHealthTest extends TestCase
             ],
         ]);
         Sanctum::actingAs($user, ['*']);
-        $this->getJson('/api/onenew/user/nodes/' . $node->id . '/ai-exit')
+        $start = $this->postJson('/api/onenew/user/nodes/' . $node->id . '/ai-exit-check')
             ->assertOk()
-            ->assertJsonPath('ai_exits.gpt.label', 'US-Frontier')
-            ->assertJsonPath('ai_exits.gpt.landing_id', $globalId)
-            ->assertJsonPath('ai_exits.claude.label', 'Claude-LAX')
-            ->assertJsonPath('ai_exits.claude.landing_id', $claudeId);
+            ->assertJsonPath('state', 'running')
+            ->assertJsonPath('gpt.label', 'US-Frontier')
+            ->assertJsonPath('claude.label', 'Claude-LAX')
+            ->json();
+
+        $task1 = $this->withToken($machine->token)->getJson('/api/v3/server/exit-probes?machine_id=' . $machine->id)->assertOk()->json('tasks.0');
+        $this->withToken($machine->token)->postJson('/api/v3/server/exit-probes/' . $task1['id'] . '/result', [
+            'machine_id' => $machine->id, 'lease' => $task1['lease'], 'state' => 'succeeded', 'exit_ip' => '203.0.113.10', 'country' => 'US',
+        ])->assertOk();
+
+        $poll1 = $this->getJson('/api/onenew/user/nodes/' . $node->id . '/ai-exit-check/' . $start['id'])
+            ->assertOk()
+            ->assertJsonPath('state', 'running')
+            ->assertJsonPath('gpt.exit_ip', '203.0.113.10');
+
+        $task2 = $this->withToken($machine->token)->getJson('/api/v3/server/exit-probes?machine_id=' . $machine->id)->assertOk()->json('tasks.0');
+        $this->withToken($machine->token)->postJson('/api/v3/server/exit-probes/' . $task2['id'] . '/result', [
+            'machine_id' => $machine->id, 'lease' => $task2['lease'], 'state' => 'succeeded', 'exit_ip' => '198.51.100.22', 'country' => 'US',
+        ])->assertOk();
+
+        $this->getJson('/api/onenew/user/nodes/' . $node->id . '/ai-exit-check/' . $start['id'])
+            ->assertOk()
+            ->assertJsonPath('state', 'done')
+            ->assertJsonPath('gpt.exit_ip', '203.0.113.10')
+            ->assertJsonPath('claude.exit_ip', '198.51.100.22');
     }
 
     private function fixture(): array

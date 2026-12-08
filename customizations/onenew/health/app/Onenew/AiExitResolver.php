@@ -7,128 +7,116 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-/** Resolves the final effective GPT and Claude outbound exits for a node. */
+/** Resolves the final effective GPT and Claude outbound exits (and probeable outbounds) for a node. */
 final class AiExitResolver
 {
     private const GPT_DOMAINS = ['chatgpt.com', 'openai.com'];
     private const CLAUDE_DOMAINS = ['claude.ai', 'anthropic.com'];
 
-    /** @param Collection<int, Server> $nodes */
-    public static function forNodes(Collection $nodes, array $statuses): array
+    /** @return array{gpt: array, claude: array} */
+    public static function forNode(Server $node, string $core = 'singbox'): array
     {
-        $landingNames = Schema::hasTable('onenew_landings')
-            ? DB::table('onenew_landings')->pluck('name', 'id')->all()
-            : [];
+        $landingRows = Schema::hasTable('onenew_landings')
+            ? DB::table('onenew_landings')->get()->keyBy('id')
+            : collect();
+        $routes = collect((array) ($node->route_ids ?? []))
+            ->pipe(fn (Collection $ids) => $ids->isEmpty() ? collect() : ServerService::getRoutes($ids->map(fn ($v) => (int) $v)->all()));
 
-        $routeIds = [];
-        foreach ($nodes as $node) {
-            foreach ((array) ($node->route_ids ?? []) as $rid) {
-                $routeIds[(int) $rid] = (int) $rid;
+        $customByTag = [];
+        foreach ((array) ($node->custom_outbounds ?? []) as $out) {
+            if (is_array($out) && is_string($out['tag'] ?? null) && $out['tag'] !== '') {
+                $customByTag[$out['tag']] = $out;
             }
         }
-        $routesById = $routeIds ? ServerService::getRoutes(array_values($routeIds))->keyBy('id') : collect();
 
-        $out = [];
-        foreach ($nodes as $node) {
-            $probe = $statuses[(int) $node->id] ?? null;
-            $landingHealth = self::landingHealthMap($probe);
-            $nodeRoutes = collect((array) ($node->route_ids ?? []))
-                ->map(fn ($rid) => $routesById->get((int) $rid))
-                ->filter()
-                ->values();
-
-            $out[(int) $node->id] = [
-                'gpt' => self::resolve($node, self::GPT_DOMAINS, $landingNames, $nodeRoutes, $landingHealth),
-                'claude' => self::resolve($node, self::CLAUDE_DOMAINS, $landingNames, $nodeRoutes, $landingHealth),
-            ];
-        }
-        return $out;
+        return [
+            'gpt' => self::resolve($node, self::GPT_DOMAINS, $landingRows, $routes, $customByTag, $core),
+            'claude' => self::resolve($node, self::CLAUDE_DOMAINS, $landingRows, $routes, $customByTag, $core),
+        ];
     }
 
-    private static function resolve(Server $node, array $targets, array $landingNames, Collection $routes, array $landingHealth): array
+    public static function toPublic(array $exit): array
+    {
+        unset($exit['outbound']);
+        return $exit;
+    }
+
+    private static function resolve(Server $node, array $targets, Collection $landingRows, Collection $routes, array $customByTag, string $core): array
     {
         $bindings = is_array($node->onenew_landing_bindings) ? $node->onenew_landing_bindings : [];
 
-        // 1. Non-global domain bindings take priority in configured order.
         foreach ($bindings as $binding) {
             if (($binding['global'] ?? false) === true) {
                 continue;
             }
             if (self::matchesAny((array) ($binding['domains'] ?? []), $targets)) {
-                return self::landingExit((int) ($binding['landing_id'] ?? 0), $landingNames, $landingHealth);
+                return self::landingExit((int) ($binding['landing_id'] ?? 0), $landingRows, $customByTag, $core);
             }
         }
 
-        // 2. Global landing binding catches remaining traffic.
         foreach ($bindings as $binding) {
             if (($binding['global'] ?? false) === true) {
-                return self::landingExit((int) ($binding['landing_id'] ?? 0), $landingNames, $landingHealth);
+                return self::landingExit((int) ($binding['landing_id'] ?? 0), $landingRows, $customByTag, $core);
             }
         }
 
-        // 3. Fallback to legacy node routes if configured.
         foreach ($routes as $route) {
             $patterns = is_array($route->match) ? $route->match : (json_decode((string) $route->match, true) ?: []);
             if (!self::matchesAny($patterns, $targets)) {
                 continue;
             }
             if ($route->action === 'block') {
-                return ['label' => '拦截', 'mode' => 'block', 'landing_id' => null, 'healthy' => false];
+                return ['exit_key' => 'block', 'label' => '已拦截', 'mode' => 'block', 'landing_id' => null, 'outbound' => null];
             }
             if ($route->action === 'direct') {
-                return ['label' => '本机直连', 'mode' => 'direct', 'landing_id' => null, 'healthy' => null];
+                return ['exit_key' => 'direct', 'label' => '本机直连', 'mode' => 'direct', 'landing_id' => null, 'outbound' => null];
             }
             if ($route->action === 'proxy') {
                 $val = (string) ($route->action_value ?? '');
                 if (preg_match('/^landing_(\d+)$/', $val, $m)) {
-                    return self::landingExit((int) $m[1], $landingNames, $landingHealth);
+                    return self::landingExit((int) $m[1], $landingRows, $customByTag, $core);
                 }
-                $health = $landingHealth[$val] ?? null;
                 return [
+                    'exit_key' => 'tag:' . $val,
                     'label' => $val !== '' ? $val : '代理分流',
                     'mode' => 'landing',
                     'landing_id' => null,
-                    'healthy' => is_array($health) ? $health['healthy'] : null,
-                    'error_code' => is_array($health) ? $health['error_code'] : null,
+                    'outbound' => $customByTag[$val] ?? null,
                 ];
             }
         }
 
-        return ['label' => '本机直连', 'mode' => 'direct', 'landing_id' => null, 'healthy' => null];
+        return ['exit_key' => 'direct', 'label' => '本机直连', 'mode' => 'direct', 'landing_id' => null, 'outbound' => null];
     }
 
-    private static function landingExit(int $landingId, array $landingNames, array $landingHealth): array
+    private static function landingExit(int $landingId, Collection $landingRows, array $customByTag, string $core): array
     {
+        $row = $landingRows->get($landingId);
+        $name = $row && trim((string) ($row->name ?? '')) !== '' ? (string) $row->name : ('落地 #' . $landingId);
         $tag = 'landing_' . $landingId;
-        $name = isset($landingNames[$landingId]) && trim((string) $landingNames[$landingId]) !== ''
-            ? (string) $landingNames[$landingId]
-            : ('落地 #' . $landingId);
-        $health = $landingHealth[$tag] ?? null;
+        $outbound = null;
+        if ($row) {
+            try {
+                $payload = \App\Onenew\LandingLibrary\Library::payload($row);
+                $variantKey = $core === 'singbox' ? 'singbox' : 'xray-caddy';
+                $outbound = $payload['variants'][$variantKey] ?? $payload['variants']['singbox'] ?? null;
+                if (is_array($outbound)) {
+                    $outbound['tag'] = $tag;
+                }
+            } catch (\Throwable) {
+                $outbound = null;
+            }
+        }
+        if (!$outbound && isset($customByTag[$tag])) {
+            $outbound = $customByTag[$tag];
+        }
         return [
+            'exit_key' => 'landing:' . $landingId,
             'label' => $name,
             'mode' => 'landing',
             'landing_id' => $landingId > 0 ? $landingId : null,
-            'healthy' => is_array($health) ? $health['healthy'] : null,
-            'error_code' => is_array($health) ? $health['error_code'] : null,
+            'outbound' => $outbound,
         ];
-    }
-
-    private static function landingHealthMap(?array $probe): array
-    {
-        $map = [];
-        foreach ((array) ($probe['stages']['landings'] ?? []) as $landing) {
-            $id = $landing['id'] ?? null;
-            if (!is_string($id) || $id === '') {
-                continue;
-            }
-            $state = $landing['state'] ?? null;
-            if ($state === 'succeeded') {
-                $map[$id] = ['healthy' => true, 'error_code' => null];
-            } elseif ($state === 'failed') {
-                $map[$id] = ['healthy' => false, 'error_code' => $landing['error_code'] ?? null];
-            }
-        }
-        return $map;
     }
 
     private static function matchesAny(array $patterns, array $targets): bool
