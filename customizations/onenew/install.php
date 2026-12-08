@@ -71,6 +71,20 @@ require $custom . '/protocols/clash-xhttp-alpn-install.php';
 applyOnenewClashXhttpAlpnPatch($root);
 require $custom . '/protocols/utls-install.php';
 applyOnenewUtlsFingerprintPatch($root);
+$rulesDir = $root . '/resources/rules';
+if (is_dir($rulesDir)) {
+    if (is_file($rulesDir . '/default.clash.yaml') && !is_file($rulesDir . '/custom.stash.yaml')) {
+        if (!copy($rulesDir . '/default.clash.yaml', $rulesDir . '/custom.stash.yaml')) {
+            throw new RuntimeException('Cannot preserve default stash rule template');
+        }
+    }
+    $clashTemplate = $custom . '/protocols/rules/default.clashmeta.yaml';
+    foreach (['custom.clashmeta.yaml', 'custom.clash.yaml'] as $targetRuleFile) {
+        if (!copy($clashTemplate, $rulesDir . '/' . $targetRuleFile)) {
+            throw new RuntimeException('Cannot install default Clash template: ' . $targetRuleFile);
+        }
+    }
+}
 copyOverlay($custom . '/exit-probe/app', $root . '/app');
 copyOverlay($custom . '/remote-upgrade/app', $root . '/app');
 copyOverlay($custom . '/cloudflared/app', $root . '/app');
