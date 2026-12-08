@@ -5,7 +5,7 @@
 OpenRC 节点需先进行一次引导升级，root 执行：
 
 ```bash
-bash <(curl -fsSL https://get.timi.baby/upgrade || printf '\nexit 1\n')
+bash <(curl -fsSL https://get.timi.loc.cc/upgrade || printf '\nexit 1\n')
 ```
 
 这条简短升级命令从现有配置只读识别唯一机器绑定，从权限受限的凭据文件
