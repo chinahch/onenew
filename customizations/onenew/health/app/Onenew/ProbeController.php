@@ -70,31 +70,38 @@ class ProbeController extends Controller
         $ids = array_column(ServerService::getAvailableServers($user), 'id');
         $nodes = Server::with('machine')->whereIn('id', $ids)->where('enabled', true)->orderBy('sort')->orderBy('id')->get();
         $statuses = $service->statuses($nodes);
-        $aiExits = AiExitResolver::forNodes($nodes, $statuses);
         $now = now()->timestamp;
-        return response()->json($nodes->map(fn (Server $node) => $this->serializeNode(
-            $node,
-            $statuses[(int) $node->id],
-            $aiExits[(int) $node->id] ?? null,
-            $now
-        ))->values())->header('Cache-Control', 'no-store');
+        return response()->json($nodes->map(fn (Server $node) => [
+            'id' => (int) $node->id,
+            'name' => $node->name,
+            'type' => $node->type,
+            'active' => (bool) $node->enabled,
+            'machine_last_report_at' => $node->machine?->last_seen_at ? gmdate('Y-m-d\TH:i:s\Z', $node->machine->last_seen_at) : null,
+            'machine_online' => MachineConnectionStatus::forMachine($node->machine, $now) === 'online',
+            'latest_probe' => $statuses[(int) $node->id],
+        ])->values())->header('Cache-Control', 'no-store');
     }
 
-    public function aiExit(Request $request, ProbeService $service, int $id): JsonResponse
+    public function startAiExitCheck(Request $request, AiExitCheckService $checker, int $id): JsonResponse
     {
         $user = $this->activeUser();
         abort_unless($user, 403);
         $ids = array_column(ServerService::getAvailableServers($user), 'id');
         abort_unless(in_array($id, $ids, true), 404);
         $node = Server::with('machine')->whereKey($id)->where('enabled', true)->firstOrFail();
-        $probe = $service->status($node);
-        $aiExits = AiExitResolver::forNodes(collect([$node]), [$id => $probe]);
-        return response()->json($this->serializeNode(
-            $node,
-            $probe,
-            $aiExits[$id] ?? null,
-            now()->timestamp
-        ) + ['checked_at' => gmdate('Y-m-d\TH:i:s\Z')])->header('Cache-Control', 'no-store');
+        $refresh = $request->boolean('refresh');
+        return response()->json($checker->start($user, $node, $refresh))->header('Cache-Control', 'no-store');
+    }
+
+    public function pollAiExitCheck(Request $request, AiExitCheckService $checker, int $id, string $checkId): JsonResponse
+    {
+        $user = $this->activeUser();
+        abort_unless($user, 403);
+        abort_unless((bool) preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $checkId), 404);
+        $ids = array_column(ServerService::getAvailableServers($user), 'id');
+        abort_unless(in_array($id, $ids, true), 404);
+        $node = Server::with('machine')->whereKey($id)->where('enabled', true)->firstOrFail();
+        return response()->json($checker->poll($user, $node, $checkId))->header('Cache-Control', 'no-store');
     }
 
     private function activeUser(): ?User
@@ -105,20 +112,6 @@ class ProbeController extends Controller
             return null;
         }
         return $user;
-    }
-
-    private function serializeNode(Server $node, ?array $probe, ?array $aiExits, int $now): array
-    {
-        return [
-            'id' => (int) $node->id,
-            'name' => $node->name,
-            'type' => $node->type,
-            'active' => (bool) $node->enabled,
-            'machine_last_report_at' => $node->machine?->last_seen_at ? gmdate('Y-m-d\TH:i:s\Z', $node->machine->last_seen_at) : null,
-            'machine_online' => MachineConnectionStatus::forMachine($node->machine, $now) === 'online',
-            'latest_probe' => $probe,
-            'ai_exits' => $aiExits,
-        ];
     }
 
     private function machine(Request $request): ServerMachine
