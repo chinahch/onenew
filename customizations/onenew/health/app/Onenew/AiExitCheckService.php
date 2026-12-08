@@ -6,9 +6,14 @@ use App\Models\User;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
-/** Coordinates real-time user-triggered AI exit IP checks via ExitProbeService. */
+/** Coordinates real-time user-triggered AI exit IP checks per target (GPT / Claude). */
 final class AiExitCheckService
 {
+    private const TARGETS = [
+        'gpt' => 'https://chatgpt.com/cdn-cgi/trace',
+        'claude' => 'https://claude.ai/cdn-cgi/trace',
+    ];
+
     public function __construct(
         private ExitProbeService $exitProbe,
         private ProbeStore $store,
@@ -26,6 +31,7 @@ final class AiExitCheckService
             'node_id' => (int) $node->id,
             'core' => $core,
             'items' => [],
+            'slots' => [],
             'pending_keys' => [],
             'active_key' => null,
             'active_task_id' => null,
@@ -34,9 +40,10 @@ final class AiExitCheckService
 
         foreach (['gpt', 'claude'] as $slot) {
             $exit = $resolved[$slot];
-            $key = $exit['exit_key'];
+            $target = self::TARGETS[$slot];
+            $key = $exit['exit_key'] . '|' . $slot;
             if (!isset($session['items'][$key])) {
-                $session['items'][$key] = $this->initItem($node, $exit, $refresh);
+                $session['items'][$key] = $this->initItem($node, $exit, $slot, $target, $refresh);
                 if ($session['items'][$key]['state'] === 'pending') {
                     $session['pending_keys'][] = $key;
                 }
@@ -62,6 +69,24 @@ final class AiExitCheckService
                 $task = ['state' => 'expired', 'error_code' => 'expired'];
             }
             if (!in_array($task['state'], ['pending', 'running'], true)) {
+                // Compatibility fallback for node binaries older than target allowlist support.
+                if ($task['state'] === 'failed'
+                    && ($task['error_code'] ?? '') === 'configuration_unavailable'
+                    && empty($session['items'][$key]['fallback_tried'])
+                    && ($session['items'][$key]['target'] ?? '') !== ExitProbeService::TARGET
+                    && is_array($session['items'][$key]['outbound'] ?? null)
+                    && $node->machine && $node->machine->is_active) {
+                    $session['items'][$key]['fallback_tried'] = true;
+                    $session['items'][$key]['target'] = ExitProbeService::TARGET;
+                    $session['items'][$key]['state'] = 'pending';
+                    array_unshift($session['pending_keys'], $key);
+                    $session['active_key'] = null;
+                    $session['active_task_id'] = null;
+                    $session = $this->advanceQueue($user, $node, $session);
+                    $this->saveSession($session);
+                    return $this->project($session);
+                }
+
                 $session['items'][$key]['state'] = $task['state'];
                 $session['items'][$key]['error_code'] = $task['error_code'] ?: null;
                 $session['items'][$key]['exit_ip'] = $task['exit_ip'] ?? null;
@@ -90,9 +115,10 @@ final class AiExitCheckService
         return $this->project($session);
     }
 
-    private function initItem(Server $node, array $exit, bool $refresh): array
+    private function initItem(Server $node, array $exit, string $slot, string $target, bool $refresh): array
     {
         $base = AiExitResolver::toPublic($exit);
+        $cacheKey = $exit['exit_key'] . '|' . $slot;
         if ($exit['mode'] === 'block') {
             return $base + ['state' => 'blocked', 'exit_ip' => null, 'country' => null, 'error_code' => null];
         }
@@ -106,15 +132,90 @@ final class AiExitCheckService
             ];
         }
         if (!$refresh) {
-            $cached = $this->store->cache()->get($this->resultCacheKey((int) $node->id, $exit['exit_key']));
+            $cached = $this->store->cache()->get($this->resultCacheKey((int) $node->id, $cacheKey));
             if (is_array($cached) && ($cached['state'] ?? null) === 'succeeded') {
                 return $base + $cached;
             }
         }
-        if (!is_array($exit['outbound'] ?? null)) {
+        $outbound = $exit['outbound'] ?? null;
+        if (!is_array($outbound)) {
             return $base + ['state' => 'failed', 'exit_ip' => null, 'country' => null, 'error_code' => 'configuration_unavailable'];
         }
-        return $base + ['state' => 'pending', 'exit_ip' => null, 'country' => null, 'error_code' => null, 'outbound' => $exit['outbound']];
+
+        // Fast direct SOCKS5 probe from panel against the exact AI domain trace when reachable.
+        if (($outbound['protocol'] ?? '') === 'socks' && !app()->runningUnitTests()) {
+            $direct = $this->probeSocksTrace($outbound, $target);
+            if ($direct !== null) {
+                $this->store->cache()->put($this->resultCacheKey((int) $node->id, $cacheKey), $direct, 60);
+                return $base + $direct;
+            }
+        }
+
+        return $base + [
+            'state' => 'pending',
+            'exit_ip' => null,
+            'country' => null,
+            'error_code' => null,
+            'target' => $target,
+            'outbound' => $outbound,
+        ];
+    }
+
+    private function probeSocksTrace(array $outbound, string $target): ?array
+    {
+        if (!function_exists('curl_init')) {
+            return null;
+        }
+        $settings = $outbound['settings'] ?? [];
+        $host = $settings['server'] ?? ($settings['servers'][0]['address'] ?? null);
+        $port = $settings['server_port'] ?? ($settings['servers'][0]['port'] ?? null);
+        $user = $settings['username'] ?? ($settings['servers'][0]['users'][0]['user'] ?? null);
+        $pass = $settings['password'] ?? ($settings['servers'][0]['users'][0]['pass'] ?? null);
+        if (!is_string($host) || $host === '' || !is_numeric($port) || (int) $port < 1 || (int) $port > 65535) {
+            return null;
+        }
+
+        $ch = curl_init($target);
+        if ($ch === false) {
+            return null;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 7,
+            CURLOPT_PROXY => $host . ':' . (int) $port,
+            CURLOPT_PROXYTYPE => CURLPROXY_SOCKS5_HOSTNAME,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_MAXREDIRS => 0,
+        ]);
+        if (is_string($user) && $user !== '') {
+            curl_setopt($ch, CURLOPT_PROXYUSERPWD, $user . ':' . (is_string($pass) ? $pass : ''));
+        }
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+
+        if (!is_string($body) || $code !== 200 || strlen($body) > 8192) {
+            return null;
+        }
+        $ip = null;
+        $country = null;
+        foreach (explode("\n", $body) as $line) {
+            if (!str_contains($line, '=')) {
+                continue;
+            }
+            [$k, $v] = explode('=', $line, 2);
+            $v = trim($v);
+            if ($k === 'ip' && filter_var($v, FILTER_VALIDATE_IP)) {
+                $ip = $v;
+            } elseif ($k === 'loc' && preg_match('/^[A-Z]{2}$/', $v)) {
+                $country = $v;
+            }
+        }
+        if (!$ip) {
+            return null;
+        }
+        return ['state' => 'succeeded', 'exit_ip' => $ip, 'country' => $country, 'error_code' => null];
     }
 
     private function advanceQueue(User $user, Server $node, array $session): array
@@ -140,7 +241,8 @@ final class AiExitCheckService
                     -(int) $user->id,
                     $session['core'],
                     $item['outbound'],
-                    $node
+                    $node,
+                    $item['target'] ?? null
                 );
                 $session['items'][$nextKey]['state'] = 'running';
                 $session['active_key'] = $nextKey;
@@ -160,7 +262,7 @@ final class AiExitCheckService
     {
         $gpt = $session['items'][$session['slots']['gpt']] ?? [];
         $claude = $session['items'][$session['slots']['claude']] ?? [];
-        unset($gpt['outbound'], $claude['outbound']);
+        unset($gpt['outbound'], $claude['outbound'], $gpt['target'], $claude['target'], $gpt['fallback_tried'], $claude['fallback_tried']);
         $running = $session['active_key'] !== null || !empty($session['pending_keys']);
         return [
             'id' => $session['id'],

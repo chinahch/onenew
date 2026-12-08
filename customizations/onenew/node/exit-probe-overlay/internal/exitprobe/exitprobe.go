@@ -20,6 +20,10 @@ import (
 
 const Target = "https://www.cloudflare.com/cdn-cgi/trace"
 
+func isAllowedTarget(target string) bool {
+	return target == Target || target == "https://chatgpt.com/cdn-cgi/trace" || target == "https://claude.ai/cdn-cgi/trace"
+}
+
 type Result struct {
 	Lease   string `json:"lease"`
 	State   string `json:"state"`
@@ -36,7 +40,7 @@ func Run(ctx context.Context, t probe.Task) Result {
 		return r
 	}
 	p := t.Payload
-	if p.Action != "exit_trace" || p.Target != Target || len(t.ID) != 36 || len(t.Lease) < 1 || len(t.Lease) > 100 || (p.Kernel != "xray" && p.Kernel != "singbox") || p.Outbound.ProxyTag != "" {
+	if p.Action != "exit_trace" || !isAllowedTarget(p.Target) || len(t.ID) != 36 || len(t.Lease) < 1 || len(t.Lease) > 100 || (p.Kernel != "xray" && p.Kernel != "singbox") || p.Outbound.ProxyTag != "" {
 		r.Error = "configuration_unavailable"
 		return r
 	}
@@ -87,7 +91,7 @@ func execute(ctx context.Context, p probe.Payload, tlsConfig *tls.Config, launch
 	transport := &http.Transport{DialContext: cd.DialContext, TLSClientConfig: tlsConfig, DisableKeepAlives: true, MaxResponseHeaderBytes: 8192}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, e := http.NewRequestWithContext(ctx, "GET", Target, nil)
+	req, e := http.NewRequestWithContext(ctx, "GET", p.Target, nil)
 	if e != nil {
 		return "", "", "configuration_unavailable"
 	}

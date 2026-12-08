@@ -20,7 +20,7 @@ class ExitProbeService
         return $task && $task['expires_at'] > now()->timestamp && in_array($task['state'], ['pending', 'running'], true);
     }
 
-    public function create(ServerMachine $machine, int $admin, string $core, array $outbound, ?Server $node = null): array
+    public function create(ServerMachine $machine, int $admin, string $core, array $outbound, ?Server $node = null, ?string $target = null): array
     {
         abort_unless($machine->is_active, 422, 'Node machine unavailable');
         $actual = $node ? $this->reportedCore($node) : null;
@@ -31,7 +31,7 @@ class ExitProbeService
             $actual = count($cores) === 1 ? $cores[0] : null;
         }
         abort_unless($actual && $core === $actual, 422, 'Select a node with a current matching runtime report');
-        $payload = ExitProbePayload::build($core, $outbound);
+        $payload = ExitProbePayload::build($core, $outbound, $target);
         return $this->store->locked((int) $machine->id, function () use ($machine, $node, $admin, $payload) {
             abort_if($this->busy((int) $machine->id), 409, 'An exit test is already queued');
             $task = ['id' => (string) Str::uuid(), 'node_id' => $node ? (int) $node->id : null, 'machine_id' => (int) $machine->id,
