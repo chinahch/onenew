@@ -71,6 +71,22 @@ final class PortalFeatureTest extends TestCase
         self::assertNotNull(\Laravel\Sanctum\PersonalAccessToken::findToken($otherToken));
     }
 
+    public function test_multiline_subscribe_url_syncs_all_links_to_user_portal(): void
+    {
+        admin_setting(['subscribe_url'=>"https://sub-one.example.invalid\nhttps://sub-two.example.invalid\r\nhttps://sub-three.example.invalid"]);
+        $user=$this->account();$headers=$this->headersFor($user);
+        $response=$this->getJson('/api/onenew/user/subscription',$headers)->assertOk();
+        $path=$response->json('path');
+        $paths=$response->json('paths');
+        self::assertIsString($path);
+        self::assertStringNotContainsString("\n",$path);
+        self::assertCount(3,$paths);
+        self::assertStringStartsWith('https://sub-one.example.invalid/',$paths[0]);
+        self::assertStringStartsWith('https://sub-two.example.invalid/',$paths[1]);
+        self::assertStringStartsWith('https://sub-three.example.invalid/',$paths[2]);
+        foreach($paths as $item){self::assertStringContainsString($user->token,$item);}
+    }
+
     public function test_admin_profile_links_to_existing_secure_path(): void
     {
         admin_setting(['secure_path'=>'qa-secure-admin']);$admin=$this->account(true);

@@ -12,6 +12,7 @@ use App\Models\StatUser;
 use App\Services\Auth\RegisterService;
 use App\Services\OrderService;
 use App\Services\PlanService;
+use App\Utils\Helper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
@@ -56,15 +57,38 @@ final class PortalController extends Controller
             // Persist one native-generated URL until the actual subscription token changes.
             $sub=$this->subscription($request);
             $url=$sub['subscribe_url'];
-            abort_unless(is_string($url) && in_array(strtolower(parse_url($url,PHP_URL_SCHEME)??''),['http','https'],true),422,'面板未提供有效的订阅地址');
+            if(!is_string($url)||preg_match('/\s/',$url)||!in_array(strtolower(parse_url($url,PHP_URL_SCHEME)??''),['http','https'],true)){
+                $url=$this->resolvedLinks($request,$user->token)[0]??$url;
+            }
+            abort_unless(is_string($url) && !preg_match('/\s/',$url) && in_array(strtolower(parse_url($url,PHP_URL_SCHEME)??''),['http','https'],true),422,'面板未提供有效的订阅地址');
             DB::table('onenew_user_subscription_links')->updateOrInsert(['user_id'=>$user->id],['token_hash'=>$hash,'encrypted_url'=>Crypt::encryptString($url),'updated_at'=>time()]);
             return $url;
         },3);
     }
 
+    /** @return list<string> */
+    private function resolvedLinks(Request $request,string $token): array
+    {
+        $raw=(string)admin_setting('subscribe_url','');
+        $bases=preg_split('/[\r\n,]+/',$raw,-1,PREG_SPLIT_NO_EMPTY)?:[];
+        $links=[];
+        foreach($bases as $base){
+            $base=trim($base);
+            if($base===''||!in_array(strtolower(parse_url($base,PHP_URL_SCHEME)??''),['http','https'],true))continue;
+            $built=Helper::getSubscribeUrl($token,$base);
+            if(is_string($built)&&in_array(strtolower(parse_url($built,PHP_URL_SCHEME)??''),['http','https'],true)){
+                $links[]=$built;
+            }
+        }
+        return array_values(array_unique($links));
+    }
+
     public function link(Request $request)
     {
-        return response()->json(['path'=>$this->stableLink($request),'needs_recovery'=>false]);
+        $primary=$this->stableLink($request);
+        $links=$this->resolvedLinks($request,$request->user()->token);
+        if(empty($links))$links=[$primary];
+        return response()->json(['path'=>$primary,'paths'=>$links,'needs_recovery'=>false]);
     }
 
     public function rotate(Request $request)
