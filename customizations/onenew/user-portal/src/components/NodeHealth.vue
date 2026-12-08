@@ -7,9 +7,9 @@ import {nodeAvailability} from '../serverCards'
 import {probeEntryDetail,probeLandingSummary} from '../featureState'
 const rows=ref<any[]>([]),busy=ref(false),error=ref(''),now=ref(Date.now()),checkingId=ref<number|null>(null),modalVisible=ref(false),selectedNode=ref<any>(null),checkResult=ref<any>(null),checkError=ref('')
 let timer:ReturnType<typeof setTimeout>|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,active=true,checkGen=0
-const exitErrors:Record<string,string>={...errors,probe_busy:'节点正在执行其他检测，请稍后重试'}
+const exitErrors:Record<string,string>={probe_busy:'节点正在执行其他检测，请稍后重试'}
 function countryLabel(code?:string|null){if(!code)return '';try{return `${new Intl.DisplayNames(['zh-CN'],{type:'region'}).of(code)} (${code})`}catch{return code}}
-function exitStatusText(item:any){if(!item)return '待检测';if(item.state==='pending'||item.state==='running')return '检测中';if(item.state==='blocked'||item.mode==='block')return '已拦截';if(item.state==='succeeded')return '正常';return exitErrors[item.error_code]||item.error_code||'检测失败'}
+function exitStatusText(item:any){if(!item)return '待检测';if(item.state==='pending'||item.state==='running')return '检测中';if(item.state==='blocked'||item.mode==='block')return '已拦截';if(item.state==='succeeded')return '正常';return exitErrors[item.error_code]||errors[item.error_code]||item.error_code||'检测失败'}
 function exitTagType(item:any):'success'|'error'|'warning'|'default'{if(!item||item.state==='pending'||item.state==='running')return 'warning';if(item.state==='succeeded')return 'success';return 'error'}
 function stopPoll(){clearTimeout(pollTimer);pollTimer=undefined}
 async function pollCheck(nodeId:number,checkId:string,gen:number){
