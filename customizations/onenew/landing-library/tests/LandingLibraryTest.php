@@ -125,6 +125,8 @@ class LandingLibraryTest extends TestCase
         $m2=\App\Models\ServerMachine::create(['name'=>'M2','token'=>bin2hex(random_bytes(16)),'is_active'=>true]);
         $node=$this->node();
         $node->machine_id=$m1->id;
+        $node->save();
+        ServerService::updateMetrics($node,['kernel_type'=>'singbox','onenew_runtime'=>true]);
         $node->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
         $node->save();
         $this->assertSame('landing_'.$id,$node->fresh()->custom_outbounds[0]['tag']);
