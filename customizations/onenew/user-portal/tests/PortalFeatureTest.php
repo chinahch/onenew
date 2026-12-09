@@ -75,6 +75,10 @@ final class PortalFeatureTest extends TestCase
     {
         admin_setting(['subscribe_url'=>"https://sub-one.example.invalid\nhttps://sub-two.example.invalid\r\nhttps://sub-three.example.invalid"]);
         $user=$this->account();$headers=$this->headersFor($user);
+        $direct=\App\Utils\Helper::getSubscribeUrl($user->token);
+        self::assertStringStartsWith('https://sub-one.example.invalid/',$direct);
+        self::assertStringNotContainsString("\n",$direct);
+        self::assertSame($direct,\App\Utils\Helper::getSubscribeUrl($user->token));
         $response=$this->getJson('/api/onenew/user/subscription',$headers)->assertOk();
         $path=$response->json('path');
         $paths=$response->json('paths');
