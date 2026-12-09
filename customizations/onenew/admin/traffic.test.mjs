@@ -137,4 +137,18 @@ test('actual API coverage enums render Chinese notices and never expose unknown 
  }
 });
 
+test('domains tab defaults to root grouping and toggles to raw domain view',async()=>{
+ const requests=[],runner=hooks();
+ const rootData={data:[{domain:'youtube.com',root_domain:'youtube.com',service_name:'YouTube',server_id:1,node_name:'US 1',first_seen:'2026-03-08T01:00:00Z',last_seen:'2026-03-08T01:05:00Z',hit_count:12,subdomain_count:2,sample_domains:['i.ytimg.com','rr3.googlevideo.com']}],total:1,per_page:20,date:selection.date,timezone:'UTC',coverage:{state:'available',reason:''}};
+ const rawData={data:[{domain:'i.ytimg.com',root_domain:'youtube.com',service_name:'YouTube',server_id:1,node_name:'US 1',first_seen:'2026-03-08T01:00:00Z',last_seen:'2026-03-08T01:05:00Z',hit_count:5}],total:1,per_page:20,date:selection.date,timezone:'UTC',coverage:{state:'available',reason:''}};
+ const props={get:async(url,options)=>{requests.push([url,options]);if(url.endsWith('/audit-config'))return{enabled:true,retention_days:1,metadata_only:true};if(url.endsWith('/domains'))return options.params.group_by==='domain'?rawData:rootData;return nodeData},format:n=>`${n}B`,userId:42,selection,onBack:()=>{}};
+ let tree=runner.render(TrafficDetails,props);nodes(tree).find(n=>n.props?.role==='tab'&&text(n)==='访问域名').props.onClick();tree=runner.render(TrafficDetails,props);runner.effects();await tick();tree=runner.render(TrafficDetails,props);
+ assert.equal(requests.find(r=>r[0].endsWith('/domains'))[1].params.group_by,'root');
+ assert.match(text(tree),/YouTube/);assert.match(text(tree),/youtube\.com/);assert.match(text(tree),/2 个域名：i\.ytimg\.com 等/);
+ nodes(tree).find(n=>n.type==='button'&&text(n)==='原始域名明细').props.onClick();tree=runner.render(TrafficDetails,props);runner.effects();await tick();tree=runner.render(TrafficDetails,props);
+ assert.equal(requests.at(-1)[1].params.group_by,'domain');
+ assert.match(text(tree),/i\.ytimg\.com/);assert.match(text(tree),/主域： YouTube · youtube\.com/);
+ runner.cleanup();
+});
+
 test('page selection is bounded and rejects invalid input',async()=>{const {trafficPage}=await import('./src/traffic.mjs');assert.equal(trafficPage('12',15),12);assert.equal(trafficPage('99',15),15);assert.equal(trafficPage('0',15),1);assert.equal(trafficPage('',15),null);assert.equal(trafficPage('1.5',15),null)});

@@ -228,6 +228,50 @@ class NodeTrafficTest extends TestCase
         $this->assertDatabaseCount('v2_onenew_domain_events',8);
     }
 
+    public function test_domains_classify_and_group_by_root_service_and_filter_telemetry(): void
+    {
+        [$user, $server, $machine] = $this->fixture();
+        admin_setting(['onenew_domain_audit_enable' => 1]);
+        $now = time();
+        $events = [
+            ['user_id' => $user->id, 'domain' => 'rr3---sn-a5mekn6s.googlevideo.com', 'observed_at' => $now - 30],
+            ['user_id' => $user->id, 'domain' => 'i.ytimg.com', 'observed_at' => $now - 20],
+            ['user_id' => $user->id, 'domain' => 'scontent-lax3.cdninstagram.com', 'observed_at' => $now - 15],
+            ['user_id' => $user->id, 'domain' => 'cdn.oaistatic.com', 'observed_at' => $now - 12],
+            ['user_id' => $user->id, 'domain' => 'ab.chatgpt.com', 'observed_at' => $now - 10],
+            ['user_id' => $user->id, 'domain' => 'hif-dliq.deepseek.com', 'observed_at' => $now - 8],
+            ['user_id' => $user->id, 'domain' => 'hif-leim.deepseek.com', 'observed_at' => $now - 6],
+            ['user_id' => $user->id, 'domain' => 'news.bbc.co.uk', 'observed_at' => $now - 4],
+            ['user_id' => $user->id, 'domain' => 'log.zijieapi.com', 'observed_at' => $now - 3],
+            ['user_id' => $user->id, 'domain' => 'apmplus.volces.com', 'observed_at' => $now - 2],
+            ['user_id' => $user->id, 'domain' => 'rmonitor.qq.com', 'observed_at' => $now - 1],
+        ];
+        $this->withToken($machine->token)->postJson('/api/v3/server/domain-audit', [
+            'machine_id' => $machine->id, 'node_id' => $server['id'],
+            'batch_id' => (string) \Illuminate\Support\Str::uuid(), 'events' => $events,
+        ])->assertOk();
+        $this->actingAdmin();
+        $url = $this->url('domains', $user);
+
+        // Grouped by root/service with telemetry filtered out -> 5 groups (YouTube, ChatGPT, DeepSeek, Instagram, bbc.co.uk)
+        $grouped = $this->getJson($url . '&group_by=root')->assertOk();
+        $grouped->assertJsonPath('total', 5);
+        $byRoot = collect($grouped->json('data'))->keyBy('root_domain');
+        $this->assertSame('YouTube', $byRoot['youtube.com']['service_name']);
+        $this->assertSame(2, $byRoot['youtube.com']['hit_count']);
+        $this->assertSame(2, $byRoot['youtube.com']['subdomain_count']);
+        $this->assertSame('ChatGPT', $byRoot['chatgpt.com']['service_name']);
+        $this->assertSame(2, $byRoot['chatgpt.com']['hit_count']);
+        $this->assertSame('Instagram', $byRoot['instagram.com']['service_name']);
+        $this->assertSame('DeepSeek', $byRoot['deepseek.com']['service_name']);
+        $this->assertSame(2, $byRoot['deepseek.com']['hit_count']);
+        $this->assertSame('', $byRoot['bbc.co.uk']['service_name']);
+
+        // Including telemetry exposes log./apmplus./rmonitor.
+        $withTelemetry = $this->getJson($url . '&group_by=root&include_background=1')->assertOk();
+        $withTelemetry->assertJsonPath('total', 8);
+    }
+
     public function test_domain_settings_retention_and_user_isolation(): void
     {
         [$user, $server, $machine] = $this->fixture();
