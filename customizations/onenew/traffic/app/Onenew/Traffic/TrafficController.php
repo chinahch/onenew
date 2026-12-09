@@ -79,21 +79,82 @@ class TrafficController extends Controller
             ->where('observed_at', '<', $end)->select(['server_id', 'node_identity', 'server_type', 'domain'])
             ->selectRaw('MAX(node_name) AS node_name, MIN(observed_at) AS first_seen, MAX(observed_at) AS last_seen, COUNT(*) AS hit_count')
             ->groupBy('server_id', 'node_identity', 'server_type', 'domain');
-        $request->validate(['include_background'=>'sometimes|boolean']);
+        $request->validate(['include_background'=>'sometimes|boolean','group_by'=>'sometimes|in:domain,root']);
         if (!$request->boolean('include_background')) {
             // Apply before grouping/counting/pagination, including previously collected rows.
             $query->whereNotIn('domain',['www.cloudflare.com','cloudflare.com','cp.cloudflare.com','connectivitycheck.gstatic.com','www.gstatic.com']);
-            foreach (['api','telemetry','analytics','metrics'] as $label) $query->where('domain','not like',$label.'.%');
+            foreach (['api','telemetry','analytics','metrics','log','apmplus','rmonitor','crashlytics','sentry'] as $label) $query->where('domain','not like',$label.'.%');
         }
-        $total = DB::query()->fromSub(clone $query, 'domains')->count();
-        $rows = $query->orderByDesc('last_seen')->orderBy('server_id')->orderBy('domain')
-            ->offset(($page - 1) * $perPage)->limit($perPage)->get();
-        $existing = DB::table('v2_server')->whereIn('id', $rows->pluck('server_id'))->pluck('onenew_identity', 'id')->all();
-        $rows = $rows->map(fn ($row) => ['domain' => $row->domain, 'server_id' => (int) $row->server_id,
-            'node_name' => $row->node_name, 'server_type' => $row->server_type,
-            'first_seen' => gmdate('Y-m-d\TH:i:s\Z', (int) $row->first_seen), 'last_seen' => gmdate('Y-m-d\TH:i:s\Z', (int) $row->last_seen),
-            'hit_count' => (int) $row->hit_count, 'node_deleted' => ($existing[$row->server_id] ?? null) !== $row->node_identity,
-        ])->values();
+        $groupBy = (string) $request->input('group_by', 'domain');
+        if ($groupBy === 'root') {
+            $all = $query->orderByDesc('hit_count')->orderByDesc('last_seen')->orderBy('server_id')->orderBy('domain')->get();
+            $existing = DB::table('v2_server')->whereIn('id', $all->pluck('server_id')->unique())->pluck('onenew_identity', 'id')->all();
+            $grouped = [];
+            foreach ($all as $row) {
+                $classified = DomainClassifier::classify((string) $row->domain);
+                $root = $classified['root_domain'] ?: (string) $row->domain;
+                $service = $classified['service_name'];
+                $key = $row->server_id . '|' . $row->node_identity . '|' . $service . '|' . $root;
+                if (!isset($grouped[$key])) {
+                    $grouped[$key] = [
+                        'domain' => $root,
+                        'root_domain' => $root,
+                        'service_name' => $service,
+                        'server_id' => (int) $row->server_id,
+                        'node_name' => $row->node_name,
+                        'server_type' => $row->server_type,
+                        'first_seen_ts' => (int) $row->first_seen,
+                        'last_seen_ts' => (int) $row->last_seen,
+                        'hit_count' => 0,
+                        'subdomain_count' => 0,
+                        'sample_domains' => [],
+                        'node_deleted' => ($existing[$row->server_id] ?? null) !== $row->node_identity,
+                    ];
+                }
+                $grouped[$key]['hit_count'] += (int) $row->hit_count;
+                $grouped[$key]['subdomain_count'] += 1;
+                if ((int) $row->first_seen < $grouped[$key]['first_seen_ts']) {
+                    $grouped[$key]['first_seen_ts'] = (int) $row->first_seen;
+                }
+                if ((int) $row->last_seen > $grouped[$key]['last_seen_ts']) {
+                    $grouped[$key]['last_seen_ts'] = (int) $row->last_seen;
+                }
+                if (count($grouped[$key]['sample_domains']) < 3) {
+                    $grouped[$key]['sample_domains'][] = (string) $row->domain;
+                }
+            }
+            $items = array_values($grouped);
+            usort($items, static fn (array $a, array $b): int => ($b['hit_count'] <=> $a['hit_count']) ?: ($b['last_seen_ts'] <=> $a['last_seen_ts']) ?: strcmp($a['root_domain'], $b['root_domain']));
+            $total = count($items);
+            $rows = collect(array_slice($items, ($page - 1) * $perPage, $perPage))->map(static fn (array $item) => [
+                'domain' => $item['domain'],
+                'root_domain' => $item['root_domain'],
+                'service_name' => $item['service_name'],
+                'server_id' => $item['server_id'],
+                'node_name' => $item['node_name'],
+                'server_type' => $item['server_type'],
+                'first_seen' => gmdate('Y-m-d\TH:i:s\Z', $item['first_seen_ts']),
+                'last_seen' => gmdate('Y-m-d\TH:i:s\Z', $item['last_seen_ts']),
+                'hit_count' => $item['hit_count'],
+                'subdomain_count' => $item['subdomain_count'],
+                'sample_domains' => $item['sample_domains'],
+                'node_deleted' => $item['node_deleted'],
+            ])->values();
+        } else {
+            $total = DB::query()->fromSub(clone $query, 'domains')->count();
+            $rows = $query->orderByDesc('last_seen')->orderBy('server_id')->orderBy('domain')
+                ->offset(($page - 1) * $perPage)->limit($perPage)->get();
+            $existing = DB::table('v2_server')->whereIn('id', $rows->pluck('server_id'))->pluck('onenew_identity', 'id')->all();
+            $rows = $rows->map(function ($row) use ($existing) {
+                $classified = DomainClassifier::classify((string) $row->domain);
+                return ['domain' => $row->domain, 'root_domain' => $classified['root_domain'], 'service_name' => $classified['service_name'],
+                    'server_id' => (int) $row->server_id,
+                    'node_name' => $row->node_name, 'server_type' => $row->server_type,
+                    'first_seen' => gmdate('Y-m-d\TH:i:s\Z', (int) $row->first_seen), 'last_seen' => gmdate('Y-m-d\TH:i:s\Z', (int) $row->last_seen),
+                    'hit_count' => (int) $row->hit_count, 'node_deleted' => ($existing[$row->server_id] ?? null) !== $row->node_identity,
+                ];
+            })->values();
+        }
         $state = $end <= $cutoff ? 'expired' : (!DomainAuditController::enabled() ? 'disabled' : ($total ? 'available' : 'unavailable'));
         return response()->json(['data' => $rows, 'total' => $total, 'current_page' => $page, 'per_page' => $perPage,
             'record_at' => $recordAt, 'date' => $day->format('Y-m-d'), 'timezone' => config('app.timezone'),
