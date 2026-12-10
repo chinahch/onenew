@@ -168,5 +168,7 @@ export function patchBundle(source,runtime){
     'Q.jsx(OnenewAdmin.SafeDateTimeInput,{react:H,Input:u8e,value:t.value,onChange:t.onChange,className:"flex-1"})');
   source=replaceOnce(source,'Q.jsx(u8e,{type:"datetime-local",step:"1",value:SS(m.watch(e),"yyyy-MM-dd\'T\'HH:mm:ss"),onChange:t=>{const n=new Date(t.target.value);m.setValue(e,Math.floor(n.getTime()/1e3))},className:"h-8 [&::-webkit-calendar-picker-indicator]:hidden"})',
     'Q.jsx(OnenewAdmin.SafeDateTimeInput,{react:H,Input:u8e,value:m.watch(e),onChange:t=>m.setValue(e,t),className:"h-8"})');
+  source=replaceOnce(source,'else C.current.clear(),x.reset({...i,machine_id:d?.machine_id??null,enabled:d?.enabled??null})},[o,x,i,c,d]);',
+    'else C.current.clear(),x.reset({...i,machine_id:d?.machine_id??null,enabled:d?.enabled??null})},[o,x,i,c,d]),H.useEffect(()=>{if(!r||o||!m.length)return;const e=x.getValues("route_ids")??[];if(e.length||x.formState.dirtyFields?.route_ids)return;const t=m.filter(e=>["新闻","敏感","BT"].includes(e.label)).map(e=>e.value);t.length&&x.setValue("route_ids",t)},[r,o,m,x]);');
   return runtime+'\n'+source;
 }
