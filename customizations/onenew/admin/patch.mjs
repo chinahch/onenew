@@ -88,7 +88,7 @@ export function patchBundle(source,runtime){
   const externalButton='children:[Q.jsx(YXt,{icon:"ion:add"}),Q.jsx("div",{children:e("form.add_node")})]}),Q.jsxs(ptt';
   source=replaceOnce(source,externalButton,'children:[Q.jsx(YXt,{icon:"ion:add"}),Q.jsx("div",{children:e("form.add_node")})]}),Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsxs(ptt');
   source=replaceOnce(source,'Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),','Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.BatchAddresses,{react:H,get:IL,post:RL,useQueryClient:lC}),');
-  source=replaceOnce(source,'Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),','Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.LandingLibraryButton,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.MultiNodeUsersButton,{react:H,get:IL}),');
+  source=replaceOnce(source,'Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),','Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.LandingLibraryButton,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.MultiNodeUsersButton,{react:H,get:IL}),Q.jsx(OnenewAdmin.RefreshButton,{react:H,onRefresh:h,useQueryClient:lC,queryKeys:[["nodeList"],["machineList"]]}),');
   source=replaceOnce(source,'custom_outbounds:gy(hy()).default([]),','onenew_landing_bindings:gy(hy()).nullable().default(null),custom_outbounds:gy(hy()).default([]),');
   source=replaceOnce(source,'custom_outbounds:[],custom_routes:[],protocol_settings:','onenew_landing_bindings:null,custom_outbounds:[],custom_routes:[],protocol_settings:');
   source=replaceOnce(source,'Q.jsx($y,{control:x.control,name:"machine_id",','Q.jsx(OnenewAdmin.NodeLandingField,{react:H,form:x,get:IL,post:RL}),Q.jsx($y,{control:x.control,name:"machine_id",');
@@ -123,7 +123,7 @@ export function patchBundle(source,runtime){
   if(!install.endsWith(installSuffix))throw new Error('服务器安装命令组件边界已变更');
   install=install.slice(0,-installSuffix.length)+',Q.jsx(OnenewAdmin.UpgradeCommand,{react:H,command:a?.upgrade_command,loading:l})'+installSuffix;
   source=source.slice(0,installStart)+install+source.slice(installEnd);
-  source=replaceOnce(source,'Q.jsx(n3t,{refetch:t}),Q.jsx(u8e,','Q.jsx(n3t,{refetch:t}),Q.jsx(OnenewAdmin.RemoteUpgrade,{react:H,get:IL,post:RL,table:e}),Q.jsx(u8e,');
+  source=replaceOnce(source,'Q.jsx(n3t,{refetch:t}),Q.jsx(u8e,','Q.jsx(n3t,{refetch:t}),Q.jsx(OnenewAdmin.RefreshButton,{react:H,onRefresh:t}),Q.jsx(OnenewAdmin.RemoteUpgrade,{react:H,get:IL,post:RL,table:e}),Q.jsx(u8e,');
   source=replaceOnce(source,'Q.jsx(R3t,{machineId:e.id,open:t,t:i}),','Q.jsx(R3t,{machineId:e.id,open:t,t:i}),Q.jsx(OnenewAdmin.RemoteUpgrade,{react:H,get:IL,post:RL,machineId:e.id}),Q.jsx(OnenewAdmin.RuntimeLogs,{react:H,get:IL,machineId:e.id}),Q.jsx(OnenewAdmin.CloudflaredTunnel,{react:H,get:IL,post:RL,machineId:e.id,machineName:e.name,tunnelActive:!!e.tunnel_installed}),Q.jsx(OnenewAdmin.SelfStealSite,{react:H,get:IL,post:RL,machineId:e.id,machineName:e.name,siteActive:!!e.self_steal_installed}),');
   source=replaceOnce(source,'const KGt=[','const KGt=[{title:"能量补充审核",key:"energy",icon:Q.jsx(Zm,{size:18}),href:"/config/system/energy",description:"审核用户补充申请"},{title:"备份与恢复",key:"migration",icon:Q.jsx(Zm,{size:18}),href:"/config/system/migration",description:"加密备份、云盘上传及网页恢复"},');
   source=replaceOnce(source,'{path:"subscribe-template",element:Q.jsx(WQe,{})}',
@@ -170,5 +170,11 @@ export function patchBundle(source,runtime){
     'Q.jsx(OnenewAdmin.SafeDateTimeInput,{react:H,Input:u8e,value:m.watch(e),onChange:t=>m.setValue(e,t),className:"h-8"})');
   source=replaceOnce(source,'else C.current.clear(),x.reset({...i,machine_id:d?.machine_id??null,enabled:d?.enabled??null})},[o,x,i,c,d]);',
     'else C.current.clear(),x.reset({...i,machine_id:d?.machine_id??null,enabled:d?.enabled??null})},[o,x,i,c,d]),H.useEffect(()=>{if(!r||o||!m.length)return;const e=x.getValues("route_ids")??[];if(e.length||x.formState.dirtyFields?.route_ids)return;const t=m.filter(e=>["新闻","敏感","BT"].includes(e.label)).map(e=>e.value);t.length&&x.setValue("route_ids",t)},[r,o,m,x]);');
+  source=replaceOnce(source,'queryFn:()=>OnenewAdmin.fetchManagedNodes($L,IL),refetchInterval:!g&&3e4}',
+    'queryFn:()=>OnenewAdmin.fetchManagedNodes($L,IL),refetchInterval:!1,refetchOnWindowFocus:!1}');
+  source=replaceOnce(source,'queryKey:["machineList"],queryFn:async()=>{const{data:e}=await DT();return e},staleTime:3e4,refetchInterval:6e4}',
+    'queryKey:["machineList"],queryFn:async()=>{const{data:e}=await DT();return e},staleTime:3e4,refetchInterval:!1,refetchOnWindowFocus:!1}');
+  source=replaceOnce(source,'queryKey:["machineList"],queryFn:async()=>{const{data:e}=await DT();return e??[]},staleTime:3e4,refetchInterval:6e4,refetchOnMount:"always",refetchOnWindowFocus:"always"}',
+    'queryKey:["machineList"],queryFn:async()=>{const{data:e}=await DT();return e??[]},staleTime:3e4,refetchInterval:!1,refetchOnMount:"always",refetchOnWindowFocus:!1}');
   return runtime+'\n'+source;
 }
