@@ -206,6 +206,7 @@ final class NodeUsersTest extends TestCase
         $regular = $this->user(false, 'multi-regular@example.test');
         $this->getJson('/api/onenew/admin/traffic/multi-node')->assertStatus(403);
         $this->getJson('/api/onenew/admin/traffic/multi-node', $this->headers($regular))->assertStatus(403);
+        $this->app['auth']->forgetGuards();
 
         $n1 = $this->node('US-1');
         $n2 = $this->node('JP-1');
