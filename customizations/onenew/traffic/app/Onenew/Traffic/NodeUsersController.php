@@ -135,6 +135,67 @@ final class NodeUsersController extends Controller
         ])->header('Cache-Control', 'no-store');
     }
 
+    public function multiNode(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'min_nodes' => 'nullable|integer|min:2|max:20',
+        ]);
+        $minNodes = (int) ($data['min_nodes'] ?? 2);
+        $tz = config('app.timezone', 'UTC');
+
+        $servers = Server::select(['id', 'name', 'type'])->orderBy('id')->get();
+        $userNodes = [];
+        $userIpSets = [];
+        foreach ($servers as $server) {
+            $onlineMap = $this->onlineUsersForNode((int) $server->id);
+            foreach ($onlineMap as $uid => $ips) {
+                $userNodes[$uid][] = [
+                    'server_id' => (int) $server->id,
+                    'name' => (string) $server->name,
+                    'type' => (string) $server->type,
+                    'ips' => $ips,
+                    'device_count' => count($ips),
+                ];
+                if (!isset($userIpSets[$uid])) {
+                    $userIpSets[$uid] = [];
+                }
+                foreach ($ips as $ip) {
+                    $userIpSets[$uid][$ip] = true;
+                }
+            }
+        }
+
+        $activeUsers = count($userNodes);
+        $matched = array_filter($userNodes, static fn (array $nodes): bool => count($nodes) >= $minNodes);
+        $matchedIds = array_keys($matched);
+        $userRecords = !empty($matchedIds)
+            ? User::whereIn('id', $matchedIds)->select(['id', 'email', 'remarks'])->get()->keyBy('id')
+            : collect();
+
+        $items = [];
+        foreach ($matched as $uid => $nodes) {
+            $u = $userRecords->get($uid);
+            $items[] = [
+                'user_id' => (int) $uid,
+                'email' => $u ? (string) $u->email : ('用户 #' . $uid),
+                'remarks' => $u ? (string) ($u->remarks ?? '') : '',
+                'node_count' => count($nodes),
+                'ip_count' => count($userIpSets[$uid] ?? []),
+                'nodes' => $nodes,
+            ];
+        }
+        usort($items, static fn (array $a, array $b): int => ($b['node_count'] <=> $a['node_count']) ?: ($b['ip_count'] <=> $a['ip_count']) ?: ($a['user_id'] <=> $b['user_id']));
+
+        return response()->json([
+            'min_nodes' => $minNodes,
+            'active_users' => $activeUsers,
+            'multi_node_users' => count($items),
+            'checked_at' => gmdate('Y-m-d\TH:i:s\Z'),
+            'timezone' => $tz,
+            'data' => $items,
+        ])->header('Cache-Control', 'no-store');
+    }
+
     private function ledgerQuery(Server $node, int $recordAt)
     {
         $query = DB::table('v2_onenew_user_node_traffic')
