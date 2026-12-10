@@ -202,17 +202,17 @@ final class NodeUsersTest extends TestCase
 
     public function test_multi_node_detects_users_active_across_multiple_nodes(): void
     {
-        $admin = $this->user('multi-admin@example.test', true);
-        $regular = $this->user('multi-regular@example.test', false);
+        $admin = $this->user(true, 'multi-admin@example.test');
+        $regular = $this->user(false, 'multi-regular@example.test');
         $this->getJson('/api/onenew/admin/traffic/multi-node')->assertStatus(403);
         $this->getJson('/api/onenew/admin/traffic/multi-node', $this->headers($regular))->assertStatus(403);
 
-        $n1 = $this->node('US-1', 'vless');
-        $n2 = $this->node('JP-1', 'shadowsocks');
-        $n3 = $this->node('HK-1', 'vless');
-        $heavy = $this->user('heavy@example.test');
-        $dual = $this->user('dual@example.test');
-        $single = $this->user('single@example.test');
+        $n1 = $this->node('US-1');
+        $n2 = $this->node('JP-1');
+        $n3 = $this->node('HK-1');
+        $heavy = $this->user(false, 'heavy@example.test');
+        $dual = $this->user(false, 'dual@example.test');
+        $single = $this->user(false, 'single@example.test');
 
         \App\Onenew\ProbeAccount::recordTrafficPush($n1->id, [$heavy->id => [50000, 50000], $dual->id => [50000, 50000], $single->id => [50000, 50000]]);
         \App\Onenew\ProbeAccount::recordTrafficPush($n2->id, [$heavy->id => [50000, 50000], $dual->id => [50000, 50000]]);
