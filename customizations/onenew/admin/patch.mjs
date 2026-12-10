@@ -88,7 +88,7 @@ export function patchBundle(source,runtime){
   const externalButton='children:[Q.jsx(YXt,{icon:"ion:add"}),Q.jsx("div",{children:e("form.add_node")})]}),Q.jsxs(ptt';
   source=replaceOnce(source,externalButton,'children:[Q.jsx(YXt,{icon:"ion:add"}),Q.jsx("div",{children:e("form.add_node")})]}),Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsxs(ptt');
   source=replaceOnce(source,'Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),','Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.BatchAddresses,{react:H,get:IL,post:RL,useQueryClient:lC}),');
-  source=replaceOnce(source,'Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),','Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.LandingLibraryButton,{react:H,get:IL,post:RL}),');
+  source=replaceOnce(source,'Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),','Q.jsx(OnenewAdmin.ExternalNodes,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.LandingLibraryButton,{react:H,get:IL,post:RL}),Q.jsx(OnenewAdmin.MultiNodeUsersButton,{react:H,get:IL}),');
   source=replaceOnce(source,'custom_outbounds:gy(hy()).default([]),','onenew_landing_bindings:gy(hy()).nullable().default(null),custom_outbounds:gy(hy()).default([]),');
   source=replaceOnce(source,'custom_outbounds:[],custom_routes:[],protocol_settings:','onenew_landing_bindings:null,custom_outbounds:[],custom_routes:[],protocol_settings:');
   source=replaceOnce(source,'Q.jsx($y,{control:x.control,name:"machine_id",','Q.jsx(OnenewAdmin.NodeLandingField,{react:H,form:x,get:IL,post:RL}),Q.jsx($y,{control:x.control,name:"machine_id",');

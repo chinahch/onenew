@@ -9,6 +9,7 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/traffic')->group(
     Route::get('/records', [TrafficController::class, 'records']);
     Route::get('/nodes', [TrafficController::class, 'nodes']);
     Route::get('/node-users', [NodeUsersController::class, 'show']);
+    Route::get('/multi-node', [NodeUsersController::class, 'multiNode']);
     Route::get('/domains', [TrafficController::class, 'domains']);
     Route::get('/domain-settings', [DomainAuditController::class, 'settings']);
     Route::put('/domain-settings', [DomainAuditController::class, 'settings']);
