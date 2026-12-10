@@ -24,10 +24,30 @@ function params(query,allowed){
   return result;
 }
 function bool(value){if(value===undefined)return false;if(!['0','1','true','false'].includes(value))fail('布尔参数必须为 0/1/true/false');return value==='1'||value==='true'}
+function wsTransport(rawPath,host){
+  const full=rawPath||'/';
+  const qIndex=full.indexOf('?');
+  let path=full,ed=0;
+  if(qIndex>=0){
+    const base=full.slice(0,qIndex)||'/';
+    const qs=new URLSearchParams(full.slice(qIndex+1));
+    const edVal=qs.get('ed');
+    if(edVal!==null&&/^\d+$/.test(edVal)){
+      const parsed=Number(edVal);
+      if(Number.isSafeInteger(parsed)&&parsed>0&&parsed<=65536){
+        ed=parsed;
+        qs.delete('ed');
+        const rest=qs.toString();
+        path=rest?`${base}?${rest}`:base;
+      }
+    }
+  }
+  return {type:'ws',path,...(host?{headers:{Host:host}}:{}),...(ed>0?{max_early_data:ed,early_data_header_name:'Sec-WebSocket-Protocol'}:{})};
+}
 function transport(p){
   const net=p.type||'tcp';
   if(net==='tcp'){if(p.path||p.host||p.serviceName)fail('TCP 链接包含不兼容传输参数');return undefined}
-  if(net==='ws'){if(p.serviceName)fail('WebSocket 不支持 serviceName');return {type:'ws',path:p.path||'/',...(p.host?{headers:{Host:p.host}}:{})}}
+  if(net==='ws'){if(p.serviceName)fail('WebSocket 不支持 serviceName');return wsTransport(p.path,p.host)}
   if(net==='grpc'){if(p.path||p.host)fail('gRPC 包含不兼容参数');return {type:'grpc',service_name:p.serviceName||''}}
   fail(`暂不支持 ${net} 传输，已拒绝生成`);
 }

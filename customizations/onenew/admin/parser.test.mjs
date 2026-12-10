@@ -49,6 +49,7 @@ test('Xray rejects TLS/REALITY/WS and VLESS ENC instead of dropping fields',()=>
 });
 test('Sing-box WebSocket uses native transport and rejects missing REALITY keys',()=>{
   assert.deepEqual(parseLink('vless://00000000-0000-4000-8000-000000000001@exit.example:80?type=ws&path=%2Fedge&host=cdn.example','singbox','landing').settings.transport,{type:'ws',path:'/edge',headers:{Host:'cdn.example'}});
+  assert.deepEqual(parseLink('vless://00000000-0000-4000-8000-000000000001@exit.example:443?encryption=none&security=tls&sni=edge.example&fp=chrome&type=ws&host=edge.example&path=%2Fvl-49456%3Fed%3D2560','singbox','landing').settings.transport,{type:'ws',path:'/vl-49456',headers:{Host:'edge.example'},max_early_data:2560,early_data_header_name:'Sec-WebSocket-Protocol'});
   assert.throws(()=>parseLink(reality.replace('&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',''),'singbox','landing'));
 });
 test('replace all uses native Xray routes and removes every previous outbound',()=>{
