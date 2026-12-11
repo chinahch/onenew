@@ -6,7 +6,7 @@ class PublishTest(unittest.TestCase):
   root=HERE.parents[2]
   files=module.payloads(root)
   self.assertEqual(set(files),{'assets/install.sh','assets/panel-upgrade.sh','assets/panel-restore.sh'})
-  self.assertIn('BASE="https://get.timi.loc.cc/releases/$RELEASE"',files['assets/install.sh'])
+  self.assertIn('BASE="https://get.mirevia.cv/releases/$RELEASE"',files['assets/install.sh'])
   for text in files.values():self.assertTrue(text.startswith('#!/usr/bin/env bash\n'));self.assertNotIn('\r',text)
  def test_all_scripts_commit_atomically_with_nonforced_branch_update(self):
   calls=[]

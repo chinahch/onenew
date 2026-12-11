@@ -5,7 +5,7 @@ namespace App\Onenew;
 
 final class NodeInstallCommand
 {
-    private const BASE = 'https://get.timi.loc.cc';
+    private const BASE = 'https://get.mirevia.cv';
 
     public static function make(string $panel, string $token, int $machineId): string
     {
