@@ -5,6 +5,7 @@ use App\Models\Order;
 use App\Models\User;
 use App\Services\OrderService;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -206,20 +207,25 @@ final class AiRenewalService
             ? $cfg->token_parameter
             : 'max_completion_tokens';
 
-        $response = Http::withToken($apiKey)
-            ->timeout(30)
-            ->post($cfg->endpoint, [
-                'model' => $cfg->model,
-                'messages' => [
-                    ['role' => 'system', 'content' => $systemPrompt],
-                    ['role' => 'user', 'content' => [
-                        ['type' => 'text', 'text' => '请识别这张付款截图中的北京时间、付款金额、状态和交易单号，并输出 JSON。'],
-                        ['type' => 'image_url', 'image_url' => ['url' => $dataUrl]],
-                    ]],
-                ],
-                $tokenParam => 800,
-                'temperature' => 0,
-            ]);
+        try {
+            $response = Http::withToken($apiKey)
+                ->connectTimeout(15)
+                ->timeout(60)
+                ->post($cfg->endpoint, [
+                    'model' => $cfg->model,
+                    'messages' => [
+                        ['role' => 'system', 'content' => $systemPrompt],
+                        ['role' => 'user', 'content' => [
+                            ['type' => 'text', 'text' => '请识别这张付款截图中的北京时间、付款金额、状态和交易单号，并输出 JSON。'],
+                            ['type' => 'image_url', 'image_url' => ['url' => $dataUrl]],
+                        ]],
+                    ],
+                    $tokenParam => 800,
+                    'temperature' => 0,
+                ]);
+        } catch (ConnectionException $e) {
+            abort(504, 'AI 识别服务响应超时，请稍后重试');
+        }
 
         abort_unless($response->successful(), 502, 'AI 识别服务暂时不可用，请稍后重试');
         $content = (string) ($response->json('choices.0.message.content') ?? '');
