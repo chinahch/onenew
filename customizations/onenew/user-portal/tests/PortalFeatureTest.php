@@ -250,6 +250,9 @@ final class PortalFeatureTest extends TestCase
         $idx=0;
         \Illuminate\Support\Facades\Http::fake(function() use (&$replies,&$idx){
             $payload=$replies[$idx++] ?? $replies[0];
+            if ($payload === '__timeout__') {
+                throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out');
+            }
             return \Illuminate\Support\Facades\Http::response([
                 'choices'=>[['message'=>['content'=>json_encode($payload,JSON_UNESCAPED_UNICODE)]]],
             ],200);
@@ -289,5 +292,12 @@ final class PortalFeatureTest extends TestCase
             ->assertJsonPath('order.status','approved')
             ->assertJsonPath('recognition.amount_cents',2500);
         self::assertGreaterThan(time(),$expiredUser->fresh()->expired_at);
+
+        // Upstream timeout returns friendly 504 instead of 500.
+        $pngTimeout='data:image/png;base64,'.base64_encode('fake-png-bytes-timeout');
+        $replies[]='__timeout__';
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngTimeout],$expiredHeaders)
+            ->assertStatus(504)
+            ->assertJsonPath('message','AI 识别服务响应超时，请稍后重试');
     }
 }
