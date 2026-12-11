@@ -86,8 +86,9 @@ test('Shadowsocks and VMess produce native envelopes for both kernels',()=>{
   assert.equal(parseLink(vmess,'singbox','landing').settings.server_port,80);
 });
 test('Hysteria2 and TUIC retain authentication, TLS and transport options',()=>{
-  const s=parseLink('hy2://example-password@exit.example:443/?sni=tls.example&obfs=salamander&obfs-password=example-obfs&upmbps=20&downmbps=100','singbox','landing').settings;
-  assert.deepEqual(s.obfs,{type:'salamander',password:'example-obfs'});assert.equal(s.up_mbps,20);assert.equal(s.down_mbps,100);assert.equal(s.tls.server_name,'tls.example');
+  const s=parseLink('hy2://example-password@exit.example:443/?sni=tls.example&obfs=salamander&obfs-password=example-obfs&upmbps=20&downmbps=100&mport=20000-30000','singbox','landing').settings;
+  assert.deepEqual(s.obfs,{type:'salamander',password:'example-obfs'});assert.equal(s.up_mbps,20);assert.equal(s.down_mbps,100);assert.equal(s.tls.server_name,'tls.example');assert.deepEqual(s.server_ports,['20000:30000']);
+  assert.throws(()=>parseLink('hy2://example-password@exit.example:443/?mport=30000-20000','singbox','landing'),/mport/);
   const t=parseLink('tuic://00000000-0000-4000-8000-000000000001:example-password@exit.example:443?alpn=h3&congestion_control=bbr&udp_relay_mode=native','singbox','landing').settings;
   assert.equal(t.password,'example-password');assert.equal(t.congestion_control,'bbr');assert.deepEqual(t.tls.alpn,['h3']);
   assert.throws(()=>parseLink('hy2://exit.example:443','singbox','landing'),/密码/);

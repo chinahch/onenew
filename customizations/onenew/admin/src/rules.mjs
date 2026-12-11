@@ -178,16 +178,27 @@ export function parseLink(raw,core,tag){
         if(settings.flow&&(!t||t.insecure||tr))fail('Vision flow 需要 TLS/REALITY TCP');
       }
     }else if(['hysteria2','hy2','tuic'].includes(protocol)){
-      const p=params(query,['sni','alpn','insecure','allowInsecure','obfs','obfs-password','upmbps','downmbps','congestion_control','udp_relay_mode']);
+      const p=params(query,['sni','alpn','insecure','allowInsecure','obfs','obfs-password','upmbps','downmbps','mport','congestion_control','udp_relay_mode']);
       settings.tls=tls({...p,security:'tls'},settings.server);
       if(protocol==='tuic'){
         const credentials=decode(auth),sep=credentials.indexOf(':');if(sep<0)fail('TUIC 认证无效');settings.uuid=credentials.slice(0,sep);settings.password=credentials.slice(sep+1);if(!settings.password)fail('TUIC 密码为空');
-        if(p.obfs||p['obfs-password']||p.upmbps||p.downmbps)fail('TUIC 包含 Hysteria2 参数');
+        if(p.obfs||p['obfs-password']||p.upmbps||p.downmbps||p.mport)fail('TUIC 包含 Hysteria2 参数');
         if(p.congestion_control){if(!['cubic','new_reno','bbr'].includes(p.congestion_control))fail('TUIC 拥塞参数无效');settings.congestion_control=p.congestion_control}
         if(p.udp_relay_mode){if(!['native','quic'].includes(p.udp_relay_mode))fail('TUIC UDP 参数无效');settings.udp_relay_mode=p.udp_relay_mode}
       }else{
         protocol='hysteria2';settings.password=decode(auth);if(!settings.password)fail('Hysteria2 密码为空');if(p.congestion_control||p.udp_relay_mode)fail('Hysteria2 包含 TUIC 参数');
         for(const k of ['upmbps','downmbps'])if(p[k]!==undefined){if(!/^\d+$/.test(p[k]))fail('速率参数无效');settings[k==='upmbps'?'up_mbps':'down_mbps']=+p[k]}
+        if(p.mport!==undefined&&p.mport!==''){
+          const ports=p.mport.split(',').map(s=>s.trim()).filter(Boolean).map(item=>{
+            const m=/^(\d+)(?:[-:](\d+))?$/.exec(item);
+            if(!m)fail('mport 端口范围无效');
+            const a=+m[1],b=m[2]?+m[2]:a;
+            if(a<1||a>65535||b<1||b>65535||a>b)fail('mport 端口范围无效');
+            return m[2]?`${a}:${b}`:`${a}`;
+          });
+          if(!ports.length)fail('mport 端口范围无效');
+          settings.server_ports=ports;
+        }
         if(p.obfs){if(p.obfs!=='salamander'||!p['obfs-password'])fail('仅支持带密码的 salamander 混淆');settings.obfs={type:'salamander',password:p['obfs-password']}}else if(p['obfs-password'])fail('缺少混淆类型');
       }
     }else fail(`不支持 ${protocol} 链接`);
