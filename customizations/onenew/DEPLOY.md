@@ -79,7 +79,7 @@ docker compose up -d --build --wait
 - **迁移归档恢复部署目录（无 `.git`，如 `/opt/onenew-xb-restored`）**：使用目标版本的完整 40 位提交哈希执行独立升级入口（自动备份构建配置并保留 `.env`、数据库、插件与主题）：
 
 ```bash
-bash <(curl -fsSL https://get.timi.loc.cc/panel/upgrade) --revision <40位提交SHA> --target /opt/onenew-xb-restored
+bash <(curl -fsSL https://get.mirevia.cv/panel/upgrade) --revision <40位提交SHA> --target /opt/onenew-xb-restored
 ```
 
 ## 备份与恢复
@@ -95,4 +95,4 @@ bash <(curl -fsSL https://get.timi.loc.cc/panel/upgrade) --revision <40位提交
 ## 节点升级（当前 v0.1.17）
 
 - **面板远程升级（推荐）**：已安装 `caddy-updater` 升级助手的节点，可直接在管理端服务器页面勾选机器并下发远程升级（支持并发执行、SHA-256 校验及健康异常自动回滚）。
-- **终端命令升级**：先更新面板，再从管理端服务器详情复制专用升级命令在节点机执行（经 `https://get.timi.loc.cc/upgrade` 短入口校验完整安装器，并通过标准输入传递机器凭据），不要手动删除 `/etc/caddy`。早期的 `v0.1.0` 节点首次升级后即会自动部署 `caddy-updater`；升级成功后服务和进程名仍为 `caddy`，首次指标上报后落地弹窗会自动识别实际内核。
+- **终端命令升级**：先更新面板，再从管理端服务器详情复制专用升级命令在节点机执行（经 `https://get.mirevia.cv/upgrade` 短入口校验完整安装器，并通过标准输入传递机器凭据），不要手动删除 `/etc/caddy`。早期的 `v0.1.0` 节点首次升级后即会自动部署 `caddy-updater`；升级成功后服务和进程名仍为 `caddy`，首次指标上报后落地弹窗会自动识别实际内核。

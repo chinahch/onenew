@@ -6,7 +6,7 @@ exclusive lock on `/etc/caddy/updater.lock` for its lifetime. A manual installer
 must refuse while that lock is held or a recovery journal exists.
 
 For helpers installed before v0.1.16, bootstrap the corrected helper once:
-`bash <(curl -fsSL https://get.timi.loc.cc/upgrade) --refresh-assistant`.
+`bash <(curl -fsSL https://get.mirevia.cv/upgrade) --refresh-assistant`.
 This downloads and verifies the replacement first, stops only the upgrade
 assistant, checks its lock and journal, and replaces/restarts only the helper.
 It does not replace or stop caddy, and does not change node credentials.

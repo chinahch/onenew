@@ -9,7 +9,7 @@ def payloads(root):
         'assets/panel-restore.sh':(base/'migration/restore.sh').read_text(encoding='utf-8')}
     old='BASE="${ONENEW_RELEASE_BASE:-https://github.com/chinahch/onenew/releases/download}/$RELEASE"'
     legacy='BASE="https://github.com/chinahch/onenew/releases/download/$RELEASE"'
-    new='BASE="https://get.timi.loc.cc/releases/$RELEASE"'
+    new='BASE="https://get.mirevia.cv/releases/$RELEASE"'
     if files['assets/install.sh'].count(old)==1:
         files['assets/install.sh']=files['assets/install.sh'].replace(old,new)
     elif files['assets/install.sh'].count(legacy)==1:
