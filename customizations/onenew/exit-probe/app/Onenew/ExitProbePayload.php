@@ -50,7 +50,7 @@ class ExitProbePayload
     private static function safeKeys(array $value, int $depth = 0): void
     {
         abort_if($depth > 10, 422);
-        $keys = ['server','server_port','version','username','password','method','uuid','security','alter_id','encryption','flow','tls','transport',
+        $keys = ['server','server_port','server_ports','version','username','password','method','uuid','security','alter_id','encryption','flow','tls','transport',
             'enabled','server_name','insecure','alpn','utls','fingerprint','reality','public_key','short_id','type','path','max_early_data','early_data_header_name','headers','Host','host','service_name',
             'up_mbps','down_mbps','obfs','congestion_control','udp_relay_mode','servers','vnext','address','port','users','user','pass','id','alterId',
             'network','tlsSettings','realitySettings','wsSettings','grpcSettings','xhttpSettings','serverName','publicKey','shortId','spiderX','serviceName',
