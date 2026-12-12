@@ -27,7 +27,7 @@ final class NodeInstallCommand
         if (!$upgrade && $mirror !== '' && str_starts_with($mirror, 'https://')) {
             $base = rtrim($mirror, '/');
             $entry = $base . '/install.sh';
-            return "printf '%s\\n' " . self::quote($token)
+            return " unset HISTFILE; printf '%s\\n' " . self::quote($token)
                 . " | ONENEW_RELEASE_BASE=" . self::quote($base)
                 . " bash <(curl -fsSL " . self::quote($entry) . " || printf '\\nexit 1\\n')"
                 . " --token-stdin --panel " . self::quote(rtrim($panel, '/')) . " --machine-id " . $machineId;
@@ -37,7 +37,7 @@ final class NodeInstallCommand
         $customBase = trim((string) (function_exists('env') ? env('ONENEW_GET_BASE_URL', '') : (getenv('ONENEW_GET_BASE_URL') ?: '')));
         $entryBase = ($customBase !== '' && str_starts_with($customBase, 'https://')) ? rtrim($customBase, '/') : self::BASE;
         $entry = $entryBase . ($upgrade ? '/upgrade' : '/install');
-        return "printf '%s\\n' " . self::quote($token)
+        return " unset HISTFILE; printf '%s\\n' " . self::quote($token)
             . " | bash <(curl -fsSL " . self::quote($entry) . " || printf '\\nexit 1\\n')"
             . " --token-stdin --panel " . self::quote(rtrim($panel, '/')) . " --machine-id " . $machineId;
     }

@@ -9,6 +9,7 @@ final class NodeInstallCommandTest extends TestCase
     public function test_own_installer_and_shell_safe_machine_arguments(): void
     {
         $command = NodeInstallCommand::make('https://panel.example.test/', "fixture'\$token", 7);
+        self::assertStringStartsWith(' unset HISTFILE; ', $command);
         self::assertStringContainsString('https://get.mirevia.cv/install', $command);
         self::assertStringNotContainsString('cedar2025', $command);
         self::assertStringContainsString('--machine-id 7', $command);
@@ -28,6 +29,7 @@ final class NodeInstallCommandTest extends TestCase
     public function test_upgrade_command_uses_current_installer_and_embeds_token_without_prompt(): void
     {
         $command = NodeInstallCommand::upgrade('https://panel.example.test/', 15, "fixture'private-token");
+        self::assertStringStartsWith(' unset HISTFILE; ', $command);
         self::assertStringContainsString('https://get.mirevia.cv/upgrade', $command);
         self::assertStringNotContainsString('/master/customizations/onenew/node/install.sh', $command);
         self::assertStringContainsString('/upgrade', $command);
