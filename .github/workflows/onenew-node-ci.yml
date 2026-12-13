@@ -46,6 +46,7 @@ jobs:
           python3 onenew/customizations/onenew/node/hot_apply.py --source prepared
           python3 onenew/customizations/onenew/node/staged-health-patch.py --source prepared
           python3 onenew/customizations/onenew/node/runtime-log-patch.py --source prepared
+          python3 onenew/customizations/onenew/node/live-bandwidth-patch.py --source prepared
           python3 onenew/customizations/onenew/node/udp-headroom-patch.py --source prepared
           python3 onenew/customizations/onenew/node/diskless-caddy-patch.py --source prepared
           gofmt -w prepared/internal/probe/probe.go prepared/internal/probe/stages.go prepared/internal/probe/stages_test.go

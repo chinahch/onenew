@@ -19,3 +19,4 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/traffic')->group(
 });
 Route::post('/api/v3/server/domain-audit', [DomainAuditController::class, 'ingest'])->middleware(['api', 'throttle:onenew-domain-audit-machine']);
 Route::get('/api/v3/server/domain-audit/config', [DomainAuditController::class, 'configuration'])->middleware(['api', 'throttle:onenew-domain-audit-machine']);
+Route::post('/api/v3/server/live-bandwidth', [NodeUsersController::class, 'ingestLiveBandwidth'])->middleware(['api', 'throttle:30,1']);
