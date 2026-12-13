@@ -299,5 +299,48 @@ final class PortalFeatureTest extends TestCase
         $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngTimeout],$expiredHeaders)
             ->assertStatus(504)
             ->assertJsonPath('message','AI 识别服务响应超时，请稍后重试');
+
+        // Custom months (3 months x 20 = 60) exact match auto-approves and extends expiry by 3 months.
+        $beforeCustom=$user->fresh()->expired_at;
+        $pngCustomOk='data:image/png;base64,'.base64_encode('fake-png-bytes-custom-ok');
+        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>60,'transaction_id'=>'WX202612140001','channel'=>'wechat','summary'=>'自定义3个月60元'];
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngCustomOk,'period'=>'custom_months','months'=>3],$headers)
+            ->assertOk()
+            ->assertJsonPath('status','approved')
+            ->assertJsonPath('recognition.period','custom_3m')
+            ->assertJsonPath('recognition.months',3)
+            ->assertJsonPath('recognition.amount_cents',6000);
+        $afterCustom=$user->fresh()->expired_at;
+        self::assertGreaterThanOrEqual($beforeCustom + 85*86400, $afterCustom);
+
+        // Custom months with amount mismatch (expected 60, paid 55) enters pending_review without extending expiry.
+        $pngCustomMismatch='data:image/png;base64,'.base64_encode('fake-png-bytes-custom-mismatch');
+        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>55,'transaction_id'=>'WX202612140002','channel'=>'alipay','summary'=>'自定义3个月实付55元'];
+        $pendingResp=$this->postJson('/api/onenew/user/ai-renew',['image'=>$pngCustomMismatch,'period'=>'custom_months','months'=>3],$headers)
+            ->assertOk()
+            ->assertJsonPath('status','pending_review')
+            ->assertJsonPath('recognition.amount_cents',5500)
+            ->assertJsonPath('recognition.expected_amount_cents',6000);
+        $pendingId=(int)$pendingResp->json('renewal_id');
+        self::assertSame($afterCustom, $user->fresh()->expired_at);
+
+        // Manual approval credits the custom 3 months and marks the renewal approved.
+        $approved=app(\App\Onenew\AiRenewalService::class)->reviewPending($pendingId, true, 1);
+        self::assertTrue($approved['ok']);
+        self::assertSame('approved', $approved['status']);
+        self::assertGreaterThanOrEqual($afterCustom + 85*86400, $user->fresh()->expired_at);
+
+        // Manual rejection marks rejected and leaves expiry unchanged.
+        $beforeReject=$user->fresh()->expired_at;
+        $pngReject='data:image/png;base64,'.base64_encode('fake-png-bytes-custom-reject');
+        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>10,'transaction_id'=>'WX202612140003','channel'=>'wechat','summary'=>'少付待审'];
+        $rejectId=(int)$this->postJson('/api/onenew/user/ai-renew',['image'=>$pngReject,'period'=>'monthly'],$headers)
+            ->assertOk()
+            ->assertJsonPath('status','pending_review')
+            ->json('renewal_id');
+        $rejected=app(\App\Onenew\AiRenewalService::class)->reviewPending($rejectId, false, 1);
+        self::assertTrue($rejected['ok']);
+        self::assertSame('rejected', $rejected['status']);
+        self::assertSame($beforeReject, $user->fresh()->expired_at);
     }
 }

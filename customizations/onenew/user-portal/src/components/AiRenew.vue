@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { NAlert, NButton, NIcon, NSelect, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NIcon, NInputNumber, NSelect, NTag, useMessage } from 'naive-ui'
 import { Check, Clock, Photo, Receipt, Send, Upload } from '@vicons/tabler'
 import { api, stamp } from '../api'
 import { energy, energyName } from '../energy'
@@ -8,7 +8,7 @@ import { energy, energyName } from '../energy'
 interface ChatItem {
   id: number
   role: 'ai' | 'user'
-  status?: 'success' | 'error' | 'loading'
+  status?: 'success' | 'pending' | 'error' | 'loading'
   text: string
   image?: string
   meta?: Record<string, string>
@@ -25,6 +25,7 @@ const plan = ref<any>(null)
 const expiresAt = ref<string | null>(null)
 const records = ref<any[]>([])
 const period = ref('auto')
+const customMonths = ref<number>(2)
 const previewUrl = ref('')
 const dragOver = ref(false)
 const error = ref('')
@@ -39,21 +40,51 @@ const messages = ref<ChatItem[]>([
   }
 ])
 
+const monthlyPeriod = computed(() =>
+  (plan.value?.periods || []).find((p: any) => p.period === 'monthly' && Number(p.price_cents) > 0) || null
+)
+
+const customExpectedCents = computed(() => {
+  if (!monthlyPeriod.value) return 0
+  const m = Math.max(1, Math.min(36, Math.round(Number(customMonths.value) || 1)))
+  return Number(monthlyPeriod.value.price_cents) * m
+})
+
 const periodOptions = computed(() => {
   const base = [{ label: '自动按金额匹配周期', value: 'auto' }]
   if (!plan.value?.periods?.length) return base
-  return [
+  const opts = [
     ...base,
     ...plan.value.periods.map((p: any) => ({
       label: `${p.period_label} · ${energy(p.price_cents)}`,
       value: p.period
     }))
   ]
+  if (monthlyPeriod.value) {
+    opts.push({
+      label: `自定义月数（月付 ${energy(monthlyPeriod.value.price_cents)}/月）`,
+      value: 'custom_months'
+    })
+  }
+  return opts
 })
 
-const canSubmit = computed(() =>
-  Boolean(enabled.value && plan.value?.renew && expiresAt.value && previewUrl.value && !submitting.value)
-)
+const canSubmit = computed(() => {
+  if (!(enabled.value && plan.value?.renew && expiresAt.value && previewUrl.value && !submitting.value)) {
+    return false
+  }
+  if (period.value === 'custom_months') {
+    const m = Number(customMonths.value)
+    return Boolean(monthlyPeriod.value && Number.isInteger(m) && m >= 1 && m <= 36)
+  }
+  return true
+})
+
+const recordStatusMeta = (status?: string) => {
+  if (status === 'pending_review') return { label: '待人工确认', type: 'warning' as const }
+  if (status === 'rejected') return { label: '已拒绝', type: 'error' as const }
+  return { label: '已续费', type: 'success' as const }
+}
 
 const channelLabel = (c?: string) =>
   c === 'wechat' ? '微信支付' : c === 'alipay' ? '支付宝' : c === 'bank' ? '银行转账' : '其他渠道'
@@ -158,7 +189,10 @@ async function submit() {
   if (!canSubmit.value) return
   const img = previewUrl.value
   const chosen = period.value
-  const label = periodOptions.value.find((o) => o.value === chosen)?.label || '自动匹配'
+  const monthsVal = chosen === 'custom_months' ? Math.max(1, Math.min(36, Math.round(Number(customMonths.value) || 1))) : undefined
+  const label = chosen === 'custom_months'
+    ? `自定义 ${monthsVal} 个月 · 预计 ${energy(customExpectedCents.value)}`
+    : (periodOptions.value.find((o) => o.value === chosen)?.label || '自动匹配')
 
   messages.value.push({
     id: msgSeq++,
@@ -178,32 +212,57 @@ async function submit() {
   submitting.value = true
   error.value = ''
   try {
+    const payload: Record<string, any> = { image: img, period: chosen }
+    if (monthsVal !== undefined) payload.months = monthsVal
     const res = await api('/api/me/ai-renew', {
       method: 'POST',
-      body: JSON.stringify({ image: img, period: chosen })
+      body: JSON.stringify(payload)
     })
     const rec = res.recognition || {}
     const idx = messages.value.findIndex((m) => m.id === pendingId)
-    if (idx !== -1) {
-      messages.value[idx] = {
-        id: pendingId,
-        role: 'ai',
-        status: 'success',
-        text: `核验通过，已为你自动续期（${rec.period_label || ''}）！`,
-        meta: {
-          '北京时间': rec.payment_time_beijing || '—',
-          '付款金额': energy(rec.amount_cents),
-          '支付渠道': channelLabel(rec.channel),
-          ...(rec.transaction_id ? { '交易单号': rec.transaction_id } : {}),
-          '订单号': res.order?.id || '—',
-          '最新到期': res.expires_at ? stamp(res.expires_at) : '—'
+    if (res.status === 'pending_review') {
+      if (idx !== -1) {
+        messages.value[idx] = {
+          id: pendingId,
+          role: 'ai',
+          status: 'pending',
+          text: res.message || '金额与所选周期预计金额不一致，已提交管理员人工确认。',
+          meta: {
+            '北京时间': rec.payment_time_beijing || '—',
+            '实付金额': energy(rec.amount_cents),
+            ...(rec.expected_amount_cents ? { '预计金额': energy(rec.expected_amount_cents) } : {}),
+            '申请周期': rec.period_label || label,
+            '支付渠道': channelLabel(rec.channel),
+            ...(rec.transaction_id ? { '交易单号': rec.transaction_id } : {}),
+            '当前状态': '待管理员人工确认'
+          }
         }
       }
+      previewUrl.value = ''
+      message.warning('金额与预计不一致，已提交管理员人工确认')
+      await load()
+    } else {
+      if (idx !== -1) {
+        messages.value[idx] = {
+          id: pendingId,
+          role: 'ai',
+          status: 'success',
+          text: `核验通过，已为你自动续期（${rec.period_label || ''}）！`,
+          meta: {
+            '北京时间': rec.payment_time_beijing || '—',
+            '付款金额': energy(rec.amount_cents),
+            '支付渠道': channelLabel(rec.channel),
+            ...(rec.transaction_id ? { '交易单号': rec.transaction_id } : {}),
+            '订单号': res.order?.id || '—',
+            '最新到期': res.expires_at ? stamp(res.expires_at) : '—'
+          }
+        }
+      }
+      previewUrl.value = ''
+      message.success('AI 核验通过，续期已生效')
+      await load()
+      emit('changed')
     }
-    previewUrl.value = ''
-    message.success('AI 核验通过，续期已生效')
-    await load()
-    emit('changed')
   } catch (e) {
     const msg = (e as Error).message || '核验失败'
     const idx = messages.value.findIndex((m) => m.id === pendingId)
@@ -268,6 +327,20 @@ onUnmounted(() => {
             :options="periodOptions"
             :disabled="submitting || !plan?.renew"
           />
+          <div v-if="period === 'custom_months' && monthlyPeriod" class="ai-custom-months">
+            <n-input-number
+              v-model:value="customMonths"
+              size="small"
+              :min="1"
+              :max="36"
+              :precision="0"
+              :disabled="submitting || !plan?.renew"
+              style="width:110px"
+            >
+              <template #suffix>个月</template>
+            </n-input-number>
+            <span class="small muted">预计 {{ energy(customExpectedCents) }}</span>
+          </div>
         </div>
       </div>
 
@@ -338,10 +411,12 @@ onUnmounted(() => {
         <div v-for="rec in records" :key="rec.id" class="ai-record-item">
           <div>
             <strong>{{ energy(rec.amount_cents) }} · {{ channelLabel(rec.channel) }}</strong>
+            <small v-if="rec.period_label" class="muted">周期：{{ rec.period_label }}<template v-if="rec.expected_amount_cents && rec.expected_amount_cents !== rec.amount_cents">（预计 {{ energy(rec.expected_amount_cents) }}）</template></small>
             <small class="muted"><n-icon :component="Clock" size="12" /> 北京时间 {{ rec.payment_time_beijing }}</small>
             <small v-if="rec.trade_no" class="muted">订单号：{{ rec.trade_no }}</small>
+            <small v-else-if="rec.mismatch_reason" class="muted">{{ rec.mismatch_reason }}</small>
           </div>
-          <n-tag size="small" round :bordered="false" type="success">已续费</n-tag>
+          <n-tag size="small" round :bordered="false" :type="recordStatusMeta(rec.status).type">{{ recordStatusMeta(rec.status).label }}</n-tag>
         </div>
       </div>
     </article>
@@ -354,15 +429,18 @@ onUnmounted(() => {
 .ai-plan-strip{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:var(--canvas);border:1px solid var(--line)}
 .ai-plan-strip>div{display:flex;flex-direction:column;gap:3px}
 .ai-plan-strip strong{font-size:13px;color:var(--text)}
-.ai-period-picker{min-width:210px}
+.ai-period-picker{min-width:220px;display:flex;flex-direction:column;gap:6px}
+.ai-custom-months{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ai-messages{display:flex;flex-direction:column;gap:12px;max-height:420px;overflow-y:auto;padding:4px 2px}
 .ai-msg{display:flex}
 .ai-msg--user{justify-content:flex-end}
 .ai-bubble{max-width:86%;padding:12px 15px;border-radius:14px;background:var(--canvas);border:1px solid var(--line);font-size:13px;line-height:1.65}
 .ai-msg--user .ai-bubble{background:var(--soft);border-color:color-mix(in srgb,var(--green) 35%,var(--line))}
 .ai-msg--success .ai-bubble{border-color:#279b75}
+.ai-msg--pending .ai-bubble{border-color:#d99026}
 .ai-msg--error .ai-bubble{border-color:#dd5b67}
 .ai-bubble-head{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;color:var(--green);margin-bottom:4px}
+.ai-msg--pending .ai-bubble-head{color:#c97b12}
 .ai-msg--error .ai-bubble-head{color:#dd5b67}
 .ai-bubble-text{margin:0;color:var(--text);overflow-wrap:anywhere}
 .ai-thumb{display:block;max-width:220px;max-height:180px;border-radius:8px;margin-top:8px;border:1px solid var(--line)}

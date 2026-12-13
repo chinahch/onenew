@@ -165,11 +165,15 @@ final class PortalController extends Controller
                 'trade_no' => $r->trade_no,
                 'payment_time_beijing' => $r->payment_time_beijing,
                 'amount_cents' => (int) $r->amount_cents,
+                'expected_amount_cents' => isset($r->expected_amount_cents) && $r->expected_amount_cents !== null ? (int) $r->expected_amount_cents : null,
                 'channel' => $r->channel,
                 'transaction_id' => $r->transaction_id,
                 'period' => $r->period,
+                'period_label' => PortalData::period((string) $r->period)['period_label'],
+                'months' => isset($r->months) && $r->months !== null ? (int) $r->months : null,
                 'status' => $r->status,
                 'ai_summary' => $r->ai_summary,
+                'mismatch_reason' => $r->mismatch_reason ?? null,
                 'created_at' => PortalData::iso((int) $r->created_at),
             ]);
         return response()->json([
@@ -185,9 +189,15 @@ final class PortalController extends Controller
         $input = $request->validate([
             'image' => 'required|string|max:8000000',
             'period' => 'nullable|string|max:32',
+            'months' => 'nullable|integer|min:1|max:36',
         ]);
         return response()->json(
-            app(AiRenewalService::class)->process($request->user(), $input['image'], $input['period'] ?? null)
+            app(AiRenewalService::class)->process(
+                $request->user(),
+                $input['image'],
+                $input['period'] ?? null,
+                isset($input['months']) ? (int) $input['months'] : null
+            )
         );
     }
 
