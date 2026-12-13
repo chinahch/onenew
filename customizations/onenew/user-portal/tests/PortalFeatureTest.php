@@ -342,5 +342,31 @@ final class PortalFeatureTest extends TestCase
         self::assertTrue($rejected['ok']);
         self::assertSame('rejected', $rejected['status']);
         self::assertSame($beforeReject, $user->fresh()->expired_at);
+
+        // User-specific one-time discount code: preview, wrong-user rejection, one-time consumption.
+        $disc=app(\App\Onenew\UserDiscountService::class)->create($user->id, 'percent', 20, 7, 'VIP20OFF', 'test', 1);
+        self::assertSame('VIP20OFF', $disc['code']);
+        $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'vip20off','period'=>'custom_months','months'=>3],$headers)
+            ->assertOk()
+            ->assertJsonPath('code','VIP20OFF')
+            ->assertJsonPath('base_cents',6000)
+            ->assertJsonPath('discount_cents',1200)
+            ->assertJsonPath('final_cents',4800);
+        // Another user cannot use this user-specific code.
+        $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'VIP20OFF','period'=>'monthly'],$expiredHeaders)
+            ->assertStatus(422);
+        // Designated user pays discounted amount (48 yuan) -> approved & code consumed.
+        $pngDiscOk='data:image/png;base64,'.base64_encode('fake-png-bytes-disc-ok');
+        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>48,'transaction_id'=>'WX202612140004','channel'=>'wechat','summary'=>'折扣码实付48元'];
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngDiscOk,'period'=>'custom_months','months'=>3,'discount_code'=>'VIP20OFF'],$headers)
+            ->assertOk()
+            ->assertJsonPath('status','approved')
+            ->assertJsonPath('recognition.discount_code','VIP20OFF')
+            ->assertJsonPath('recognition.discount_amount_cents',1200)
+            ->assertJsonPath('recognition.amount_cents',4800);
+        // Re-using the one-time code fails immediately before calling AI.
+        $pngDiscReuse='data:image/png;base64,'.base64_encode('fake-png-bytes-disc-reuse');
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngDiscReuse,'period'=>'monthly','discount_code'=>'VIP20OFF'],$headers)
+            ->assertStatus(422);
     }
 }
