@@ -122,6 +122,9 @@ export function RefreshButton({ react: R, onRefresh, useQueryClient, queryKeys =
           tasks.push(Promise.resolve(queryClient.invalidateQueries({ queryKey: key })));
         }
       }
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('onenew-refresh'));
+      }
       await Promise.all(tasks);
     } finally {
       setBusy(false);

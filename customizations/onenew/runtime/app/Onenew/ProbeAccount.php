@@ -8,9 +8,14 @@ use Illuminate\Support\Facades\Cache;
 final class ProbeAccount
 {
     public const ACTIVE_USERS_PREFIX = 'onenew:node_active_users:';
+    public const LIVE_BW_PREFIX = 'onenew:node_live_bw:';
+    public const LIVE_BW_TS_PREFIX = 'onenew:node_live_bw_ts:';
 
     /** Unified 3-minute sliding window for both node online count and node-users modal. */
     public const ACTIVE_WINDOW_SECONDS = 180;
+
+    /** Default traffic push interval (seconds) used when computing initial live bandwidth rate. */
+    public const DEFAULT_PUSH_INTERVAL_SECONDS = 60;
 
     /** Minimum single-report raw bytes (64 KiB) to treat a traffic push as real active usage rather than a client url-test/ping. */
     public const MIN_ACTIVE_REPORT_BYTES = 65536;
@@ -97,12 +102,113 @@ final class ProbeAccount
             }
             if (empty($map)) {
                 Cache::forget($key);
+                Cache::forget(self::LIVE_BW_PREFIX . $nodeId);
                 return 0;
             }
             Cache::put($key, $map, $window);
+            self::recordLiveBandwidth($nodeId, $trafficMap, $probeMap, $now, $window);
             return count($map);
         } catch (\Throwable) {
             return self::countRealUsers($trafficMap);
+        }
+    }
+
+    /**
+     * Record per-user live bandwidth estimates (bps) on a node within the 3-minute window.
+     *
+     * @param array<int|string, mixed> $trafficMap
+     * @param array<int, int> $probeMap
+     */
+    private static function recordLiveBandwidth(int $nodeId, array $trafficMap, array $probeMap, int $now, int $window): void
+    {
+        $tsKey = self::LIVE_BW_TS_PREFIX . $nodeId;
+        $bwKey = self::LIVE_BW_PREFIX . $nodeId;
+        $meta = Cache::get($tsKey);
+        $interval = self::DEFAULT_PUSH_INTERVAL_SECONDS;
+        if (is_array($meta) && isset($meta['ts']) && is_int($meta['ts'])) {
+            $delta = $now - $meta['ts'];
+            if ($delta < 15) {
+                $interval = max(10, min($window, (int) ($meta['interval'] ?? self::DEFAULT_PUSH_INTERVAL_SECONDS)));
+            } elseif ($delta <= $window) {
+                $interval = $delta;
+            }
+        }
+        Cache::put($tsKey, ['ts' => $now, 'interval' => $interval], $window);
+
+        $existing = Cache::get($bwKey);
+        $bwMap = [];
+        if (is_array($existing)) {
+            foreach ($existing as $uid => $entry) {
+                $uid = (int) $uid;
+                if ($uid > 0 && is_array($entry) && !isset($probeMap[$uid]) && ($now - (int) ($entry['at'] ?? 0)) <= $window) {
+                    $bwMap[$uid] = $entry;
+                }
+            }
+        }
+        foreach ($trafficMap as $uid => $pair) {
+            $uid = (int) $uid;
+            if ($uid <= 0 || isset($probeMap[$uid]) || !is_array($pair)) {
+                continue;
+            }
+            $u = max(0, (int) ($pair[0] ?? 0));
+            $d = max(0, (int) ($pair[1] ?? 0));
+            $bytes = $u + $d;
+            if ($bytes >= self::MIN_ACTIVE_REPORT_BYTES) {
+                $bwMap[$uid] = [
+                    'u' => $u,
+                    'd' => $d,
+                    'bytes' => $bytes,
+                    'bps' => (int) round(($bytes * 8) / $interval),
+                    'at' => $now,
+                ];
+            }
+        }
+        if (empty($bwMap)) {
+            Cache::forget($bwKey);
+        } else {
+            Cache::put($bwKey, $bwMap, $window);
+        }
+    }
+
+    /**
+     * Return per-user live bandwidth snapshots for a node within the 3-minute window.
+     *
+     * @return array<int, array{u:int,d:int,bytes:int,bps:int,at:int}>
+     */
+    public static function liveBandwidthForNode(int $nodeId): array
+    {
+        if ($nodeId <= 0) {
+            return [];
+        }
+        try {
+            $existing = Cache::get(self::LIVE_BW_PREFIX . $nodeId);
+            if (!is_array($existing) || empty($existing)) {
+                return [];
+            }
+            $probeMap = array_flip(self::ids());
+            $now = time();
+            $window = self::ACTIVE_WINDOW_SECONDS;
+            $result = [];
+            foreach ($existing as $uid => $entry) {
+                $uid = (int) $uid;
+                if ($uid <= 0 || isset($probeMap[$uid]) || !is_array($entry)) {
+                    continue;
+                }
+                $at = (int) ($entry['at'] ?? 0);
+                if (($now - $at) > $window) {
+                    continue;
+                }
+                $result[$uid] = [
+                    'u' => (int) ($entry['u'] ?? 0),
+                    'd' => (int) ($entry['d'] ?? 0),
+                    'bytes' => (int) ($entry['bytes'] ?? 0),
+                    'bps' => (int) ($entry['bps'] ?? 0),
+                    'at' => $at,
+                ];
+            }
+            return $result;
+        } catch (\Throwable) {
+            return [];
         }
     }
 

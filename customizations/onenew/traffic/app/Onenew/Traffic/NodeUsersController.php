@@ -196,6 +196,80 @@ final class NodeUsersController extends Controller
         ])->header('Cache-Control', 'no-store');
     }
 
+    public function topBandwidth(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'limit' => 'nullable|integer|min:1|max:20',
+        ]);
+        $limit = (int) ($data['limit'] ?? 3);
+
+        $servers = Server::select(['id', 'name', 'type'])->orderBy('id')->get();
+        $byUser = [];
+        foreach ($servers as $server) {
+            $bwMap = ProbeAccount::liveBandwidthForNode((int) $server->id);
+            foreach ($bwMap as $uid => $entry) {
+                if (!isset($byUser[$uid])) {
+                    $byUser[$uid] = [
+                        'user_id' => $uid,
+                        'total_bps' => 0,
+                        'total_bytes' => 0,
+                        'total_u' => 0,
+                        'total_d' => 0,
+                        'nodes' => [],
+                    ];
+                }
+                $byUser[$uid]['total_bps'] += $entry['bps'];
+                $byUser[$uid]['total_bytes'] += $entry['bytes'];
+                $byUser[$uid]['total_u'] += $entry['u'];
+                $byUser[$uid]['total_d'] += $entry['d'];
+                $byUser[$uid]['nodes'][] = [
+                    'server_id' => (int) $server->id,
+                    'name' => (string) $server->name,
+                    'type' => (string) $server->type,
+                    'bps' => $entry['bps'],
+                    'bytes' => $entry['bytes'],
+                    'u' => $entry['u'],
+                    'd' => $entry['d'],
+                ];
+            }
+        }
+
+        $activeUsers = count($byUser);
+        $list = array_values($byUser);
+        usort($list, static fn (array $a, array $b): int => ($b['total_bps'] <=> $a['total_bps']) ?: ($b['total_bytes'] <=> $a['total_bytes']) ?: ($a['user_id'] <=> $b['user_id']));
+        $top = array_slice($list, 0, $limit);
+
+        $uids = array_map(static fn (array $item): int => $item['user_id'], $top);
+        $users = !empty($uids)
+            ? User::whereIn('id', $uids)->get(['id', 'email', 'remarks'])->keyBy('id')
+            : collect();
+
+        $items = [];
+        foreach ($top as $rank => $entry) {
+            $u = $users->get($entry['user_id']);
+            usort($entry['nodes'], static fn (array $a, array $b): int => ($b['bps'] <=> $a['bps']) ?: ($a['server_id'] <=> $b['server_id']));
+            $items[] = [
+                'rank' => $rank + 1,
+                'user_id' => $entry['user_id'],
+                'email' => $u ? (string) $u->email : ('用户 #' . $entry['user_id']),
+                'remarks' => $u ? (string) ($u->remarks ?? '') : '',
+                'total_bps' => $entry['total_bps'],
+                'total_bytes' => $entry['total_bytes'],
+                'total_u' => $entry['total_u'],
+                'total_d' => $entry['total_d'],
+                'nodes' => $entry['nodes'],
+            ];
+        }
+
+        return response()->json([
+            'limit' => $limit,
+            'window_seconds' => ProbeAccount::ACTIVE_WINDOW_SECONDS,
+            'active_users' => $activeUsers,
+            'checked_at' => gmdate('Y-m-d\TH:i:s\Z'),
+            'data' => $items,
+        ])->header('Cache-Control', 'no-store');
+    }
+
     private function ledgerQuery(Server $node, int $recordAt)
     {
         $query = DB::table('v2_onenew_user_node_traffic')
