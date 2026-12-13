@@ -31,7 +31,7 @@ test('autumn retains its exact existing Naive UI colors in both modes',()=>{
 })
 
 test('season artwork and footer copy vary together while autumn retains its original text',()=>{
- assert.deepEqual(seasonCopy.autumn,{tagline:'让连接，多一点温度。',badge:'订阅 · 能量 · 每一天',footer:'暖秋 · 让连接多一点温度'})
+ assert.deepEqual(seasonCopy.autumn,{tagline:'让连接，多一点温度。',badge:'订阅 · 能量 · 每一天',footer:'雾颂晚舟 · 让连接多一点温度'})
  assert.equal(new Set(seasons.map(season=>seasonCopy[season].tagline)).size,4)
  assert.equal(new Set(seasons.map(season=>seasonCopy[season].badge)).size,4)
  for(const season of seasons){assert.ok(seasonCopy[season].footer.endsWith(seasonCopy[season].tagline.replace('，','').replace('。','')))}
@@ -46,5 +46,5 @@ test('tab titles and icons follow the selected identity and deployment base path
   assert.equal(meta.pointer,`/onenew-user/cursors/${season}-pointer.svg`)
  }
  assert.equal(seasonMetadata('winter','/onenew-user').icon,'/onenew-user/icons/winter.svg')
- assert.equal(seasonMetadata('autumn','/').title,'暖秋 · 让连接多一点温度')
+ assert.equal(seasonMetadata('autumn','/').title,'雾颂晚舟 · 让连接多一点温度')
 })
