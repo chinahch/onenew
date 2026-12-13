@@ -282,11 +282,16 @@ foreach (['octane' => 'web', 'horizon' => 'queue', 'redis' => 'cache', 'ws-serve
 $text .= "\n[program:onenew-scheduler]\ncommand=php /www/artisan schedule:work\nautostart=true\nautorestart=true\nuser=www\nredirect_stderr=true\nstdout_logfile=/dev/stdout\nstdout_logfile_maxbytes=0\nstopasgroup=true\nkillasgroup=true\npriority=600\n";
 $text .= "\n[unix_http_server]\nfile=/run/onenew-supervisor.sock\nchmod=0700\n[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n[supervisorctl]\nserverurl=unix:///run/onenew-supervisor.sock\n[program:onenew-restore]\ncommand=php /opt/onenew/web-restore/agent.php\nautostart=true\nautorestart=true\nuser=root\nredirect_stderr=true\nstdout_logfile=/dev/stdout\nstdout_logfile_maxbytes=0\nstopasgroup=true\nkillasgroup=true\npriority=700\n";
 file_put_contents($supervisor, $text);
-if (!copy($custom . '/user-portal/public/icons/autumn.svg', $root . '/public/favicon.svg')) {
-    throw new RuntimeException('Cannot install warm-autumn favicon');
+foreach ([$root . '/public/favicon.svg', $root . '/public/assets/admin/favicon.svg'] as $faviconTarget) {
+    if (!is_dir(dirname($faviconTarget)) && !mkdir(dirname($faviconTarget), 0755, true)) {
+        throw new RuntimeException('Cannot create favicon directory');
+    }
+    if (!copy($custom . '/user-portal/public/icons/autumn.svg', $faviconTarget)) {
+        throw new RuntimeException('Cannot install warm-autumn favicon');
+    }
 }
 replaceOnce($root . '/resources/views/admin.blade.php',
     "  <title>{{ \$title }}</title>",
-    "  <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />\n  <title>{{ \$title }}</title>");
+    "  <link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/admin/favicon.svg\" />\n  <title>{{ \$title }}</title>");
 
 echo "Onenew overlay applied.\n";
