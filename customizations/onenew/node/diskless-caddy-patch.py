@@ -162,7 +162,7 @@ var (
 
 var (
 	runtimeMetaMu      sync.RWMutex
-	runtimeNodeVersion = "v0.1.25"
+	runtimeNodeVersion = "v0.1.26"
 	runtimeReleaseBase = ""
 )
 

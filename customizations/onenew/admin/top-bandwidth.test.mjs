@@ -47,7 +47,7 @@ test('TopBandwidthBar fetches top-bandwidth and renders top 3 users with nodes',
   };
 
   render();
-  assert.equal(effects.length, 1);
+  assert.equal(effects.length, 2);
   effects[0]();
   await new Promise((r) => setTimeout(r, 10));
 

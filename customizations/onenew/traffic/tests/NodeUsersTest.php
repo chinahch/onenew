@@ -280,6 +280,45 @@ final class NodeUsersTest extends TestCase
             Cache::forget(\App\Onenew\ProbeAccount::ACTIVE_USERS_PREFIX . $n->id);
             Cache::forget(\App\Onenew\ProbeAccount::LIVE_BW_PREFIX . $n->id);
             Cache::forget(\App\Onenew\ProbeAccount::LIVE_BW_TS_PREFIX . $n->id);
+            Cache::forget(\App\Onenew\ProbeAccount::REALTIME_BW_PREFIX . $n->id);
         }
+
+        // Realtime 5s push from machine overrides 60s push and clears on empty flush.
+        $machine = \App\Models\ServerMachine::create([
+            'name' => 'RT-Machine',
+            'token' => 'rt-secret-token-12345',
+            'is_active' => true,
+        ]);
+        $n1->machine_id = $machine->id;
+        $n1->save();
+
+        $this->postJson('/api/v3/server/live-bandwidth', [
+            'machine_id' => $machine->id,
+            'nodes' => [['node_id' => $n1->id, 'users' => [(string) $u2->id => [100000, 9900000]]]],
+        ], ['Authorization' => 'Bearer wrong-token'])->assertStatus(403);
+
+        $this->postJson('/api/v3/server/live-bandwidth', [
+            'machine_id' => $machine->id,
+            'interval_sec' => 5,
+            'nodes' => [['node_id' => $n1->id, 'users' => [(string) $u2->id => [100000, 9900000]]]],
+        ], ['Authorization' => 'Bearer rt-secret-token-12345'])->assertOk()->assertJsonPath('accepted', true);
+
+        $this->getJson('/api/onenew/admin/traffic/top-bandwidth?limit=3', $this->headers($admin))
+            ->assertOk()
+            ->assertJsonPath('realtime', true)
+            ->assertJsonPath('data.0.user_id', $u2->id)
+            ->assertJsonPath('data.0.total_bps', 10000000);
+
+        $this->postJson('/api/v3/server/live-bandwidth', [
+            'machine_id' => $machine->id,
+            'interval_sec' => 5,
+            'nodes' => [['node_id' => $n1->id, 'users' => []]],
+        ], ['Authorization' => 'Bearer rt-secret-token-12345'])->assertOk();
+
+        $this->getJson('/api/onenew/admin/traffic/top-bandwidth?limit=3', $this->headers($admin))
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        Cache::forget(\App\Onenew\ProbeAccount::REALTIME_BW_PREFIX . $n1->id);
     }
 }

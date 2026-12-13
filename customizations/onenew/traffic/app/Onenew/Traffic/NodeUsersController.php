@@ -4,6 +4,7 @@ namespace App\Onenew\Traffic;
 
 use App\Http\Controllers\Controller;
 use App\Models\Server;
+use App\Models\ServerMachine;
 use App\Models\User;
 use App\Onenew\ProbeAccount;
 use App\Services\DeviceStateService;
@@ -205,9 +206,13 @@ final class NodeUsersController extends Controller
 
         $servers = Server::select(['id', 'name', 'type'])->orderBy('id')->get();
         $byUser = [];
+        $hasRealtime = false;
         foreach ($servers as $server) {
             $bwMap = ProbeAccount::liveBandwidthForNode((int) $server->id);
             foreach ($bwMap as $uid => $entry) {
+                if (!empty($entry['realtime'])) {
+                    $hasRealtime = true;
+                }
                 if (!isset($byUser[$uid])) {
                     $byUser[$uid] = [
                         'user_id' => $uid,
@@ -263,11 +268,44 @@ final class NodeUsersController extends Controller
 
         return response()->json([
             'limit' => $limit,
-            'window_seconds' => ProbeAccount::ACTIVE_WINDOW_SECONDS,
+            'realtime' => $hasRealtime,
+            'window_seconds' => $hasRealtime ? ProbeAccount::REALTIME_BW_TTL_SECONDS : ProbeAccount::ACTIVE_WINDOW_SECONDS,
             'active_users' => $activeUsers,
             'checked_at' => gmdate('Y-m-d\TH:i:s\Z'),
             'data' => $items,
         ])->header('Cache-Control', 'no-store');
+    }
+
+    public function ingestLiveBandwidth(Request $request): JsonResponse
+    {
+        abort_if(strlen($request->getContent()) > 65536, 413);
+        $request->validate(['machine_id' => 'required|integer|min:1']);
+        $token = $request->bearerToken();
+        $machine = ServerMachine::find((int) $request->input('machine_id'));
+        abort_unless($token && strlen($token) <= 1024 && $machine && $machine->is_active &&
+            hash_equals((string) $machine->token, $token), 403, 'Machine not found or disabled');
+
+        $data = $request->validate([
+            'interval_sec' => 'nullable|integer|min:1|max:60',
+            'nodes' => 'present|array|max:100',
+            'nodes.*.node_id' => 'required|integer|min:1',
+            'nodes.*.users' => 'present|array|max:50',
+        ]);
+
+        $allowedNodeIds = Server::where('machine_id', $machine->id)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $allowedMap = array_flip($allowedNodeIds);
+        $accepted = 0;
+
+        foreach ($data['nodes'] as $nodeRow) {
+            $nodeId = (int) $nodeRow['node_id'];
+            if (!isset($allowedMap[$nodeId])) {
+                continue;
+            }
+            ProbeAccount::recordRealtimeBandwidth($nodeId, is_array($nodeRow['users']) ? $nodeRow['users'] : []);
+            $accepted++;
+        }
+
+        return response()->json(['accepted' => true, 'nodes' => $accepted])->header('Cache-Control', 'no-store');
     }
 
     private function ledgerQuery(Server $node, int $recordAt)
