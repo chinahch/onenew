@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { NAlert, NButton, NIcon, NInputNumber, NSelect, NTag, useMessage } from 'naive-ui'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { NAlert, NButton, NIcon, NInput, NInputNumber, NSelect, NTag, useMessage } from 'naive-ui'
 import { Check, Clock, Photo, Receipt, Send, Upload } from '@vicons/tabler'
 import { api, stamp } from '../api'
 import { energy, energyName } from '../energy'
@@ -26,6 +26,10 @@ const expiresAt = ref<string | null>(null)
 const records = ref<any[]>([])
 const period = ref('auto')
 const customMonths = ref<number>(2)
+const discountCode = ref('')
+const discountChecking = ref(false)
+const discountPreview = ref<any>(null)
+const discountError = ref('')
 const previewUrl = ref('')
 const dragOver = ref(false)
 const error = ref('')
@@ -85,6 +89,46 @@ const recordStatusMeta = (status?: string) => {
   if (status === 'rejected') return { label: '已拒绝', type: 'error' as const }
   return { label: '已续费', type: 'success' as const }
 }
+
+async function checkDiscount() {
+  const code = discountCode.value.trim()
+  discountError.value = ''
+  discountPreview.value = null
+  if (!code) return
+  if (period.value === 'auto') {
+    discountError.value = '使用折扣码时请先选择具体的续期周期或「自定义月数」'
+    return
+  }
+  discountChecking.value = true
+  try {
+    const body: Record<string, any> = { code, period: period.value }
+    if (period.value === 'custom_months') {
+      body.months = Math.max(1, Math.min(36, Math.round(Number(customMonths.value) || 1)))
+    }
+    const res = await api('/api/me/ai-renew/discount-preview', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+    discountPreview.value = res
+    discountCode.value = res.code || code.toUpperCase()
+    message.success(`折扣码 ${discountCode.value} 可用：${res.label}`)
+  } catch (e) {
+    discountError.value = (e as Error).message || '折扣码无效'
+  } finally {
+    discountChecking.value = false
+  }
+}
+
+function clearDiscount() {
+  discountCode.value = ''
+  discountPreview.value = null
+  discountError.value = ''
+}
+
+watch([period, customMonths], () => {
+  discountPreview.value = null
+  discountError.value = ''
+})
 
 const channelLabel = (c?: string) =>
   c === 'wechat' ? '微信支付' : c === 'alipay' ? '支付宝' : c === 'bank' ? '银行转账' : '其他渠道'
@@ -190,9 +234,11 @@ async function submit() {
   const img = previewUrl.value
   const chosen = period.value
   const monthsVal = chosen === 'custom_months' ? Math.max(1, Math.min(36, Math.round(Number(customMonths.value) || 1))) : undefined
-  const label = chosen === 'custom_months'
+  const activeCode = discountCode.value.trim().toUpperCase()
+  const labelBase = chosen === 'custom_months'
     ? `自定义 ${monthsVal} 个月 · 预计 ${energy(customExpectedCents.value)}`
     : (periodOptions.value.find((o) => o.value === chosen)?.label || '自动匹配')
+  const label = activeCode ? `${labelBase} · 折扣码 ${activeCode}` : labelBase
 
   messages.value.push({
     id: msgSeq++,
@@ -214,6 +260,7 @@ async function submit() {
   try {
     const payload: Record<string, any> = { image: img, period: chosen }
     if (monthsVal !== undefined) payload.months = monthsVal
+    if (activeCode) payload.discount_code = activeCode
     const res = await api('/api/me/ai-renew', {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -231,6 +278,7 @@ async function submit() {
             '北京时间': rec.payment_time_beijing || '—',
             '实付金额': energy(rec.amount_cents),
             ...(rec.expected_amount_cents ? { '预计金额': energy(rec.expected_amount_cents) } : {}),
+            ...(rec.discount_code ? { '折扣码': `${rec.discount_code}${rec.discount_amount_cents ? `（已减 ${energy(rec.discount_amount_cents)}）` : ''}` } : {}),
             '申请周期': rec.period_label || label,
             '支付渠道': channelLabel(rec.channel),
             ...(rec.transaction_id ? { '交易单号': rec.transaction_id } : {}),
@@ -239,6 +287,7 @@ async function submit() {
         }
       }
       previewUrl.value = ''
+      clearDiscount()
       message.warning('金额与预计不一致，已提交管理员人工确认')
       await load()
     } else {
@@ -251,6 +300,7 @@ async function submit() {
           meta: {
             '北京时间': rec.payment_time_beijing || '—',
             '付款金额': energy(rec.amount_cents),
+            ...(rec.discount_code ? { '折扣码': `${rec.discount_code}${rec.discount_amount_cents ? `（已减 ${energy(rec.discount_amount_cents)}）` : ''}` } : {}),
             '支付渠道': channelLabel(rec.channel),
             ...(rec.transaction_id ? { '交易单号': rec.transaction_id } : {}),
             '订单号': res.order?.id || '—',
@@ -259,6 +309,7 @@ async function submit() {
         }
       }
       previewUrl.value = ''
+      clearDiscount()
       message.success('AI 核验通过，续期已生效')
       await load()
       emit('changed')
@@ -341,6 +392,23 @@ onUnmounted(() => {
             </n-input-number>
             <span class="small muted">预计 {{ energy(customExpectedCents) }}</span>
           </div>
+          <div class="ai-discount-row">
+            <n-input
+              v-model:value="discountCode"
+              size="small"
+              clearable
+              placeholder="一次性折扣码（选填）"
+              :disabled="submitting || !plan?.renew"
+              style="width:165px"
+              @keyup.enter="checkDiscount"
+              @clear="clearDiscount"
+            />
+            <n-button size="small" secondary :loading="discountChecking" :disabled="submitting || !plan?.renew || !discountCode.trim()" @click="checkDiscount">验证</n-button>
+          </div>
+          <span v-if="discountPreview" class="small ai-discount-ok">
+            已享 {{ discountPreview.label }}（减 {{ energy(discountPreview.discount_cents) }}），折后预计 <strong>{{ energy(discountPreview.final_cents) }}</strong>
+          </span>
+          <span v-else-if="discountError" class="small ai-discount-err">{{ discountError }}</span>
         </div>
       </div>
 
@@ -411,7 +479,7 @@ onUnmounted(() => {
         <div v-for="rec in records" :key="rec.id" class="ai-record-item">
           <div>
             <strong>{{ energy(rec.amount_cents) }} · {{ channelLabel(rec.channel) }}</strong>
-            <small v-if="rec.period_label" class="muted">周期：{{ rec.period_label }}<template v-if="rec.expected_amount_cents && rec.expected_amount_cents !== rec.amount_cents">（预计 {{ energy(rec.expected_amount_cents) }}）</template></small>
+            <small v-if="rec.period_label" class="muted">周期：{{ rec.period_label }}<template v-if="rec.discount_code"> · 折扣码 {{ rec.discount_code }}</template><template v-if="rec.expected_amount_cents && rec.expected_amount_cents !== rec.amount_cents">（预计 {{ energy(rec.expected_amount_cents) }}）</template></small>
             <small class="muted"><n-icon :component="Clock" size="12" /> 北京时间 {{ rec.payment_time_beijing }}</small>
             <small v-if="rec.trade_no" class="muted">订单号：{{ rec.trade_no }}</small>
             <small v-else-if="rec.mismatch_reason" class="muted">{{ rec.mismatch_reason }}</small>
@@ -429,8 +497,10 @@ onUnmounted(() => {
 .ai-plan-strip{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:var(--canvas);border:1px solid var(--line)}
 .ai-plan-strip>div{display:flex;flex-direction:column;gap:3px}
 .ai-plan-strip strong{font-size:13px;color:var(--text)}
-.ai-period-picker{min-width:220px;display:flex;flex-direction:column;gap:6px}
-.ai-custom-months{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-period-picker{min-width:230px;display:flex;flex-direction:column;gap:6px}
+.ai-custom-months,.ai-discount-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-discount-ok{color:#059669}
+.ai-discount-err{color:#dd5b67}
 .ai-messages{display:flex;flex-direction:column;gap:12px;max-height:420px;overflow-y:auto;padding:4px 2px}
 .ai-msg{display:flex}
 .ai-msg--user{justify-content:flex-end}

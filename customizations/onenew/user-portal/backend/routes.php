@@ -1,4 +1,5 @@
 <?php
+use App\Onenew\AdminUserDiscountController;
 use App\Onenew\PortalController;
 use Illuminate\Support\Facades\Route;
 Route::prefix('api/onenew')->middleware(['api'])->group(function(){
@@ -15,9 +16,15 @@ Route::prefix('api/onenew')->middleware(['api'])->group(function(){
         Route::post('renewals',[PortalController::class,'renew'])->middleware('throttle:20,1');
         Route::post('renewals/{trade}/cancel',[PortalController::class,'cancel']);
         Route::get('ai-renew',[PortalController::class,'aiRenewHistory']);
+        Route::post('ai-renew/discount-preview',[PortalController::class,'previewDiscount'])->middleware('throttle:30,1');
         Route::post('ai-renew',[PortalController::class,'aiRenew'])->middleware('throttle:6,1');
         Route::get('invite',[PortalController::class,'invite']);
         Route::post('invite',[PortalController::class,'createInvite'])->middleware('throttle:10,1');
         Route::get('usage',[PortalController::class,'usage']);
+    });
+    Route::prefix('admin/user-discounts')->middleware('admin')->group(function(){
+        Route::get('/',[AdminUserDiscountController::class,'index']);
+        Route::post('/',[AdminUserDiscountController::class,'store']);
+        Route::post('{id}/revoke',[AdminUserDiscountController::class,'revoke']);
     });
 });

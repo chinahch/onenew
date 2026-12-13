@@ -29,11 +29,22 @@ final class AiRenewalService
         return $cfg && (int) ($cfg->enabled ?? 0) === 1 && !empty($cfg->endpoint) && !empty($cfg->model) && !empty($cfg->encrypted_key);
     }
 
-    public function process(User $user, string $dataUrl, ?string $requestedPeriod = null, ?int $customMonths = null): array
+    public function process(User $user, string $dataUrl, ?string $requestedPeriod = null, ?int $customMonths = null, ?string $discountCode = null): array
     {
         [$imageSha256, $normalizedUrl] = $this->validateImage($dataUrl);
         $plan = $user->plan;
         abort_unless($plan && $user->expired_at !== null && $plan->renew, 422, '当前套餐不支持续期');
+
+        $cleanDiscountCode = $discountCode !== null ? UserDiscountService::normalizeCode($discountCode) : '';
+        $planPeriods = PortalData::plan($plan)['periods'];
+        $preResolved = null;
+        if ($cleanDiscountCode !== '') {
+            $req = trim((string) ($requestedPeriod ?? ''));
+            abort_if($req === '' || $req === 'auto', 422, '使用折扣码时，请先选择具体的续期周期或「自定义月数」');
+            $preResolved = $this->resolveExplicitPeriod($planPeriods, $req, $customMonths);
+            // Fast-fail invalid/used/other-user discount codes before calling the vision API.
+            app(UserDiscountService::class)->validateForUser($user, $cleanDiscountCode, (int) $preResolved['price_cents'], false);
+        }
 
         abort_if(
             DB::table('onenew_ai_renewals')->where('image_sha256', $imageSha256)->exists(),
@@ -68,7 +79,7 @@ final class AiRenewalService
         $amountCents = (int) round((float) $amountYuan * 100);
         abort_unless($amountCents > 0, 422, '付款金额无效');
 
-        $selected = $this->resolveTargetPeriod(PortalData::plan($plan)['periods'], $amountCents, $requestedPeriod, $customMonths);
+        $selected = $preResolved ?? $this->resolveTargetPeriod($planPeriods, $amountCents, $requestedPeriod, $customMonths);
         $channel = $this->normalizeChannel((string) ($extracted['channel'] ?? 'other'));
         $transactionId = $this->normalizeTxId($extracted['transaction_id'] ?? null);
         $paymentFingerprint = $transactionId !== null
@@ -76,16 +87,21 @@ final class AiRenewalService
             : hash('sha256', 'slot:' . $paymentTime->format('Y-m-d H:i') . '|' . $amountCents . '|' . $channel);
 
         $summary = mb_substr(trim((string) ($extracted['summary'] ?? '')), 0, 250) ?: null;
-        $expectedCents = (int) $selected['price_cents'];
+        $basePriceCents = (int) $selected['price_cents'];
+        $discountPreview = $cleanDiscountCode !== ''
+            ? app(UserDiscountService::class)->validateForUser($user, $cleanDiscountCode, $basePriceCents, false)
+            : null;
+        $expectedCents = $discountPreview ? (int) $discountPreview['final_cents'] : $basePriceCents;
         $amountMismatch = $amountCents !== $expectedCents;
 
         if ($amountMismatch) {
+            $discountText = $discountPreview ? ('，已用折扣码 ' . $discountPreview['code'] . '（' . $discountPreview['label'] . '）') : '';
             $mismatchReason = '识别金额 ¥' . number_format($amountCents / 100, 2, '.', '')
-                . ' 与所选周期（' . $selected['period_label'] . '）预计金额 ¥' . number_format($expectedCents / 100, 2, '.', '') . ' 不一致';
+                . ' 与所选周期（' . $selected['period_label'] . $discountText . '）预计金额 ¥' . number_format($expectedCents / 100, 2, '.', '') . ' 不一致';
 
             $pendingResult = DB::transaction(function () use (
-                $user, $selected, $amountCents, $expectedCents, $mismatchReason,
-                $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary
+                $user, $selected, $amountCents, $basePriceCents, $expectedCents, $mismatchReason,
+                $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary, $cleanDiscountCode
             ) {
                 $lockedUser = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
 
@@ -100,6 +116,10 @@ final class AiRenewalService
                     '该笔付款记录已用于续期，请勿重复提交'
                 );
 
+                $lockedDiscount = $cleanDiscountCode !== ''
+                    ? app(UserDiscountService::class)->validateForUser($lockedUser, $cleanDiscountCode, $basePriceCents, true)
+                    : null;
+
                 $renewalId = (int) DB::table('onenew_ai_renewals')->insertGetId([
                     'user_id' => $lockedUser->id,
                     'trade_no' => null,
@@ -109,6 +129,9 @@ final class AiRenewalService
                     'payment_time_at' => $paymentTime->timestamp,
                     'amount_cents' => $amountCents,
                     'expected_amount_cents' => $expectedCents,
+                    'discount_id' => $lockedDiscount['id'] ?? null,
+                    'discount_code' => $lockedDiscount['code'] ?? null,
+                    'discount_amount_cents' => $lockedDiscount['discount_cents'] ?? null,
                     'channel' => $channel,
                     'transaction_id' => $transactionId,
                     'period' => $selected['period'],
@@ -119,15 +142,28 @@ final class AiRenewalService
                     'created_at' => time(),
                 ]);
 
+                if ($lockedDiscount) {
+                    DB::table(UserDiscountService::TABLE)->where('id', $lockedDiscount['id'])->update([
+                        'status' => 'pending',
+                        'used_renewal_id' => $renewalId,
+                    ]);
+                }
+
                 return [
                     'renewal_id' => $renewalId,
                     'user' => $lockedUser,
+                    'discount' => $lockedDiscount,
                 ];
             }, 3);
 
             try {
                 if (class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class)
                     && method_exists(\App\Onenew\TelegramOps\TelegramOpsService::class, 'notifyAiRenewalPendingReview')) {
+                    $tgSummary = $summary;
+                    if (!empty($pendingResult['discount'])) {
+                        $d = $pendingResult['discount'];
+                        $tgSummary = trim(($tgSummary ? $tgSummary . ' | ' : '') . "折扣码 {$d['code']}（{$d['label']}）");
+                    }
                     \App\Onenew\TelegramOps\TelegramOpsService::notifyAiRenewalPendingReview(
                         $pendingResult['renewal_id'],
                         $pendingResult['user'],
@@ -138,7 +174,7 @@ final class AiRenewalService
                         $paymentTime->format('Y-m-d H:i:s'),
                         $channel,
                         $transactionId,
-                        $summary
+                        $tgSummary ?: null
                     );
                 }
             } catch (\Throwable) {
@@ -153,6 +189,8 @@ final class AiRenewalService
                     'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),
                     'amount_cents' => $amountCents,
                     'expected_amount_cents' => $expectedCents,
+                    'discount_code' => $pendingResult['discount']['code'] ?? null,
+                    'discount_amount_cents' => $pendingResult['discount']['discount_cents'] ?? null,
                     'channel' => $channel,
                     'transaction_id' => $transactionId,
                     'period' => $selected['period'],
@@ -164,7 +202,7 @@ final class AiRenewalService
             ];
         }
 
-        return DB::transaction(function () use ($user, $plan, $selected, $amountCents, $expectedCents, $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary) {
+        return DB::transaction(function () use ($user, $plan, $selected, $amountCents, $basePriceCents, $expectedCents, $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary, $cleanDiscountCode) {
             $lockedUser = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
 
             abort_if(
@@ -178,10 +216,25 @@ final class AiRenewalService
                 '该笔付款记录已用于续期，请勿重复提交'
             );
 
-            $callbackNo = 'ai-screenshot:' . substr($paymentFingerprint, 0, 16);
-            $order = $this->applyRenewal($lockedUser, $plan, $selected['period'], $selected['months'], $amountCents, $callbackNo);
+            $lockedDiscount = $cleanDiscountCode !== ''
+                ? app(UserDiscountService::class)->validateForUser($lockedUser, $cleanDiscountCode, $basePriceCents, true)
+                : null;
+            $discountCents = (int) ($lockedDiscount['discount_cents'] ?? 0);
 
-            DB::table('onenew_ai_renewals')->insert([
+            $callbackNo = 'ai-screenshot:' . substr($paymentFingerprint, 0, 16);
+            $order = $this->applyRenewal(
+                $lockedUser,
+                $plan,
+                $selected['period'],
+                $selected['months'],
+                $amountCents,
+                $callbackNo,
+                $lockedDiscount !== null,
+                $discountCents
+            );
+
+            $now = time();
+            $renewalId = (int) DB::table('onenew_ai_renewals')->insertGetId([
                 'user_id' => $lockedUser->id,
                 'trade_no' => $order->trade_no,
                 'image_sha256' => $imageSha256,
@@ -190,14 +243,26 @@ final class AiRenewalService
                 'payment_time_at' => $paymentTime->timestamp,
                 'amount_cents' => $amountCents,
                 'expected_amount_cents' => $expectedCents,
+                'discount_id' => $lockedDiscount['id'] ?? null,
+                'discount_code' => $lockedDiscount['code'] ?? null,
+                'discount_amount_cents' => $lockedDiscount['discount_cents'] ?? null,
                 'channel' => $channel,
                 'transaction_id' => $transactionId,
                 'period' => $selected['period'],
                 'months' => $selected['months'],
                 'status' => 'approved',
                 'ai_summary' => $summary,
-                'created_at' => time(),
+                'created_at' => $now,
             ]);
+
+            if ($lockedDiscount) {
+                DB::table(UserDiscountService::TABLE)->where('id', $lockedDiscount['id'])->update([
+                    'status' => 'used',
+                    'used_at' => $now,
+                    'used_trade_no' => $order->trade_no,
+                    'used_renewal_id' => $renewalId,
+                ]);
+            }
 
             $lockedUser->refresh();
             $loadedOrder = $order->load('plan');
@@ -223,6 +288,8 @@ final class AiRenewalService
                     'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),
                     'amount_cents' => $amountCents,
                     'expected_amount_cents' => $expectedCents,
+                    'discount_code' => $lockedDiscount['code'] ?? null,
+                    'discount_amount_cents' => $lockedDiscount['discount_cents'] ?? null,
                     'channel' => $channel,
                     'transaction_id' => $transactionId,
                     'period' => $selected['period'],
@@ -252,6 +319,12 @@ final class AiRenewalService
                     'reviewed_by' => $adminUserId,
                     'reviewed_at' => $now,
                 ]);
+                if (!empty($row->discount_id)) {
+                    DB::table(UserDiscountService::TABLE)
+                        ->where('id', (int) $row->discount_id)
+                        ->where('status', 'pending')
+                        ->update(['status' => 'unused', 'used_renewal_id' => null]);
+                }
                 return ['ok' => true, 'status' => 'rejected', 'row' => $row];
             }
 
@@ -273,7 +346,8 @@ final class AiRenewalService
                 $months,
                 (int) $row->amount_cents,
                 $callbackNo,
-                true
+                true,
+                (int) ($row->discount_amount_cents ?? 0)
             );
 
             DB::table('onenew_ai_renewals')->where('id', $renewalId)->update([
@@ -282,6 +356,17 @@ final class AiRenewalService
                 'reviewed_by' => $adminUserId,
                 'reviewed_at' => $now,
             ]);
+
+            if (!empty($row->discount_id)) {
+                DB::table(UserDiscountService::TABLE)
+                    ->where('id', (int) $row->discount_id)
+                    ->update([
+                        'status' => 'used',
+                        'used_at' => $now,
+                        'used_trade_no' => $order->trade_no,
+                        'used_renewal_id' => $renewalId,
+                    ]);
+            }
 
             $lockedUser->refresh();
             return [
@@ -301,14 +386,15 @@ final class AiRenewalService
         ?int $customMonths,
         int $amountCents,
         string $callbackNo,
-        bool $isManualReview = false
+        bool $overrideAmount = false,
+        int $discountCents = 0
     ): Order {
         if ($customMonths !== null) {
-            return $this->applyCustomMonthsRenewal($lockedUser, $plan, $customMonths, $amountCents, $callbackNo);
+            return $this->applyCustomMonthsRenewal($lockedUser, $plan, $customMonths, $amountCents, $callbackNo, $discountCents);
         }
 
         $pending = Order::where('user_id', $lockedUser->id)->where('status', Order::STATUS_PENDING)->first();
-        if ($pending && !$isManualReview) {
+        if ($pending && !$overrideAmount) {
             abort_unless(
                 (int) $pending->plan_id === (int) $plan->id
                     && $pending->period === $period
@@ -326,8 +412,11 @@ final class AiRenewalService
                 $orderPlan = clone $plan;
                 $orderPlan->show = true;
                 $order = OrderService::createFromRequest($lockedUser, $orderPlan, $period);
-                if ($isManualReview && (int) $order->total_amount !== $amountCents) {
+                if ($overrideAmount) {
                     $order->total_amount = $amountCents;
+                    if ($discountCents > 0) {
+                        $order->discount_amount = $discountCents;
+                    }
                     $order->save();
                 }
             } finally {
@@ -348,7 +437,8 @@ final class AiRenewalService
         Plan $plan,
         int $months,
         int $amountCents,
-        string $callbackNo
+        string $callbackNo,
+        int $discountCents = 0
     ): Order {
         $now = time();
         $isRenewal = ($lockedUser->expired_at === null || (int) $lockedUser->expired_at > $now)
@@ -360,6 +450,9 @@ final class AiRenewalService
         $order->period = "custom_{$months}m";
         $order->trade_no = Helper::generateOrderNo();
         $order->total_amount = $amountCents;
+        if ($discountCents > 0) {
+            $order->discount_amount = $discountCents;
+        }
         $order->type = $isRenewal ? Order::TYPE_RENEWAL : Order::TYPE_NEW_PURCHASE;
         $order->status = Order::STATUS_COMPLETED;
         $order->callback_no = $callbackNo;
@@ -476,9 +569,9 @@ final class AiRenewalService
         return null;
     }
 
-    private function resolveTargetPeriod(array $periods, int $amountCents, ?string $requestedPeriod, ?int $customMonths): array
+    public function resolveExplicitPeriod(array $periods, string $requestedPeriod, ?int $customMonths): array
     {
-        $requested = trim((string) ($requestedPeriod ?? ''));
+        $requested = trim($requestedPeriod);
         $monthly = null;
         foreach ($periods as $p) {
             if (($p['period'] ?? '') === 'monthly' && (int) ($p['price_cents'] ?? 0) > 0) {
@@ -503,13 +596,27 @@ final class AiRenewalService
             ];
         }
 
-        if ($requested !== '' && $requested !== 'auto') {
-            foreach ($periods as $p) {
-                if ($p['period'] === $requested && (int) ($p['price_cents'] ?? 0) > 0) {
-                    return $p + ['months' => null];
-                }
+        foreach ($periods as $p) {
+            if ($p['period'] === $requested && (int) ($p['price_cents'] ?? 0) > 0) {
+                return $p + ['months' => null];
             }
-            abort(422, '所选续期周期不可用');
+        }
+        abort(422, '所选续期周期不可用');
+    }
+
+    private function resolveTargetPeriod(array $periods, int $amountCents, ?string $requestedPeriod, ?int $customMonths): array
+    {
+        $requested = trim((string) ($requestedPeriod ?? ''));
+        if ($requested === 'custom_months' || $customMonths !== null || ($requested !== '' && $requested !== 'auto')) {
+            return $this->resolveExplicitPeriod($periods, $requested, $customMonths);
+        }
+
+        $monthly = null;
+        foreach ($periods as $p) {
+            if (($p['period'] ?? '') === 'monthly' && (int) ($p['price_cents'] ?? 0) > 0) {
+                $monthly = $p;
+                break;
+            }
         }
 
         $matches = array_values(array_filter(

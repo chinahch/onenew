@@ -166,6 +166,8 @@ final class PortalController extends Controller
                 'payment_time_beijing' => $r->payment_time_beijing,
                 'amount_cents' => (int) $r->amount_cents,
                 'expected_amount_cents' => isset($r->expected_amount_cents) && $r->expected_amount_cents !== null ? (int) $r->expected_amount_cents : null,
+                'discount_code' => $r->discount_code ?? null,
+                'discount_amount_cents' => isset($r->discount_amount_cents) && $r->discount_amount_cents !== null ? (int) $r->discount_amount_cents : null,
                 'channel' => $r->channel,
                 'transaction_id' => $r->transaction_id,
                 'period' => $r->period,
@@ -184,19 +186,53 @@ final class PortalController extends Controller
         ]);
     }
 
+    public function previewDiscount(Request $request)
+    {
+        $input = $request->validate([
+            'code' => 'required|string|max:32',
+            'period' => 'required|string|max:32',
+            'months' => 'nullable|integer|min:1|max:36',
+        ]);
+        $user = $request->user();
+        $plan = $user->plan;
+        abort_unless($plan && $user->expired_at !== null && $plan->renew, 422, '当前套餐不支持续期');
+
+        $selected = app(AiRenewalService::class)->resolveExplicitPeriod(
+            PortalData::plan($plan)['periods'],
+            (string) $input['period'],
+            isset($input['months']) ? (int) $input['months'] : null
+        );
+        $discount = app(UserDiscountService::class)->validateForUser(
+            $user,
+            (string) $input['code'],
+            (int) $selected['price_cents'],
+            false
+        );
+
+        return response()->json($discount + [
+            'period' => $selected['period'],
+            'period_label' => $selected['period_label'],
+            'months' => $selected['months'],
+        ]);
+    }
+
     public function aiRenew(Request $request)
     {
         $input = $request->validate([
             'image' => 'required|string|max:8000000',
             'period' => 'nullable|string|max:32',
             'months' => 'nullable|integer|min:1|max:36',
+            'discount_code' => 'nullable|string|max:32',
         ]);
         return response()->json(
             app(AiRenewalService::class)->process(
                 $request->user(),
                 $input['image'],
                 $input['period'] ?? null,
-                isset($input['months']) ? (int) $input['months'] : null
+                isset($input['months']) ? (int) $input['months'] : null,
+                isset($input['discount_code']) && trim((string) $input['discount_code']) !== ''
+                    ? (string) $input['discount_code']
+                    : null
             )
         );
     }
