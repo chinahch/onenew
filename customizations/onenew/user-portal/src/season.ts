@@ -2,16 +2,16 @@ export const seasons=['spring','summer','autumn','winter'] as const
 export type Season=typeof seasons[number]
 export const seasonLabels:Record<Season,string>={spring:'春 · 春芽',summer:'夏 · 晴夏',autumn:'秋 · 暖秋',winter:'冬 · 霜雪'}
 export const seasonIdentity:Record<Season,{name:string;english:string;welcome:string;intro:string}>={
- spring:{name:'春芽',english:'FRESH SPRING',welcome:'欢迎回来，开启清新的一天',intro:'少一点繁琐，多一点恰到好处的新意。'},
- summer:{name:'晴夏',english:'CLEAR SUMMER',welcome:'欢迎回来，开启清爽的一天',intro:'少一点繁琐，多一点轻松自在的清爽。'},
- autumn:{name:'暖秋',english:'WARM AUTUMN',welcome:'欢迎回来，开启温暖的一天',intro:'少一点繁琐，多一点刚刚好的温度。'},
- winter:{name:'霜雪',english:'QUIET WINTER',welcome:'欢迎回来，开启宁静的一天',intro:'少一点繁琐，多一点从容安心的宁静。'},
+ spring:{name:'雾颂晚舟',english:'FRESH SPRING',welcome:'欢迎回来，开启清新的一天',intro:'少一点繁琐，多一点恰到好处的新意。'},
+ summer:{name:'雾颂晚舟',english:'CLEAR SUMMER',welcome:'欢迎回来，开启清爽的一天',intro:'少一点繁琐，多一点轻松自在的清爽。'},
+ autumn:{name:'雾颂晚舟',english:'WARM AUTUMN',welcome:'欢迎回来，开启温暖的一天',intro:'少一点繁琐，多一点刚刚好的温度。'},
+ winter:{name:'雾颂晚舟',english:'QUIET WINTER',welcome:'欢迎回来，开启宁静的一天',intro:'少一点繁琐，多一点从容安心的宁静。'},
 }
 export const seasonCopy:Record<Season,{tagline:string;badge:string;footer:string}>={
- spring:{tagline:'让连接，多一点生机。',badge:'春芽 · 生长 · 每一天',footer:'春芽 · 让连接多一点生机'},
- summer:{tagline:'让连接，多一点清爽。',badge:'晴空 · 畅快 · 每一天',footer:'晴夏 · 让连接多一点清爽'},
- autumn:{tagline:'让连接，多一点温度。',badge:'订阅 · 能量 · 每一天',footer:'暖秋 · 让连接多一点温度'},
- winter:{tagline:'让连接，多一点宁静。',badge:'霜雪 · 安心 · 每一天',footer:'霜雪 · 让连接多一点宁静'},
+ spring:{tagline:'让连接，多一点生机。',badge:'春芽 · 生长 · 每一天',footer:'雾颂晚舟 · 让连接多一点生机'},
+ summer:{tagline:'让连接，多一点清爽。',badge:'晴空 · 畅快 · 每一天',footer:'雾颂晚舟 · 让连接多一点清爽'},
+ autumn:{tagline:'让连接，多一点温度。',badge:'订阅 · 能量 · 每一天',footer:'雾颂晚舟 · 让连接多一点温度'},
+ winter:{tagline:'让连接，多一点宁静。',badge:'霜雪 · 安心 · 每一天',footer:'雾颂晚舟 · 让连接多一点宁静'},
 }
 export const seasonKey='onenew-season'
 export function seasonMetadata(season:Season,base:string){
