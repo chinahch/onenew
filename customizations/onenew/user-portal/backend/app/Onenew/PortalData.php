@@ -13,6 +13,14 @@ final class PortalData
 
     public static function period(string $period): array
     {
+        if (preg_match('/^custom_(\d+)m$/', $period, $m)) {
+            $months = (int) $m[1];
+            return [
+                'period' => $period,
+                'period_label' => "自定义 {$months} 个月",
+                'duration_days' => $months * 30,
+            ];
+        }
         $period = \App\Services\PlanService::getPeriodKey($period);
         $periods = \App\Models\Plan::getAvailablePeriods();
         return ['period' => $period, 'period_label' => $periods[$period]['name'] ?? $period,

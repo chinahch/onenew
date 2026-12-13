@@ -2,8 +2,13 @@
 namespace App\Onenew;
 
 use App\Models\Order;
+use App\Models\Plan;
+use App\Models\TrafficResetLog;
 use App\Models\User;
 use App\Services\OrderService;
+use App\Services\TrafficResetService;
+use App\Utils\Helper;
+use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Crypt;
@@ -15,6 +20,8 @@ final class AiRenewalService
     private const MAX_IMAGE_BYTES = 5242880;
     private const WINDOW_SECONDS = 1800;
     private const FUTURE_SKEW_SECONDS = 120;
+    private const MIN_CUSTOM_MONTHS = 1;
+    private const MAX_CUSTOM_MONTHS = 36;
 
     public function isConfigured(): bool
     {
@@ -22,7 +29,7 @@ final class AiRenewalService
         return $cfg && (int) ($cfg->enabled ?? 0) === 1 && !empty($cfg->endpoint) && !empty($cfg->model) && !empty($cfg->encrypted_key);
     }
 
-    public function process(User $user, string $dataUrl, ?string $requestedPeriod = null): array
+    public function process(User $user, string $dataUrl, ?string $requestedPeriod = null, ?int $customMonths = null): array
     {
         [$imageSha256, $normalizedUrl] = $this->validateImage($dataUrl);
         $plan = $user->plan;
@@ -61,7 +68,7 @@ final class AiRenewalService
         $amountCents = (int) round((float) $amountYuan * 100);
         abort_unless($amountCents > 0, 422, '付款金额无效');
 
-        $selected = $this->matchPeriod(PortalData::plan($plan)['periods'], $amountCents, $requestedPeriod);
+        $selected = $this->resolveTargetPeriod(PortalData::plan($plan)['periods'], $amountCents, $requestedPeriod, $customMonths);
         $channel = $this->normalizeChannel((string) ($extracted['channel'] ?? 'other'));
         $transactionId = $this->normalizeTxId($extracted['transaction_id'] ?? null);
         $paymentFingerprint = $transactionId !== null
@@ -69,8 +76,95 @@ final class AiRenewalService
             : hash('sha256', 'slot:' . $paymentTime->format('Y-m-d H:i') . '|' . $amountCents . '|' . $channel);
 
         $summary = mb_substr(trim((string) ($extracted['summary'] ?? '')), 0, 250) ?: null;
+        $expectedCents = (int) $selected['price_cents'];
+        $amountMismatch = $amountCents !== $expectedCents;
 
-        return DB::transaction(function () use ($user, $plan, $selected, $amountCents, $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary) {
+        if ($amountMismatch) {
+            $mismatchReason = '识别金额 ¥' . number_format($amountCents / 100, 2, '.', '')
+                . ' 与所选周期（' . $selected['period_label'] . '）预计金额 ¥' . number_format($expectedCents / 100, 2, '.', '') . ' 不一致';
+
+            $pendingResult = DB::transaction(function () use (
+                $user, $selected, $amountCents, $expectedCents, $mismatchReason,
+                $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary
+            ) {
+                $lockedUser = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+
+                abort_if(
+                    DB::table('onenew_ai_renewals')->where('image_sha256', $imageSha256)->exists(),
+                    409,
+                    '该付款截图已使用过，请勿重复提交'
+                );
+                abort_if(
+                    DB::table('onenew_ai_renewals')->where('payment_fingerprint', $paymentFingerprint)->exists(),
+                    409,
+                    '该笔付款记录已用于续期，请勿重复提交'
+                );
+
+                $renewalId = (int) DB::table('onenew_ai_renewals')->insertGetId([
+                    'user_id' => $lockedUser->id,
+                    'trade_no' => null,
+                    'image_sha256' => $imageSha256,
+                    'payment_fingerprint' => $paymentFingerprint,
+                    'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),
+                    'payment_time_at' => $paymentTime->timestamp,
+                    'amount_cents' => $amountCents,
+                    'expected_amount_cents' => $expectedCents,
+                    'channel' => $channel,
+                    'transaction_id' => $transactionId,
+                    'period' => $selected['period'],
+                    'months' => $selected['months'],
+                    'status' => 'pending_review',
+                    'ai_summary' => $summary,
+                    'mismatch_reason' => $mismatchReason,
+                    'created_at' => time(),
+                ]);
+
+                return [
+                    'renewal_id' => $renewalId,
+                    'user' => $lockedUser,
+                ];
+            }, 3);
+
+            try {
+                if (class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class)
+                    && method_exists(\App\Onenew\TelegramOps\TelegramOpsService::class, 'notifyAiRenewalPendingReview')) {
+                    \App\Onenew\TelegramOps\TelegramOpsService::notifyAiRenewalPendingReview(
+                        $pendingResult['renewal_id'],
+                        $pendingResult['user'],
+                        (string) ($plan->name ?? ('套餐 #' . $plan->id)),
+                        $selected['period_label'],
+                        $amountCents,
+                        $expectedCents,
+                        $paymentTime->format('Y-m-d H:i:s'),
+                        $channel,
+                        $transactionId,
+                        $summary
+                    );
+                }
+            } catch (\Throwable) {
+            }
+
+            return [
+                'status' => 'pending_review',
+                'renewal_id' => $pendingResult['renewal_id'],
+                'message' => $mismatchReason . '，已提交管理员人工确认，请耐心等待。',
+                'expires_at' => PortalData::iso($pendingResult['user']->expired_at),
+                'recognition' => [
+                    'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),
+                    'amount_cents' => $amountCents,
+                    'expected_amount_cents' => $expectedCents,
+                    'channel' => $channel,
+                    'transaction_id' => $transactionId,
+                    'period' => $selected['period'],
+                    'period_label' => $selected['period_label'],
+                    'months' => $selected['months'],
+                    'summary' => $summary,
+                    'mismatch_reason' => $mismatchReason,
+                ],
+            ];
+        }
+
+        return DB::transaction(function () use ($user, $plan, $selected, $amountCents, $expectedCents, $imageSha256, $paymentFingerprint, $paymentTime, $channel, $transactionId, $summary) {
             $lockedUser = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
 
             abort_if(
@@ -84,36 +178,8 @@ final class AiRenewalService
                 '该笔付款记录已用于续期，请勿重复提交'
             );
 
-            $pending = Order::where('user_id', $lockedUser->id)->where('status', Order::STATUS_PENDING)->first();
-            if ($pending) {
-                abort_unless(
-                    (int) $pending->plan_id === (int) $plan->id
-                        && $pending->period === $selected['period']
-                        && (int) $pending->total_amount === $amountCents,
-                    409,
-                    '已有待支付或金额不一致的订单，请先在套餐续期页面取消后再试'
-                );
-                $order = $pending;
-            } else {
-                $hasTg = class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class);
-                if ($hasTg) {
-                    \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = true;
-                }
-                try {
-                    $orderPlan = clone $plan;
-                    $orderPlan->show = true;
-                    $order = OrderService::createFromRequest($lockedUser, $orderPlan, $selected['period']);
-                } finally {
-                    if ($hasTg) {
-                        \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = false;
-                    }
-                }
-            }
-
             $callbackNo = 'ai-screenshot:' . substr($paymentFingerprint, 0, 16);
-            abort_unless((new OrderService($order))->paid($callbackNo), 500, '续期处理失败，请重试');
-            $order->refresh();
-            abort_unless((int) $order->status === Order::STATUS_COMPLETED, 500, '续期未生效，请重试');
+            $order = $this->applyRenewal($lockedUser, $plan, $selected['period'], $selected['months'], $amountCents, $callbackNo);
 
             DB::table('onenew_ai_renewals')->insert([
                 'user_id' => $lockedUser->id,
@@ -123,9 +189,11 @@ final class AiRenewalService
                 'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),
                 'payment_time_at' => $paymentTime->timestamp,
                 'amount_cents' => $amountCents,
+                'expected_amount_cents' => $expectedCents,
                 'channel' => $channel,
                 'transaction_id' => $transactionId,
                 'period' => $selected['period'],
+                'months' => $selected['months'],
                 'status' => 'approved',
                 'ai_summary' => $summary,
                 'created_at' => time(),
@@ -148,19 +216,171 @@ final class AiRenewalService
             }
 
             return [
+                'status' => 'approved',
                 'order' => PortalData::order($loadedOrder),
                 'expires_at' => PortalData::iso($lockedUser->expired_at),
                 'recognition' => [
                     'payment_time_beijing' => $paymentTime->format('Y-m-d H:i:s'),
                     'amount_cents' => $amountCents,
+                    'expected_amount_cents' => $expectedCents,
                     'channel' => $channel,
                     'transaction_id' => $transactionId,
                     'period' => $selected['period'],
                     'period_label' => $selected['period_label'],
+                    'months' => $selected['months'],
                     'summary' => $summary,
                 ],
             ];
         }, 3);
+    }
+
+    public function reviewPending(int $renewalId, bool $approve, int $adminUserId): array
+    {
+        return DB::transaction(function () use ($renewalId, $approve, $adminUserId) {
+            $row = DB::table('onenew_ai_renewals')->where('id', $renewalId)->lockForUpdate()->first();
+            if (!$row) {
+                return ['ok' => false, 'msg' => '续费申请记录不存在'];
+            }
+            if ($row->status !== 'pending_review') {
+                return ['ok' => false, 'msg' => '该申请已处理（当前状态：' . $row->status . '）', 'row' => $row];
+            }
+
+            $now = time();
+            if (!$approve) {
+                DB::table('onenew_ai_renewals')->where('id', $renewalId)->update([
+                    'status' => 'rejected',
+                    'reviewed_by' => $adminUserId,
+                    'reviewed_at' => $now,
+                ]);
+                return ['ok' => true, 'status' => 'rejected', 'row' => $row];
+            }
+
+            $lockedUser = User::whereKey((int) $row->user_id)->lockForUpdate()->first();
+            if (!$lockedUser || !$lockedUser->plan) {
+                return ['ok' => false, 'msg' => '用户或关联套餐不存在'];
+            }
+
+            $months = $row->months !== null ? (int) $row->months : null;
+            if ($months === null && preg_match('/^custom_(\d+)m$/', (string) $row->period, $m)) {
+                $months = (int) $m[1];
+            }
+
+            $callbackNo = 'ai-manual:' . substr((string) $row->payment_fingerprint, 0, 16);
+            $order = $this->applyRenewal(
+                $lockedUser,
+                $lockedUser->plan,
+                (string) $row->period,
+                $months,
+                (int) $row->amount_cents,
+                $callbackNo,
+                true
+            );
+
+            DB::table('onenew_ai_renewals')->where('id', $renewalId)->update([
+                'status' => 'approved',
+                'trade_no' => $order->trade_no,
+                'reviewed_by' => $adminUserId,
+                'reviewed_at' => $now,
+            ]);
+
+            $lockedUser->refresh();
+            return [
+                'ok' => true,
+                'status' => 'approved',
+                'row' => $row,
+                'order' => $order->load('plan'),
+                'user' => $lockedUser,
+            ];
+        }, 3);
+    }
+
+    private function applyRenewal(
+        User $lockedUser,
+        Plan $plan,
+        string $period,
+        ?int $customMonths,
+        int $amountCents,
+        string $callbackNo,
+        bool $isManualReview = false
+    ): Order {
+        if ($customMonths !== null) {
+            return $this->applyCustomMonthsRenewal($lockedUser, $plan, $customMonths, $amountCents, $callbackNo);
+        }
+
+        $pending = Order::where('user_id', $lockedUser->id)->where('status', Order::STATUS_PENDING)->first();
+        if ($pending && !$isManualReview) {
+            abort_unless(
+                (int) $pending->plan_id === (int) $plan->id
+                    && $pending->period === $period
+                    && (int) $pending->total_amount === $amountCents,
+                409,
+                '已有待支付或金额不一致的订单，请先在套餐续期页面取消后再试'
+            );
+            $order = $pending;
+        } else {
+            $hasTg = class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class);
+            if ($hasTg) {
+                \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = true;
+            }
+            try {
+                $orderPlan = clone $plan;
+                $orderPlan->show = true;
+                $order = OrderService::createFromRequest($lockedUser, $orderPlan, $period);
+                if ($isManualReview && (int) $order->total_amount !== $amountCents) {
+                    $order->total_amount = $amountCents;
+                    $order->save();
+                }
+            } finally {
+                if ($hasTg) {
+                    \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = false;
+                }
+            }
+        }
+
+        abort_unless((new OrderService($order))->paid($callbackNo), 500, '续期处理失败，请重试');
+        $order->refresh();
+        abort_unless((int) $order->status === Order::STATUS_COMPLETED, 500, '续期未生效，请重试');
+        return $order;
+    }
+
+    private function applyCustomMonthsRenewal(
+        User $lockedUser,
+        Plan $plan,
+        int $months,
+        int $amountCents,
+        string $callbackNo
+    ): Order {
+        $now = time();
+        $isRenewal = ($lockedUser->expired_at === null || (int) $lockedUser->expired_at > $now)
+            && (int) $lockedUser->plan_id === (int) $plan->id;
+
+        $order = new Order();
+        $order->user_id = $lockedUser->id;
+        $order->plan_id = $plan->id;
+        $order->period = "custom_{$months}m";
+        $order->trade_no = Helper::generateOrderNo();
+        $order->total_amount = $amountCents;
+        $order->type = $isRenewal ? Order::TYPE_RENEWAL : Order::TYPE_NEW_PURCHASE;
+        $order->status = Order::STATUS_COMPLETED;
+        $order->callback_no = $callbackNo;
+        $order->paid_at = $now;
+        $order->save();
+
+        $lockedUser->transfer_enable = $plan->transfer_enable * 1073741824;
+        if ($lockedUser->expired_at === null || !$isRenewal) {
+            app(TrafficResetService::class)->performReset($lockedUser, TrafficResetLog::SOURCE_ORDER);
+        }
+        $lockedUser->plan_id = $plan->id;
+        $lockedUser->group_id = $plan->group_id;
+        $baseTs = ($lockedUser->expired_at !== null && (int) $lockedUser->expired_at > $now)
+            ? (int) $lockedUser->expired_at
+            : $now;
+        $lockedUser->expired_at = Carbon::createFromTimestamp($baseTs)->addMonths($months)->timestamp;
+        $lockedUser->speed_limit = $plan->speed_limit;
+        $lockedUser->device_limit = $plan->device_limit;
+        $lockedUser->save();
+
+        return $order;
     }
 
     private function validateImage(string $dataUrl): array
@@ -256,18 +476,37 @@ final class AiRenewalService
         return null;
     }
 
-    private function matchPeriod(array $periods, int $amountCents, ?string $requestedPeriod): array
+    private function resolveTargetPeriod(array $periods, int $amountCents, ?string $requestedPeriod, ?int $customMonths): array
     {
         $requested = trim((string) ($requestedPeriod ?? ''));
+        $monthly = null;
+        foreach ($periods as $p) {
+            if (($p['period'] ?? '') === 'monthly' && (int) ($p['price_cents'] ?? 0) > 0) {
+                $monthly = $p;
+                break;
+            }
+        }
+
+        if ($requested === 'custom_months' || $customMonths !== null) {
+            abort_unless($monthly !== null, 422, '当前套餐未配置月付价格，暂不支持自定义月数');
+            $months = (int) ($customMonths ?? 0);
+            abort_unless(
+                $months >= self::MIN_CUSTOM_MONTHS && $months <= self::MAX_CUSTOM_MONTHS,
+                422,
+                '自定义续费月数需在 ' . self::MIN_CUSTOM_MONTHS . ' 到 ' . self::MAX_CUSTOM_MONTHS . ' 个月之间'
+            );
+            return [
+                'period' => "custom_{$months}m",
+                'period_label' => "自定义 {$months} 个月",
+                'price_cents' => (int) $monthly['price_cents'] * $months,
+                'months' => $months,
+            ];
+        }
+
         if ($requested !== '' && $requested !== 'auto') {
             foreach ($periods as $p) {
-                if ($p['period'] === $requested) {
-                    abort_unless(
-                        (int) $p['price_cents'] > 0 && (int) $p['price_cents'] === $amountCents,
-                        422,
-                        '识别到的金额（¥' . number_format($amountCents / 100, 2, '.', '') . '）与所选周期价格（¥' . number_format(((int) $p['price_cents']) / 100, 2, '.', '') . '）不一致'
-                    );
-                    return $p;
+                if ($p['period'] === $requested && (int) ($p['price_cents'] ?? 0) > 0) {
+                    return $p + ['months' => null];
                 }
             }
             abort(422, '所选续期周期不可用');
@@ -278,9 +517,27 @@ final class AiRenewalService
             fn(array $p) => (int) $p['price_cents'] > 0 && (int) $p['price_cents'] === $amountCents
         ));
 
-        abort_if(count($matches) === 0, 422, '识别到的金额（¥' . number_format($amountCents / 100, 2, '.', '') . '）与当前套餐续期价格不匹配');
+        if (count($matches) === 1) {
+            return $matches[0] + ['months' => null];
+        }
         abort_if(count($matches) > 1, 422, '当前套餐存在多个相同价格的周期，请先选择续期周期后再上传截图');
-        return $matches[0];
+
+        if ($monthly !== null) {
+            $unit = (int) $monthly['price_cents'];
+            if ($unit > 0 && $amountCents % $unit === 0) {
+                $months = intdiv($amountCents, $unit);
+                if ($months >= self::MIN_CUSTOM_MONTHS && $months <= self::MAX_CUSTOM_MONTHS) {
+                    return [
+                        'period' => "custom_{$months}m",
+                        'period_label' => "自定义 {$months} 个月",
+                        'price_cents' => $amountCents,
+                        'months' => $months,
+                    ];
+                }
+            }
+        }
+
+        abort(422, '识别到的金额（¥' . number_format($amountCents / 100, 2, '.', '') . '）与当前套餐续期价格不匹配；如需按特定周期或自定义月数转管理员人工确认，请先选择续期周期或「自定义月数」后再提交');
     }
 
     private function normalizeChannel(string $channel): string

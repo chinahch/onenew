@@ -176,19 +176,68 @@ final class TelegramOpsService
         };
         $tradeNo = self::escapeHtml((string) $order->trade_no);
         $timeText = self::escapeHtml($paymentTimeBeijing);
+        $periodLabel = class_exists(\App\Onenew\PortalData::class)
+            ? self::escapeHtml((string) (\App\Onenew\PortalData::period((string) $order->period)['period_label'] ?? $order->period))
+            : self::escapeHtml((string) $order->period);
         $expiryText = $user->expired_at
             ? date('Y-m-d H:i:s', (int) $user->expired_at)
             : '不限';
         $html = "🤖 <b>AI 自助续费成功</b>\n"
             . "━━━━━━━━━━━━━━━━\n"
             . "👤 用户：<code>{$email}</code>\n"
-            . "📦 套餐：{$planName}\n"
+            . "📦 套餐：{$planName}（{$periodLabel}）\n"
             . "💵 金额：<b>¥{$amount}</b>（{$channelText}）\n"
             . "🕒 北京时间：<code>{$timeText}</code>\n"
             . ($transactionId ? "🔢 交易单号：<code>" . self::escapeHtml($transactionId) . "</code>\n" : '')
             . "🧾 订单号：<code>{$tradeNo}</code>\n"
             . "📅 最新到期：<code>{$expiryText}</code>";
         self::sendAdminHtml($html);
+    }
+
+    public static function notifyAiRenewalPendingReview(
+        int $renewalId,
+        User $user,
+        string $planName,
+        string $periodLabel,
+        int $amountCents,
+        int $expectedCents,
+        string $paymentTimeBeijing,
+        string $channel,
+        ?string $transactionId = null,
+        ?string $summary = null
+    ): void {
+        if (!self::enabled()) {
+            return;
+        }
+        $email = self::escapeHtml((string) $user->email);
+        $planEsc = self::escapeHtml($planName);
+        $periodEsc = self::escapeHtml($periodLabel);
+        $paid = number_format($amountCents / 100, 2, '.', '');
+        $expected = number_format($expectedCents / 100, 2, '.', '');
+        $channelText = match ($channel) {
+            'wechat' => '微信支付',
+            'alipay' => '支付宝',
+            'bank' => '银行转账',
+            default => '其他渠道',
+        };
+        $timeText = self::escapeHtml($paymentTimeBeijing);
+        $html = "⚠️ <b>AI 续费金额不匹配 · 待人工确认</b>\n"
+            . "━━━━━━━━━━━━━━━━\n"
+            . "👤 用户：<code>{$email}</code>\n"
+            . "📦 套餐：{$planEsc}（{$periodEsc}）\n"
+            . "💵 实付金额：<b>¥{$paid}</b>（{$channelText}）\n"
+            . "🏷️ 预计金额：<code>¥{$expected}</code>\n"
+            . "🕒 北京时间：<code>{$timeText}</code>\n"
+            . ($transactionId ? "🔢 交易单号：<code>" . self::escapeHtml($transactionId) . "</code>\n" : '')
+            . ($summary ? "📝 AI 摘要：" . self::escapeHtml($summary) . "\n" : '')
+            . "🆔 审核单号：<code>#{$renewalId}</code>";
+        $keyboard = [
+            'inline_keyboard' => [[
+                ['text' => '✅ 确认收款并续期', 'callback_data' => 'ar:a:' . $renewalId],
+                ['text' => '❌ 拒绝申请', 'callback_data' => 'ar:r:' . $renewalId],
+            ]],
+        ];
+        self::sendAdminHtml($html, $keyboard);
     }
 
     public static function handleCallbackQuery(array $callback): bool
@@ -201,6 +250,10 @@ final class TelegramOpsService
 
         if (preg_match('/^od:(p|c):([A-Za-z0-9_-]{6,55})$/', $data, $om)) {
             return self::handleOrderCallback($om[1], $om[2], $callbackId, $fromId, $chatId, $messageId);
+        }
+
+        if (preg_match('/^ar:(a|r):(\d+)$/', $data, $am)) {
+            return self::handleAiRenewalCallback($am[1], (int) $am[2], $callbackId, $fromId, $chatId, $messageId);
         }
 
         if (!preg_match('/^en:(a|r):([0-9a-f-]{36})$/', $data, $m)) {
@@ -307,6 +360,78 @@ final class TelegramOpsService
                     . "🔋 申请能量：<b>{$amount}</b>\n"
                     . 'ℹ️ 状态：' . self::escapeHtml((string) $result['msg']);
             }
+            self::apiCall('editMessageText', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId,
+                'text' => $html,
+                'parse_mode' => 'HTML',
+            ]);
+        }
+
+        return true;
+    }
+
+    private static function handleAiRenewalCallback(string $op, int $renewalId, string $callbackId, int $fromId, int $chatId, int $messageId): bool
+    {
+        $admin = $fromId > 0
+            ? User::where('telegram_id', $fromId)->where('is_admin', 1)->first()
+            : null;
+        if (!$admin) {
+            if ($callbackId !== '') {
+                self::apiCall('answerCallbackQuery', [
+                    'callback_query_id' => $callbackId,
+                    'text' => '仅绑定了管理员账号的 Telegram 可执行审核',
+                    'show_alert' => true,
+                ]);
+            }
+            return true;
+        }
+
+        $approve = $op === 'a';
+        try {
+            $result = app(\App\Onenew\AiRenewalService::class)->reviewPending($renewalId, $approve, (int) $admin->id);
+        } catch (\Throwable $e) {
+            Log::error('Telegram AI renewal review failed', ['renewal_id' => $renewalId, 'op' => $op, 'error' => $e->getMessage()]);
+            $result = ['ok' => false, 'msg' => '审核处理异常，请到后台检查'];
+        }
+
+        $ok = (bool) ($result['ok'] ?? false);
+        $msg = $ok
+            ? ($approve ? '已确认收款并完成续期' : '已拒绝该续费申请')
+            : (string) ($result['msg'] ?? '操作失败');
+
+        if ($callbackId !== '') {
+            self::apiCall('answerCallbackQuery', [
+                'callback_query_id' => $callbackId,
+                'text' => $msg,
+                'show_alert' => !$ok,
+            ]);
+        }
+
+        if ($ok && $chatId > 0 && $messageId > 0) {
+            $row = $result['row'] ?? null;
+            $user = $result['user'] ?? ($row ? User::find((int) $row->user_id) : null);
+            $email = self::escapeHtml((string) ($user?->email ?? ('UID #' . ($row->user_id ?? 0))));
+            $paid = number_format(((int) ($row->amount_cents ?? 0)) / 100, 2, '.', '');
+            $expected = number_format(((int) ($row->expected_amount_cents ?? 0)) / 100, 2, '.', '');
+            $periodLabel = class_exists(\App\Onenew\PortalData::class) && $row
+                ? self::escapeHtml((string) (\App\Onenew\PortalData::period((string) $row->period)['period_label'] ?? $row->period))
+                : self::escapeHtml((string) ($row->period ?? ''));
+            $adminEmail = self::escapeHtml((string) $admin->email);
+            $statusLine = $approve ? '✅ <b>已人工确认并续期</b>' : '❌ <b>已拒绝该续费申请</b>';
+            $extra = '';
+            if ($approve && !empty($result['order'])) {
+                $tradeNo = self::escapeHtml((string) $result['order']->trade_no);
+                $expiryText = $user && $user->expired_at ? date('Y-m-d H:i:s', (int) $user->expired_at) : '不限';
+                $extra = "\n🧾 订单号：<code>{$tradeNo}</code>\n📅 最新到期：<code>{$expiryText}</code>";
+            }
+            $html = "{$statusLine}\n"
+                . "━━━━━━━━━━━━━━━━\n"
+                . "👤 用户：<code>{$email}</code>\n"
+                . "📦 周期：{$periodLabel}\n"
+                . "💵 实付 / 预计：<b>¥{$paid}</b> / <code>¥{$expected}</code>\n"
+                . "🆔 审核单号：<code>#{$renewalId}</code>\n"
+                . "👮 审核人：<code>{$adminEmail}</code>{$extra}";
             self::apiCall('editMessageText', [
                 'chat_id' => $chatId,
                 'message_id' => $messageId,
