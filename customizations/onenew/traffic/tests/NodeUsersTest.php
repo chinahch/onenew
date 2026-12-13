@@ -236,6 +236,50 @@ final class NodeUsersTest extends TestCase
 
         foreach ([$n1, $n2, $n3] as $n) {
             Cache::forget(\App\Onenew\ProbeAccount::ACTIVE_USERS_PREFIX . $n->id);
+            Cache::forget(\App\Onenew\ProbeAccount::LIVE_BW_PREFIX . $n->id);
+            Cache::forget(\App\Onenew\ProbeAccount::LIVE_BW_TS_PREFIX . $n->id);
+        }
+    }
+
+    public function test_top_bandwidth_returns_top_three_users_with_nodes(): void
+    {
+        $admin = $this->user(true, 'bw-admin@example.test');
+        $regular = $this->user(false, 'bw-regular@example.test');
+        $this->getJson('/api/onenew/admin/traffic/top-bandwidth')->assertStatus(403);
+        $this->getJson('/api/onenew/admin/traffic/top-bandwidth', $this->headers($regular))->assertStatus(403);
+        $this->app['auth']->forgetGuards();
+
+        $n1 = $this->node('BW-US');
+        $n2 = $this->node('BW-HK');
+        $u1 = $this->user(false, 'top1@example.test');
+        $u2 = $this->user(false, 'top2@example.test');
+        $u3 = $this->user(false, 'top3@example.test');
+        $u4 = $this->user(false, 'top4@example.test');
+
+        \App\Onenew\ProbeAccount::recordTrafficPush($n1->id, [
+            $u1->id => [1000000, 9000000],
+            $u2->id => [500000, 4500000],
+            $u3->id => [200000, 1800000],
+            $u4->id => [100000, 100000],
+        ]);
+        \App\Onenew\ProbeAccount::recordTrafficPush($n2->id, [
+            $u1->id => [500000, 2500000],
+        ]);
+
+        $this->getJson('/api/onenew/admin/traffic/top-bandwidth?limit=3', $this->headers($admin))
+            ->assertOk()
+            ->assertJsonPath('active_users', 4)
+            ->assertJsonCount(3, 'data')
+            ->assertJsonPath('data.0.user_id', $u1->id)
+            ->assertJsonPath('data.0.nodes.0.server_id', $n1->id)
+            ->assertJsonPath('data.0.nodes.1.server_id', $n2->id)
+            ->assertJsonPath('data.1.user_id', $u2->id)
+            ->assertJsonPath('data.2.user_id', $u3->id);
+
+        foreach ([$n1, $n2] as $n) {
+            Cache::forget(\App\Onenew\ProbeAccount::ACTIVE_USERS_PREFIX . $n->id);
+            Cache::forget(\App\Onenew\ProbeAccount::LIVE_BW_PREFIX . $n->id);
+            Cache::forget(\App\Onenew\ProbeAccount::LIVE_BW_TS_PREFIX . $n->id);
         }
     }
 }
