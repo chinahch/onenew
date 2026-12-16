@@ -161,7 +161,7 @@ export function parseLink(raw,core,tag){
       protocol='shadowsocks';params(query,[]);auth=decode(auth);if(!auth.includes(':'))auth=b64(auth);const sep=auth.indexOf(':');if(sep<1||!auth.slice(sep+1))fail('SS 方法或密码为空');settings.method=auth.slice(0,sep);settings.password=auth.slice(sep+1);
       if(!['aes-128-gcm','aes-256-gcm','chacha20-ietf-poly1305','2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305'].includes(settings.method))fail('暂不支持此 Shadowsocks 加密方法');
     }else if(protocol==='vless'||protocol==='trojan'){
-      const p=params(query,[...tlsKeys,...transKeys,...(protocol==='vless'?['encryption','flow','headerType']:[]),...(core==='xray-caddy'?['peer','spx','mode','pcs','vcn']:[])]);
+      const p=params(query,[...tlsKeys,...transKeys,...(protocol==='vless'?['encryption','flow','headerType']:[]),...(core==='xray-caddy'?['peer','spx','mode','pcs','vcn']:[]),...(core==='singbox'&&protocol==='vless'?['spx']:[])]);
       // An explicit TCP "none" header is identical to the omitted default.
       // Other values require an actual transport implementation, not omission.
       if(p.headerType!==undefined&&(p.headerType!=='none'||!['tcp',...(core==='xray-caddy'?['raw']:[])].includes(p.type||'tcp')))fail('不支持的 headerType');
@@ -174,6 +174,10 @@ export function parseLink(raw,core,tag){
         stream=caddyStream(p,settings.server,protocol);
         if(settings.flow&&settings.encryption==='none'&&(stream.network!=='tcp'||stream.security==='none'))fail('Vision flow 需要 TLS/REALITY TCP 或 VLESS 原生加密');
       }else{
+        if(p.spx!==undefined){
+          if((p.security||'none')!=='reality')fail('非 REALITY 链接包含 spx 参数');
+          if(p.spx!==''&&p.spx!=='/')fail('Sing-box 不支持非默认 spx 参数');
+        }
         const tr=transport(p),t=tls(p,settings.server,protocol==='trojan');if(tr)settings.transport=tr;if(t)settings.tls=t;
         if(settings.flow&&(!t||t.insecure||tr))fail('Vision flow 需要 TLS/REALITY TCP');
       }

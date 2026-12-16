@@ -108,6 +108,15 @@ test('explicit caddy mode preserves VLESS ENC, flow and complete REALITY stream 
   assert.throws(()=>parseLink(encRealityFixture,'xray','landing'));
   assert.throws(()=>parseLink(encRealityFixture,'singbox','landing'));
 });
+test('singbox VLESS REALITY ignores default spx=/ while rejecting non-default or non-REALITY spx',()=>{
+  const baseReality='vless://00000000-0000-4000-8000-000000000001@tw6.mtf.llc:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.cht.com.tw&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=77a83cb1fa22d1de&type=tcp&headerType=none';
+  const parsed=parseLink(baseReality+'&spx=%2F','singbox','landing');
+  assert.equal(parsed.protocol,'vless');
+  assert.equal(parsed.settings.tls.reality.public_key,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+  assert.equal(parsed.settings.tls.reality.short_id,'77a83cb1fa22d1de');
+  assert.throws(()=>parseLink(baseReality+'&spx=%2Fcustom','singbox','landing'));
+  assert.throws(()=>parseLink('vless://00000000-0000-4000-8000-000000000001@tw6.mtf.llc:443?security=tls&sni=www.cht.com.tw&spx=%2F','singbox','landing'));
+});
 test('caddy mode emits Xray-native XHTTP, WS and gRPC without dropping parameters',()=>{
   const prefix='vless://00000000-0000-4000-8000-000000000001@exit.example:443?';
   assert.deepEqual(parseLink(prefix+'type=xhttp&path=%2Fedge&host=cdn.example&mode=stream-up&security=tls&sni=tls.example&fp=chrome&alpn=h2%2Chttp%2F1.1','xray-caddy','landing').stream_settings,{network:'xhttp',security:'tls',tlsSettings:{serverName:'tls.example',fingerprint:'chrome',alpn:['h2','http/1.1']},xhttpSettings:{path:'/edge',host:'cdn.example',mode:'stream-up'}});
