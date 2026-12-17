@@ -10,6 +10,8 @@ test('parseDateTimeInput and formatDateTimeInput handle full dates, slashes, dat
   assert.equal(typeof ts, 'number');
   assert.equal(formatDateTimeInput(ts), '2027-01-15 23:59:59');
   assert.equal(parseDateTimeInput('2027/01/15 23:59:59'), ts);
+  assert.equal(parseDateTimeInput('2027-01-15  23：59：59'), ts);
+  assert.equal(parseDateTimeInput('2027年01月15日 23:59:59'), ts);
   assert.equal(parseDateTimeInput('2027-01-15'), ts);
   assert.equal(parseDateTimeInput('0002-12-10 23:59:59'), null);
   assert.equal(parseDateTimeInput('2027-02-30 12:00:00'), null);

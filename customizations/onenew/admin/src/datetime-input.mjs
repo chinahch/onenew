@@ -12,11 +12,23 @@ export function formatDateTimeInput(epochSeconds) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function normalizeDateTimeText(raw) {
+  return raw
+    .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[：]/g, ':')
+    .replace(/[－—–]/g, '-')
+    .replace(/[年月]/g, '-')
+    .replace(/日/g, ' ')
+    .replace(/\u00a0/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
 export function parseDateTimeInput(raw) {
   if (typeof raw !== 'string') return null;
-  const text = raw.trim();
+  const text = normalizeDateTimeText(raw);
   if (!text) return null;
-  const match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+  const match = text.match(/^(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?:(?:\s+|T)(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?)?$/i);
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -45,31 +57,68 @@ export function parseDateTimeInput(raw) {
 /**
  * Local-draft text datetime input replacing controlled <input type="datetime-local">
  * so typing partial years/months never resets the field or jumps the cursor.
+ * When `onConfirm` and `Button` are provided, renders the confirm button together
+ * so clicking "确定" explicitly parses & commits the draft before closing.
  */
-export function SafeDateTimeInput({ react: React, Input, value, onChange, className = '' }) {
+export function SafeDateTimeInput({
+  react: React,
+  Input,
+  Button,
+  value,
+  onChange,
+  onConfirm,
+  confirmLabel = '确定',
+  className = '',
+}) {
   const h = React.createElement;
   const formatted = formatDateTimeInput(value);
   const [draft, setDraft] = React.useState(formatted);
+  const [error, setError] = React.useState('');
   const focusedRef = React.useRef(false);
+  const draftRef = React.useRef(draft);
+  draftRef.current = draft;
 
   React.useEffect(() => {
     if (!focusedRef.current) {
       setDraft(formatted);
+      setError('');
     }
   }, [formatted]);
 
-  const commit = text => {
-    const parsed = parseDateTimeInput(text);
-    if (parsed !== null) {
-      onChange?.(parsed);
-      setDraft(formatDateTimeInput(parsed));
+  const commit = (text, { revertOnError = true } = {}) => {
+    const trimmed = String(text ?? '').trim();
+    if (!trimmed) {
+      setError('');
+      if (revertOnError) setDraft(formatted);
       return true;
     }
-    setDraft(formatted);
+    const parsed = parseDateTimeInput(trimmed);
+    if (parsed !== null) {
+      setError('');
+      onChange?.(parsed);
+      const nextText = formatDateTimeInput(parsed);
+      setDraft(nextText);
+      draftRef.current = nextText;
+      return true;
+    }
+    if (revertOnError) {
+      setDraft(formatted);
+      setError('');
+    } else {
+      setError('时间格式无效，示例：2026-12-24 16:59:59');
+    }
     return false;
   };
 
-  return h(Input || 'input', {
+  const handleConfirm = () => {
+    focusedRef.current = false;
+    const ok = commit(draftRef.current, { revertOnError: false });
+    if (ok) {
+      onConfirm?.();
+    }
+  };
+
+  const inputEl = h(Input || 'input', {
     type: 'text',
     inputMode: 'numeric',
     placeholder: 'YYYY-MM-DD HH:mm:ss',
@@ -81,20 +130,61 @@ export function SafeDateTimeInput({ react: React, Input, value, onChange, classN
     onChange: event => {
       const next = event?.target?.value ?? '';
       setDraft(next);
+      draftRef.current = next;
       const parsed = parseDateTimeInput(next);
       if (parsed !== null) {
+        setError('');
         onChange?.(parsed);
       }
     },
     onBlur: event => {
       focusedRef.current = false;
-      commit(event?.target?.value ?? draft);
+      if (!onConfirm) {
+        commit(event?.target?.value ?? draftRef.current, { revertOnError: true });
+      } else {
+        const nextText = event?.target?.value ?? draftRef.current;
+        const parsed = parseDateTimeInput(nextText);
+        if (parsed !== null) {
+          setError('');
+          onChange?.(parsed);
+          setDraft(formatDateTimeInput(parsed));
+        }
+      }
     },
     onKeyDown: event => {
       if (event.key === 'Enter') {
         event.preventDefault();
-        commit(draft);
+        if (onConfirm) {
+          handleConfirm();
+        } else {
+          commit(draftRef.current, { revertOnError: true });
+        }
       }
     },
   });
+
+  if (!onConfirm) {
+    return inputEl;
+  }
+
+  return h(
+    'div',
+    { className: 'flex flex-col gap-1.5 flex-1' },
+    h(
+      'div',
+      { className: 'flex gap-2' },
+      inputEl,
+      h(
+        Button || 'button',
+        {
+          type: 'button',
+          variant: 'outline',
+          onMouseDown: event => event?.preventDefault?.(),
+          onClick: handleConfirm,
+        },
+        confirmLabel
+      )
+    ),
+    error && h('p', { role: 'alert', className: 'text-xs text-red-600' }, error)
+  );
 }
