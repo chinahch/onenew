@@ -20,6 +20,10 @@ export function patchBundle(source,runtime){
   if(ranking.split(rankingFallback).length!==3)throw new Error('流量排行空状态锚点已变更');
   ranking=ranking.replace(rankingFallback,'Q.jsx(OnenewAdmin.RankingStatus,{react:H,query:h})');
   ranking=replaceOnce(ranking,rankingFallback,'Q.jsx(OnenewAdmin.RankingStatus,{react:H,query:g})');
+  ranking=ranking.replace(
+    'Q.jsx("div",{className:"flex cursor-pointer items-center justify-between space-x-2 rounded-lg bg-muted/50 p-2 transition-colors hover:bg-muted/70",',
+    'Q.jsx("div",{onClick:()=>OnenewAdmin.openNodeUsersModal({id:Number(e.id),name:e.name,tab:"daily"}),title:"点击查看该节点使用用户",className:"flex cursor-pointer items-center justify-between space-x-2 rounded-lg bg-muted/50 p-2 transition-colors hover:bg-muted/70",'
+  );
   source=source.slice(0,rankingStart)+ranking+source.slice(rankingEnd);
   const editorStart=source.indexOf('function m4t('),editorEnd=source.indexOf('const f4t=',editorStart);
   let editor=source.slice(editorStart,editorEnd);
@@ -149,7 +153,7 @@ export function patchBundle(source,runtime){
   source=replaceOnce(source,'const KGt=[','const KGt=[{title:"AI运维助手设置",key:"ai",icon:Q.jsx(Zm,{size:18}),href:"/config/system/ai",description:"API、模型与密钥配置"},');
   const shellStart=source.indexOf('const sct='),shellEnd=source.indexOf('var oct=',shellStart);
   if(shellStart<0||shellEnd<0)throw new Error('已认证管理布局锚点不存在');
-  const shell=replaceOnce(source.slice(shellStart,shellEnd),'children:Q.jsx(vg,{})})]})','children:Q.jsx(vg,{})}),Q.jsx(OnenewAdmin.AiLauncher,{react:H,get:IL,post:RL,Link:jg,useLocation:ig}),Q.jsx(OnenewAdmin.UserDiscountCodeDialog,{react:H,get:IL,post:RL,toast:gE})]})');
+  const shell=replaceOnce(source.slice(shellStart,shellEnd),'children:Q.jsx(vg,{})})]})','children:Q.jsx(vg,{})}),Q.jsx(OnenewAdmin.AiLauncher,{react:H,get:IL,post:RL,Link:jg,useLocation:ig}),Q.jsx(OnenewAdmin.UserDiscountCodeDialog,{react:H,get:IL,post:RL,toast:gE}),Q.jsx(OnenewAdmin.NodeUsersGlobalHost,{react:H,get:IL})]})');
   source=source.slice(0,shellStart)+shell+source.slice(shellEnd);
   source=replaceOnce(source,'[v,b]=H.useState(!1),[y,x]=H.useState(!1),{isPluginEnabled:w}=','[v,b]=H.useState(!1),[y,x]=H.useState(!1),[onenewDel,onenewSetDel]=H.useState(!1),{isPluginEnabled:w}=');
   source=replaceOnce(source,'Q.jsxs($st,{onClick:()=>b(!0),className:"text-red-600 focus:text-red-600",children:[i("actions.batch_ban"),Q.jsx("span",{className:"selected"===c?"ml-2 animate-pulse font-mono text-[10px] opacity-80":"ml-2 font-mono text-[10px] opacity-80",children:u})]})',

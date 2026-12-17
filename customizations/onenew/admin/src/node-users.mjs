@@ -26,10 +26,17 @@ export function fetchNodeUsers({get,serverId,date='',page=1,perPage=50}){
   return get(endpoint,{baseURL:'/',params});
 }
 
-export function NodeUsersTrigger({react:R,get,node}){
+let globalNodeUsersListener=null;
+
+export function openNodeUsersModal(target){
+  if(typeof globalNodeUsersListener==='function'&&target&&Number(target.id)>0){
+    globalNodeUsersListener(target);
+  }
+}
+
+export function NodeUsersModal({react:R,get,node,open,onClose,initialTab='online'}){
   const h=R.createElement;
-  const [open,setOpen]=R.useState(false);
-  const [tab,setTab]=R.useState('online');
+  const [tab,setTab]=R.useState(initialTab);
   const [date,setDate]=R.useState('');
   const [page,setPage]=R.useState(1);
   const [data,setData]=R.useState(null);
@@ -40,6 +47,15 @@ export function NodeUsersTrigger({react:R,get,node}){
 
   const serverId=Number(node?.id||0);
   const reportedOnline=Number(node?.online||0);
+
+  R.useEffect(()=>{
+    if(!open)return;
+    setTab(initialTab);
+    setDate('');
+    setPage(1);
+    setData(null);
+    setError('');
+  },[open,serverId,initialTab]);
 
   R.useEffect(()=>{
     if(!open)return;
@@ -63,6 +79,8 @@ export function NodeUsersTrigger({react:R,get,node}){
     return()=>{active=false};
   },[open,serverId,date,page,tick,get]);
 
+  if(!open)return null;
+
   const stop=e=>{e?.stopPropagation?.()};
   const onlineUsers=Array.isArray(data?.online_users)?data.online_users:[];
   const onlineCount=data?onlineUsers.length:reportedOnline;
@@ -74,24 +92,11 @@ export function NodeUsersTrigger({react:R,get,node}){
   const yesterdayStr=todayStr?shiftIsoDate(todayStr,-1):'';
   const activeDate=date||data?.date||todayStr;
 
-  const userIcon=h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round',className:'onenew-node-users-icon','aria-hidden':'true'},
-    h('path',{d:'M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2'}),
-    h('circle',{cx:12,cy:7,r:4}));
-
-  const trigger=h('button',{
-    type:'button',
-    className:reportedOnline>0?'onenew-node-users-btn onenew-node-users-btn-active':'onenew-node-users-btn',
-    title:'点击查看当前在线用户与按日使用明细',
-    'aria-label':`查看节点 #${serverId} 使用用户（当前在线 ${reportedOnline} 人）`,
-    onClick:e=>{e?.stopPropagation?.();setOpen(true);setError('')}
-  },userIcon,h('span',{className:'onenew-node-users-num'},String(reportedOnline)));
-
-  return h(R.Fragment,null,trigger,
-    open&&h('dialog',{
+  return h('dialog',{
       ref:dialog,
       className:'onenew-node-users-dialog',
-      onCancel:()=>setOpen(false),
-      onClose:()=>setOpen(false),
+      onCancel:()=>onClose?.(),
+      onClose:()=>onClose?.(),
       onClick:stop,onMouseDown:stop,onPointerDown:stop,
       'aria-label':`节点 #${serverId} 使用用户`
     },
@@ -102,7 +107,7 @@ export function NodeUsersTrigger({react:R,get,node}){
           h('span',{className:`onenew-up-pill ${onlineCount>0?'onenew-up-pill-ok':'onenew-up-pill-muted'}`},`在线 ${onlineCount} 人`)),
         h('div',{className:'onenew-tunnel-actions'},
           h('button',{type:'button',className:'onenew-up-btn',disabled:busy,onClick:()=>setTick(t=>t+1)},busy?'刷新中…':'刷新'),
-          h('button',{type:'button',className:'onenew-up-btn onenew-up-btn-ghost',onClick:()=>setOpen(false)},'关闭'))),
+          h('button',{type:'button',className:'onenew-up-btn onenew-up-btn-ghost',onClick:()=>onClose?.()},'关闭'))),
       h('div',{className:'onenew-node-users-bar'},
         h('div',{role:'tablist',className:'onenew-node-users-tabs'},
           h('button',{type:'button',role:'tab','aria-selected':tab==='online',className:`onenew-node-users-tab ${tab==='online'?'is-active':''}`,onClick:()=>setTab('online')},`实时在线 (${onlineCount})`),
@@ -165,5 +170,44 @@ export function NodeUsersTrigger({react:R,get,node}){
             h('span',{className:'onenew-up-count'},`共 ${daily?.total||0} 人 · 第 ${page} / ${totalPages} 页`),
             h('div',{className:'onenew-up-toolbar-right'},
               h('button',{type:'button',className:'onenew-up-btn',disabled:page<=1||busy,onClick:()=>setPage(p=>Math.max(1,p-1))},'上一页'),
-              h('button',{type:'button',className:'onenew-up-btn',disabled:page>=totalPages||busy,onClick:()=>setPage(p=>Math.min(totalPages,p+1))},'下一页')))))));
+              h('button',{type:'button',className:'onenew-up-btn',disabled:page>=totalPages||busy,onClick:()=>setPage(p=>Math.min(totalPages,p+1))},'下一页'))))));
+}
+
+export function NodeUsersTrigger({react:R,get,node}){
+  const h=R.createElement;
+  const [open,setOpen]=R.useState(false);
+  const serverId=Number(node?.id||0);
+  const reportedOnline=Number(node?.online||0);
+
+  const userIcon=h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round',className:'onenew-node-users-icon','aria-hidden':'true'},
+    h('path',{d:'M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2'}),
+    h('circle',{cx:12,cy:7,r:4}));
+
+  const trigger=h('button',{
+    type:'button',
+    className:reportedOnline>0?'onenew-node-users-btn onenew-node-users-btn-active':'onenew-node-users-btn',
+    title:'点击查看当前在线用户与按日使用明细',
+    'aria-label':`查看节点 #${serverId} 使用用户（当前在线 ${reportedOnline} 人）`,
+    onClick:e=>{e?.stopPropagation?.();setOpen(true)}
+  },userIcon,h('span',{className:'onenew-node-users-num'},String(reportedOnline)));
+
+  return h(R.Fragment,null,trigger,
+    h(NodeUsersModal,{react:R,get,node,open,onClose:()=>setOpen(false),initialTab:'online'}));
+}
+
+export function NodeUsersGlobalHost({react:R,get}){
+  const h=R.createElement;
+  const [target,setTarget]=R.useState(null);
+  R.useEffect(()=>{
+    globalNodeUsersListener=next=>setTarget(next||null);
+    return()=>{globalNodeUsersListener=null};
+  },[]);
+  return h(NodeUsersModal,{
+    react:R,
+    get,
+    node:target,
+    open:Boolean(target),
+    onClose:()=>setTarget(null),
+    initialTab:target?.tab||'daily'
+  });
 }
