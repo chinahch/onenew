@@ -44,7 +44,7 @@ final class SelfStealTest extends TestCase
         $node = new Server();
         $node->name = 'US-SelfSteal';
         $node->type = 'vless';
-        $node->host = '104.233.228.56';
+        $node->host = '198.51.100.10';
         $node->port = '25001';
         $node->server_port = 25001;
         $node->rate = '1';

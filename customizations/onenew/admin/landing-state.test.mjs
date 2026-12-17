@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as api from './src/component.mjs';
-const savedOut=[{tag:'landing',protocol:'socks',settings:{server:'ft-us.lazycat.cv',server_port:28000,version:'5',username:'fixture',password:'fixture'}}],savedRoutes=[{outbound:'landing'}];
+const savedOut=[{tag:'landing',protocol:'socks',settings:{server:'exit.example',server_port:28000,version:'5',username:'fixture',password:'fixture'}}],savedRoutes=[{outbound:'landing'}];
 function mount(props){let state=[],cursor=0,effects=[],previous=[];const React={createElement:(type,props,...children)=>({type,props:props||{},children:children.flat()}),useState(initial){const i=cursor++;if(!(i in state))state[i]=typeof initial==='function'?initial():initial;return[state[i],v=>state[i]=typeof v==='function'?v(state[i]):v]},useEffect(fn,deps){const i=cursor++;if(!previous[i]||deps.some((v,k)=>v!==previous[i][k])){previous[i]=deps;effects.push(fn)}},useMemo:fn=>fn()};const updates=[];const p={react:React,outbounds:JSON.stringify(savedOut),routes:JSON.stringify(savedRoutes),setOutbounds:v=>updates.push(['outbounds',v]),setRoutes:v=>updates.push(['routes',v]),...props};return{updates,render(){cursor=0;let tree=api.LandingEditor(p);for(const effect of effects.splice(0))effect();cursor=0;tree=api.LandingEditor(p);let nodes=[];function walk(n){if(!n||typeof n!=='object')return;nodes.push(n);for(const child of n.children||[])walk(child)}walk(tree);return nodes}};}
 const text=nodes=>nodes.flatMap(n=>(n.children||[]).filter(c=>typeof c==='string')).join(' ');
 test('saved global SOCKS draft reopens with tag and actual scope, no manual kernel selector',()=>{
@@ -29,7 +29,7 @@ test('a newly pasted link cannot accidentally test the previously saved landing'
 test('saving actual Xray migrates complete SOCKS credentials and global route without a replacement link',()=>{
  assert.equal(typeof api.prepareLandingSave,'function');
  const result=api.prepareLandingSave({outbounds:savedOut,routes:savedRoutes,runtimeMetrics:{kernel_type:'xray',onenew_runtime:true}});
- assert.deepEqual(result.outbounds,[{tag:'landing',protocol:'socks',settings:{servers:[{address:'ft-us.lazycat.cv',port:28000,users:[{user:'fixture',pass:'fixture'}]}]}}]);
+ assert.deepEqual(result.outbounds,[{tag:'landing',protocol:'socks',settings:{servers:[{address:'exit.example',port:28000,users:[{user:'fixture',pass:'fixture'}]}]}}]);
  assert.deepEqual(result.routes,[{type:'field',network:'tcp,udp',outboundTag:'landing'}]);
  assert.deepEqual(savedRoutes,[{outbound:'landing'}]);
 });
