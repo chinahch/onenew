@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\User;
 use App\Models\Plan;
-use App\Models\StatUser;
 use App\Models\TrafficResetLog;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -49,8 +48,6 @@ class TrafficResetService
           'reset_count' => $user->reset_count + 1,
           'next_reset_at' => $nextResetTime ? $nextResetTime->timestamp : null,
         ]);
-
-        StatUser::where('user_id', $user->id)->delete();
 
         $this->recordResetLog($user, [
           'reset_type' => $this->getResetTypeFromPlan($user->plan),
