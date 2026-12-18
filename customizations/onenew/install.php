@@ -224,6 +224,9 @@ replaceOnce($root . '/app/Models/User.php',
 replaceOnce($root . '/app/Services/TrafficResetService.php',
     "  public function calculateNextResetTime(User \$user): ?Carbon\n  {",
     "  public function calculateNextResetTime(User \$user): ?Carbon\n  {\n    if (\$user->onenew_no_traffic_reset) {\n      return null;\n    }");
+replaceOnce($root . '/app/Services/TrafficResetService.php',
+    "        \$this->recordResetLog(\$user, [",
+    "        \\App\\Models\\StatUser::where('user_id', \$user->id)->delete();\n\n        \$this->recordResetLog(\$user, [");
 replaceOnce($root . '/app/Http/Requests/Admin/UserUpdate.php',
     "            'device_limit' => 'nullable|integer'",
     "            'device_limit' => 'nullable|integer',\n            'onenew_no_traffic_reset' => 'nullable|boolean'");
