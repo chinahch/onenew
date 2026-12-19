@@ -844,8 +844,8 @@ kcp:
   parity_shards: 3
   auto_fec: {$autoFec}
   bandwidth_mbps: {$bw}
-  auto_tune: true
-  brutal_max_loss: 0.50
+  auto_tune: false
+  brutal_max_loss: 0.25
   brutal_burst_kb: 48
 socks5:
   listen: "127.0.0.1:{$localPort}"
@@ -1494,8 +1494,8 @@ kcp:
   parity_shards: 3
   auto_fec: {$autoFec}
   bandwidth_mbps: {$bw}
-  auto_tune: true
-  brutal_max_loss: 0.50
+  auto_tune: false
+  brutal_max_loss: 0.25
   brutal_burst_kb: 48
 EOF
 chmod 600 {$cfgFile}
