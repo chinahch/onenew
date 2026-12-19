@@ -820,6 +820,8 @@ PS;
         $localPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
         $bw = max(1, min(10000, (int) ($server->kcp_bandwidth_mbps ?? 250)));
         $autoFec = ((bool) ($server->kcp_auto_fec ?? false)) ? 'true' : 'false';
+        $autoTune = ((bool) ($server->kcp_auto_tune ?? false)) ? 'true' : 'false';
+        $maxLoss = number_format(max(0.05, min(0.90, (float) ($server->kcp_brutal_max_loss ?? 0.25))), 2, '.', '');
 
         return <<<YAML
 mode: client
@@ -844,8 +846,8 @@ kcp:
   parity_shards: 3
   auto_fec: {$autoFec}
   bandwidth_mbps: {$bw}
-  auto_tune: false
-  brutal_max_loss: 0.25
+  auto_tune: {$autoTune}
+  brutal_max_loss: {$maxLoss}
   brutal_burst_kb: 48
 socks5:
   listen: "127.0.0.1:{$localPort}"
@@ -863,6 +865,8 @@ YAML . "\n";
         $sni = self::escapeTomlString(trim((string) ($server->kcp_sni ?? '')) ?: 'www.microsoft.com');
         $bw = max(1, min(10000, (int) ($server->kcp_bandwidth_mbps ?? 250)));
         $autoFec = ((bool) ($server->kcp_auto_fec ?? false)) ? 'true' : 'false';
+        $autoTune = ((bool) ($server->kcp_auto_tune ?? false)) ? 'true' : 'false';
+        $maxLoss = number_format(max(0.05, min(0.90, (float) ($server->kcp_brutal_max_loss ?? 0.25))), 2, '.', '');
 
         return <<<BASH
 #!/usr/bin/env bash
@@ -1067,6 +1071,12 @@ PS;
             }
             if ($node->kcp_auto_fec !== null) {
                 $eff->kcp_auto_fec = (bool) $node->kcp_auto_fec;
+            }
+            if (property_exists($node, 'kcp_auto_tune') && $node->kcp_auto_tune !== null) {
+                $eff->kcp_auto_tune = (bool) $node->kcp_auto_tune;
+            }
+            if (property_exists($node, 'kcp_brutal_max_loss') && $node->kcp_brutal_max_loss !== null) {
+                $eff->kcp_brutal_max_loss = (float) $node->kcp_brutal_max_loss;
             }
             if (!empty($node->kcp_psk)) {
                 $eff->kcp_psk = (string) $node->kcp_psk;
@@ -1374,6 +1384,8 @@ BASH;
         $sni = self::escapeTomlString(trim((string) ($eff->kcp_sni ?? '')) ?: 'www.microsoft.com');
         $bw = max(1, min(10000, (int) ($eff->kcp_bandwidth_mbps ?? 250)));
         $autoFec = ((bool) ($eff->kcp_auto_fec ?? false)) ? 'true' : 'false';
+        $autoTune = ((bool) ($eff->kcp_auto_tune ?? false)) ? 'true' : 'false';
+        $maxLoss = number_format(max(0.05, min(0.90, (float) ($eff->kcp_brutal_max_loss ?? 0.25))), 2, '.', '');
         $kcpAmd64Url = self::DEFAULT_KCP_LINUX_AMD64_URL;
         $kcpArm64Url = self::DEFAULT_KCP_LINUX_ARM64_URL;
 
@@ -1494,8 +1506,8 @@ kcp:
   parity_shards: 3
   auto_fec: {$autoFec}
   bandwidth_mbps: {$bw}
-  auto_tune: false
-  brutal_max_loss: 0.25
+  auto_tune: {$autoTune}
+  brutal_max_loss: {$maxLoss}
   brutal_burst_kb: 48
 EOF
 chmod 600 {$cfgFile}
