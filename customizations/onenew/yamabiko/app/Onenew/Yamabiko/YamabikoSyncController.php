@@ -122,6 +122,75 @@ class YamabikoSyncController extends Controller
         ]);
     }
 
+    public function boundUserInstallScript(Request $request, int $serverId, int $userId, string $sig): Response
+    {
+        $resolved = $this->resolveBoundUser($serverId, $userId, $sig);
+        if ($resolved['error'] !== null) {
+            return response('Write-Error "' . $resolved['error'] . '"', $resolved['status'], [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        return response(
+            YamabikoService::renderBoundUserClientInstallScript($resolved['server'], $resolved['user'], $panelUrl),
+            200,
+            ['Content-Type' => 'text/plain; charset=UTF-8', 'Cache-Control' => 'no-store']
+        );
+    }
+
+    public function boundUserToml(int $serverId, int $userId, string $sig): Response
+    {
+        $resolved = $this->resolveBoundUser($serverId, $userId, $sig);
+        if ($resolved['error'] !== null) {
+            return response($resolved['error'], $resolved['status'], [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+
+        $peer = YamabikoService::buildBoundPeerObject($resolved['server'], $resolved['user']);
+        return response(YamabikoService::renderClientToml($resolved['server'], $peer), 200, [
+            'Content-Type' => 'text/plain; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    /**
+     * @return array{server: ?object, user: ?object, error: ?string, status: int}
+     */
+    private function resolveBoundUser(int $serverId, int $userId, string $sig): array
+    {
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $serverId)->first();
+        if (!$server || !((bool) $server->enabled)) {
+            return ['server' => null, 'user' => null, 'error' => '节点不存在或已停用', 'status' => 404];
+        }
+        $user = DB::table('v2_user')->where('id', $userId)->first();
+        if (!$user) {
+            return ['server' => null, 'user' => null, 'error' => '用户不存在', 'status' => 404];
+        }
+        $expected = YamabikoService::userInstallSig($server, $user);
+        if (!hash_equals($expected, strtolower($sig))) {
+            return ['server' => null, 'user' => null, 'error' => '链接无效或已重置', 'status' => 403];
+        }
+        $gids = YamabikoService::parseGroupIds($server->group_ids ?? null);
+        if (!in_array((int) ($user->group_id ?? 0), $gids, true)) {
+            return ['server' => null, 'user' => null, 'error' => '用户已不在此节点权限组内', 'status' => 403];
+        }
+        $status = YamabikoService::userPeerStatus($user);
+        if ($status === 'banned') {
+            return ['server' => null, 'user' => null, 'error' => '用户已被封禁', 'status' => 403];
+        }
+        if ($status === 'expired') {
+            return ['server' => null, 'user' => null, 'error' => '用户已过期', 'status' => 410];
+        }
+        if ($status === 'over_quota') {
+            return ['server' => null, 'user' => null, 'error' => '用户流量已用尽', 'status' => 403];
+        }
+        return ['server' => $server, 'user' => $user, 'error' => null, 'status' => 200];
+    }
+
     private function authenticateServer(Request $request, int $id): ?object
     {
         $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $id)->first();
