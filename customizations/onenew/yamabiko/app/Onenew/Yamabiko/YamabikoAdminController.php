@@ -98,6 +98,8 @@ class YamabikoAdminController extends Controller
                     'kcp_sni' => (string) ($n->kcp_sni ?? ($srv['kcp_sni'] ?? 'www.microsoft.com')),
                     'kcp_bandwidth_mbps' => (int) ($n->kcp_bandwidth_mbps ?? ($srv['kcp_bandwidth_mbps'] ?? 250)),
                     'kcp_auto_fec' => $n->kcp_auto_fec !== null ? (bool) $n->kcp_auto_fec : (bool) ($srv['kcp_auto_fec'] ?? false),
+                    'kcp_auto_tune' => isset($n->kcp_auto_tune) && $n->kcp_auto_tune !== null ? (bool) $n->kcp_auto_tune : false,
+                    'kcp_brutal_max_loss' => isset($n->kcp_brutal_max_loss) && $n->kcp_brutal_max_loss !== null ? (float) $n->kcp_brutal_max_loss : 0.25,
                     'udp_port_start' => (int) ($n->udp_port_start ?? ($srv['udp_port_start'] ?? 15300)),
                     'udp_port_end' => (int) ($n->udp_port_end ?? ($srv['udp_port_end'] ?? 15331)),
                     'tcp_listen_port' => $n->tcp_listen_port !== null ? (int) $n->tcp_listen_port : ($srv['tcp_listen_port'] ?? null),
@@ -196,6 +198,8 @@ class YamabikoAdminController extends Controller
             'kcp_local_port' => 'nullable|integer|min:1|max:65535',
             'kcp_bandwidth_mbps' => 'nullable|integer|min:1|max:10000',
             'kcp_auto_fec' => 'nullable|boolean',
+            'kcp_auto_tune' => 'nullable|boolean',
+            'kcp_brutal_max_loss' => 'nullable|numeric|min:0.05|max:0.90',
             'landing_enabled' => 'nullable|boolean',
             'landing_id' => 'nullable|integer|min:1',
             'enabled' => 'nullable|boolean',
@@ -458,6 +462,8 @@ class YamabikoAdminController extends Controller
             'kcp_sni' => 'nullable|string|max:255',
             'kcp_bandwidth_mbps' => 'nullable|integer|min:1|max:10000',
             'kcp_auto_fec' => 'nullable|boolean',
+            'kcp_auto_tune' => 'nullable|boolean',
+            'kcp_brutal_max_loss' => 'nullable|numeric|min:0.05|max:0.90',
             'udp_port_start' => 'nullable|integer|min:1|max:65535',
             'udp_port_end' => 'nullable|integer|min:1|max:65535',
             'tcp_listen_port' => 'nullable|integer|min:1|max:65535',
@@ -500,6 +506,8 @@ class YamabikoAdminController extends Controller
             $payload['kcp_sni'] = trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com';
             $payload['kcp_bandwidth_mbps'] = !empty($data['kcp_bandwidth_mbps']) ? (int) $data['kcp_bandwidth_mbps'] : 250;
             $payload['kcp_auto_fec'] = array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : false;
+            $payload['kcp_auto_tune'] = array_key_exists('kcp_auto_tune', $data) ? (bool) $data['kcp_auto_tune'] : false;
+            $payload['kcp_brutal_max_loss'] = isset($data['kcp_brutal_max_loss']) ? round((float) $data['kcp_brutal_max_loss'], 2) : 0.25;
         } else {
             $udpStart = !empty($data['udp_port_start']) ? (int) $data['udp_port_start'] : (int) ($server->udp_port_start ?? 15300);
             $udpEnd = !empty($data['udp_port_end']) ? (int) $data['udp_port_end'] : (int) ($server->udp_port_end ?? 15331);

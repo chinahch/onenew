@@ -183,6 +183,8 @@ const emptyServer = () => ({
   kcp_local_port: 1083,
   kcp_bandwidth_mbps: 250,
   kcp_auto_fec: false,
+  kcp_auto_tune: false,
+  kcp_brutal_max_loss: 0.25,
   landing_enabled: false,
   landing_id: '',
   enabled: true,
@@ -201,6 +203,8 @@ const emptyNode = (serverId, channel = 'yamabiko') => ({
   kcp_sni: 'www.microsoft.com',
   kcp_bandwidth_mbps: 250,
   kcp_auto_fec: false,
+  kcp_auto_tune: false,
+  kcp_brutal_max_loss: 0.25,
   udp_port_start: 15300,
   udp_port_end: 15331,
   tcp_listen_port: 8443,
@@ -405,6 +409,8 @@ export function YamabikoPage({ react: React, get, post }) {
             kcp_sni: (nodeModal.kcp_sni || '').trim() || 'www.microsoft.com',
             kcp_bandwidth_mbps: Number(nodeModal.kcp_bandwidth_mbps || 250),
             kcp_auto_fec: !!nodeModal.kcp_auto_fec,
+            kcp_auto_tune: !!nodeModal.kcp_auto_tune,
+            kcp_brutal_max_loss: Number(nodeModal.kcp_brutal_max_loss ?? 0.25),
           }
         : {
             ...base,
@@ -754,7 +760,13 @@ export function YamabikoPage({ react: React, get, post }) {
                 h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
                   h('select', { value: nodeModal.kcp_auto_fec ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_fec: e.target.value === '1' }) },
                     h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
-                    h('option', { value: '1' }, '开启（自适应纠错）')))
+                    h('option', { value: '1' }, '开启（自适应纠错）'))),
+                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_tune（自动调速）',
+                  h('select', { value: nodeModal.kcp_auto_tune ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_tune: e.target.value === '1' }) },
+                    h('option', { value: '0' }, '关闭（严格按带宽上限发包）'),
+                    h('option', { value: '1' }, '开启（自动探测并可能突破上限）'))),
+                h('label', { className: 'onenew-ymbk-field' }, 'brutal_max_loss（0.05–0.90）',
+                  h('input', { type: 'number', step: '0.05', min: '0.05', max: '0.90', value: nodeModal.kcp_brutal_max_loss ?? 0.25, onChange: e => setNodeModal({ ...nodeModal, kcp_brutal_max_loss: e.target.value }) }))
               )
             )
           : h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
