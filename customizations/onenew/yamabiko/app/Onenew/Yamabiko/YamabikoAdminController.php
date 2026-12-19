@@ -199,6 +199,7 @@ class YamabikoAdminController extends Controller
         $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
         return response()->json([
             'command' => YamabikoService::renderServerInstallCommand($server, $panelUrl),
+            'uninstall_command' => YamabikoService::renderServerUninstallCommand(),
             'sync_url' => $panelUrl . '/api/onenew/yamabiko/server/' . (int) $server->id . '/peers.toml',
         ])->header('Cache-Control', 'no-store');
     }
@@ -222,7 +223,9 @@ class YamabikoAdminController extends Controller
             'name' => (string) $server->name,
             'kcp_listen' => "{$host}:{$port}",
             'server_command' => YamabikoService::renderKcpServerInstallCommand($server, $panelUrl),
+            'server_uninstall_command' => YamabikoService::renderKcpServerUninstallCommand(),
             'client_command' => YamabikoService::renderKcpClientInstallCommand($server, $panelUrl),
+            'client_uninstall_command' => YamabikoService::renderKcpClientUninstallCommand($server),
             'client_yaml' => YamabikoService::renderKcpClientYaml($server),
             'socks_link' => $socksLink,
             'clash_yaml' => $clashYaml,
@@ -379,6 +382,7 @@ class YamabikoAdminController extends Controller
             'clash_yaml' => $clashYaml,
             'toml' => YamabikoService::renderClientToml($server, $peer),
             'ps_command' => YamabikoService::renderClientInstallCommand($peer, $panelUrl),
+            'ps_uninstall_command' => YamabikoService::renderClientUninstallCommand($peer),
             'expires_at' => $peer->expires_at !== null ? (int) $peer->expires_at : null,
             'is_active' => YamabikoService::isPeerActive($peer),
         ])->header('Cache-Control', 'no-store');
