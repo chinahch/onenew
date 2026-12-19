@@ -1014,9 +1014,12 @@ if (-not (Test-Path \$exe)) {
 Write-Host "[2/4] 正在写入 client.yaml..." -ForegroundColor Cyan
 Invoke-WebRequest -Uri "{$yamlUrl}" -OutFile \$cfg -UseBasicParsing
 
-Write-Host "[3/4] 正在注册开机自启计划任务 (最高权限)..." -ForegroundColor Cyan
+Write-Host "[3/4] 正在注册开机自启任务 (无黑框后台运行 / 最高权限)..." -ForegroundColor Cyan
+\$vbs = Join-Path \$dir "run-hidden.vbs"
+\$vbsContent = "CreateObject(""WScript.Shell"").Run """"""\$exe"""" client -c """"\$cfg"""" --auto-firewall"", 0, False"
+Set-Content -Path \$vbs -Value \$vbsContent -Encoding ASCII
 \$autoTask = "KcpOverTcpAutoStart_{$safeName}"
-\$action = New-ScheduledTaskAction -Execute \$exe -Argument ('client -c "{0}" --auto-firewall' -f \$cfg) -WorkingDirectory \$dir
+\$action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ('//B //NoLogo "{0}"' -f \$vbs) -WorkingDirectory \$dir
 \$trigger = New-ScheduledTaskTrigger -AtLogOn
 \$principal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
 \$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
