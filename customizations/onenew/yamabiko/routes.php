@@ -39,6 +39,8 @@ Route::middleware(['api'])->prefix('/api/onenew/yamabiko')->group(function () {
     Route::get('/client/{installToken}/install.ps1', [YamabikoSyncController::class, 'clientInstallScript']);
     Route::get('/client/{installToken}/yamabiko.toml', [YamabikoSyncController::class, 'clientToml']);
     Route::get('/sub/{token}', [YamabikoSyncController::class, 'userSubscription']);
+    Route::get('/sub/{token}/kcp-manifest.json', [YamabikoSyncController::class, 'userKcpManifest']);
+    Route::get('/sub/{token}/kcp-sync.ps1', [YamabikoSyncController::class, 'userKcpSyncScript']);
     Route::get('/u/{serverId}/{userId}/{sig}/install.ps1', [YamabikoSyncController::class, 'boundUserInstallScript'])->whereNumber(['serverId', 'userId']);
     Route::get('/u/{serverId}/{userId}/{sig}/yamabiko.toml', [YamabikoSyncController::class, 'boundUserToml'])->whereNumber(['serverId', 'userId']);
 });

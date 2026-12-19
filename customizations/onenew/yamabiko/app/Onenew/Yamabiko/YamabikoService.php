@@ -1551,4 +1551,204 @@ if (\$npcapSvc -and \$npcapSvc.Status -eq 'Running' -and \$npcapDll) {
 }
 PS;
     }
+
+    public static function renderUserKcpSyncCommand(object $user, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/') . '/api/onenew/yamabiko/sub/' . rawurlencode((string) $user->token) . '/kcp-sync.ps1';
+        return 'irm "' . $url . '" | iex';
+    }
+
+    /**
+     * @return array{ok: bool, status: string, nodes: array<int, array<string, mixed>>}
+     */
+    public static function buildUserKcpManifest(object $user): array
+    {
+        $status = self::userPeerStatus($user);
+        if ($status !== 'active') {
+            return ['ok' => false, 'status' => $status, 'nodes' => []];
+        }
+        $nodes = self::nodesForUser($user);
+        $kcpNodes = array_values(array_filter($nodes, fn ($n) => (string) $n->channel === 'kcp'));
+        if (empty($kcpNodes)) {
+            return ['ok' => true, 'status' => $status, 'nodes' => []];
+        }
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $kcpNodes)));
+        $serverMap = DB::table('v2_onenew_yamabiko_servers')
+            ->whereIn('id', $serverIds)
+            ->where('enabled', true)
+            ->get()
+            ->keyBy('id')
+            ->all();
+
+        $items = [];
+        foreach ($kcpNodes as $n) {
+            $srv = $serverMap[(int) $n->server_id] ?? null;
+            if (!$srv) {
+                continue;
+            }
+            $yaml = self::renderNodeKcpClientYaml($srv, $n);
+            $items[] = [
+                'id' => (int) $n->id,
+                'name' => (string) $n->name,
+                'port' => max(1, min(65535, (int) $n->port)),
+                'sha256' => hash('sha256', $yaml),
+                'socks_link' => self::nodeSocksLink($n),
+                'yaml' => $yaml,
+            ];
+        }
+        return ['ok' => true, 'status' => $status, 'nodes' => $items];
+    }
+
+    public static function renderUserKcpSyncScript(object $user, string $panelUrl): string
+    {
+        $token = rawurlencode((string) $user->token);
+        $manifestUrl = rtrim($panelUrl, '/') . '/api/onenew/yamabiko/sub/' . $token . '/kcp-manifest.json';
+        $zipUrl = self::DEFAULT_KCP_WINDOWS_ZIP_URL;
+
+        return <<<PS
+\$ErrorActionPreference = 'Stop'
+\$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not \$isAdmin) {
+  Write-Host "请以管理员身份打开 PowerShell 后再运行此命令 (Npcap 抓包与防火墙规则需要管理员权限)。" -ForegroundColor Red
+  exit 1
+}
+
+\$rootDir = Join-Path \$env:LOCALAPPDATA "kcp-over-tcp"
+New-Item -ItemType Directory -Force -Path \$rootDir | Out-Null
+\$syncPs1 = Join-Path \$rootDir "sync-all.ps1"
+\$syncVbs = Join-Path \$rootDir "sync-hidden.vbs"
+\$syncLog = Join-Path \$rootDir "sync.log"
+
+\$workerCode = @'
+\$ErrorActionPreference = 'Continue'
+\$rootDir = Join-Path \$env:LOCALAPPDATA "kcp-over-tcp"
+\$sharedExe = Join-Path \$rootDir "kcp-over-tcp.exe"
+\$logFile = Join-Path \$rootDir "sync.log"
+\$manifestUrl = "{$manifestUrl}"
+\$zipUrl = "{$zipUrl}"
+
+function Log-Msg([string]\$msg) {
+  \$line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), \$msg
+  Add-Content -Path \$logFile -Value \$line -ErrorAction SilentlyContinue
+  Write-Host \$msg
+}
+
+New-Item -ItemType Directory -Force -Path \$rootDir | Out-Null
+try {
+  \$resp = Invoke-RestMethod -Uri \$manifestUrl -UseBasicParsing -TimeoutSec 20
+} catch {
+  Log-Msg "[WARN] 无法拉取 KCP 节点列表: \$(\$_.Exception.Message)"
+  exit 0
+}
+
+\$nodes = @()
+if (\$resp -and \$resp.nodes) { \$nodes = @(\$resp.nodes) }
+\$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
+
+if (\$nodes.Count -gt 0 -and -not (Test-Path \$sharedExe)) {
+  Log-Msg "[1/3] 正在下载 kcp-over-tcp Windows 客户端..."
+  \$zip = Join-Path \$rootDir "kcp.zip"
+  Invoke-WebRequest -Uri \$zipUrl -OutFile \$zip -UseBasicParsing
+  \$tmp = Join-Path \$rootDir "_extract"
+  Remove-Item -Recurse -Force \$tmp -ErrorAction SilentlyContinue
+  Expand-Archive -Path \$zip -DestinationPath \$tmp -Force
+  \$found = Get-ChildItem -Path \$tmp -Recurse -Filter "kcp-over-tcp.exe" | Select-Object -First 1
+  if (-not \$found) { throw "压缩包中未找到 kcp-over-tcp.exe" }
+  Copy-Item \$found.FullName \$sharedExe -Force
+  Remove-Item -Recurse -Force \$tmp, \$zip -ErrorAction SilentlyContinue
+}
+
+# Remove stale node-* tasks/folders no longer allowed
+Get-ChildItem -Path \$rootDir -Directory -Filter "node-*" -ErrorAction SilentlyContinue | ForEach-Object {
+  if (\$_.Name -match '^node-(\\d+)\$') {
+    \$oldId = [int]\$Matches[1]
+    if (\$activeIds -notcontains \$oldId) {
+      Log-Msg "[-] 移除已下线/无权限节点 node-\$oldId..."
+      Unregister-ScheduledTask -TaskName "KcpOverTcpAutoStart_node\$oldId" -Confirm:\$false -ErrorAction SilentlyContinue
+      \$oldDir = \$_.FullName
+      Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$oldDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+      Remove-Item -Recurse -Force \$oldDir -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+if (\$nodes.Count -eq 0) {
+  Log-Msg "[INFO] 当前账号无可用 KCP 节点 (status=\$(\$resp.status))。"
+  exit 0
+}
+
+foreach (\$n in \$nodes) {
+  \$nid = [int]\$n.id
+  \$port = [int]\$n.port
+  \$dir = Join-Path \$rootDir "node-\$nid"
+  New-Item -ItemType Directory -Force -Path \$dir | Out-Null
+  \$exe = Join-Path \$dir "kcp-over-tcp.exe"
+  \$cfg = Join-Path \$dir "client.yaml"
+  \$hashFile = Join-Path \$dir "config.sha256"
+  \$vbs = Join-Path \$dir "run-hidden.vbs"
+  \$taskName = "KcpOverTcpAutoStart_node\$nid"
+
+  if (-not (Test-Path \$exe) -and (Test-Path \$sharedExe)) {
+    Copy-Item \$sharedExe \$exe -Force
+  }
+
+  \$newHash = [string]\$n.sha256
+  \$oldHash = if (Test-Path \$hashFile) { (Get-Content -Path \$hashFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+  \$cfgChanged = (\$newHash -ne \$oldHash) -or (-not (Test-Path \$cfg))
+
+  if (\$cfgChanged) {
+    [System.IO.File]::WriteAllText(\$cfg, [string]\$n.yaml, (New-Object System.Text.UTF8Encoding(\$false)))
+    Set-Content -Path \$hashFile -Value \$newHash -Encoding ASCII -NoNewline
+  }
+
+  \$vbsContent = "CreateObject(""WScript.Shell"").Run """"""\$exe"""" client -c """"\$cfg"""" --auto-firewall"", 0, False"
+  Set-Content -Path \$vbs -Value \$vbsContent -Encoding ASCII
+
+  \$action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ('//B //NoLogo "{0}"' -f \$vbs) -WorkingDirectory \$dir
+  \$trigger = New-ScheduledTaskTrigger -AtLogOn
+  \$principal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
+  \$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+  Register-ScheduledTask -TaskName \$taskName -Action \$action -Trigger \$trigger -Principal \$principal -Settings \$settings -Force | Out-Null
+
+  \$running = Get-CimInstance Win32_Process -Filter "Name='kcp-over-tcp.exe'" -ErrorAction SilentlyContinue | Where-Object { \$_.CommandLine -like "*node-\$nid*" }
+  if (\$cfgChanged -or -not \$running) {
+    Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    Start-ScheduledTask -TaskName \$taskName
+    Log-Msg "[✓] 已安装/更新: \$(\$n.name) (127.0.0.1:\$port) -> \$(\$n.socks_link)"
+  } else {
+    Log-Msg "[=] 配置未变化，保持运行: \$(\$n.name) (127.0.0.1:\$port)"
+  }
+}
+
+\$npcapSvc = Get-Service -Name npcap -ErrorAction SilentlyContinue
+\$npcapDll = (Test-Path "\$env:SystemRoot\\System32\\Npcap\\wpcap.dll") -or (Test-Path "\$env:SystemRoot\\System32\\wpcap.dll")
+if (\$npcapSvc -and \$npcapSvc.Status -eq 'Running' -and \$npcapDll) {
+  Log-Msg "Npcap 检测: 已安装并运行中 ✓"
+} elseif (\$npcapSvc -and \$npcapDll) {
+  try { Start-Service -Name npcap -ErrorAction Stop; Log-Msg "Npcap 已启动 ✓" } catch { Log-Msg "[WARN] Npcap 启动失败，请手动检查服务。" }
+} else {
+  Log-Msg "[WARN] 未检测到 Npcap！请前往 https://npcap.com/ 安装 (勾选 WinPcap API-compatible Mode)。"
+}
+'@
+
+Set-Content -Path \$syncPs1 -Value \$workerCode -Encoding UTF8
+\$syncVbsContent = "CreateObject(""WScript.Shell"").Run ""powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """"\$syncPs1"""""", 0, False"
+Set-Content -Path \$syncVbs -Value \$syncVbsContent -Encoding ASCII
+
+Write-Host "[1/2] 正在注册每 12 小时自动同步任务 (KcpOverTcpSyncAll)..." -ForegroundColor Cyan
+\$tLogon = New-ScheduledTaskTrigger -AtLogOn
+\$tRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 12)
+\$syncAction = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ('//B //NoLogo "{0}"' -f \$syncVbs) -WorkingDirectory \$rootDir
+\$syncPrincipal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
+\$syncSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+Register-ScheduledTask -TaskName "KcpOverTcpSyncAll" -Action \$syncAction -Trigger @(\$tLogon, \$tRepeat) -Principal \$syncPrincipal -Settings \$syncSettings -Force | Out-Null
+
+Write-Host "[2/2] 正在立即同步全部 KCP 节点..." -ForegroundColor Cyan
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File \$syncPs1
+Write-Host ""
+Write-Host "完成！已开启开机 + 每 12 小时后台静默自动同步（新增/修改/下线节点无需再手动跑命令）。" -ForegroundColor Green
+Write-Host "同步日志: \$syncLog" -ForegroundColor Gray
+PS;
+    }
 }
