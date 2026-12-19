@@ -677,19 +677,9 @@ export function YamabikoPage({ react: React, get, post }) {
           h('label', { className: 'onenew-ymbk-field' }, '入口地址（IPv4 / IPv6 / 域名）',
             h('input', { required: true, value: serverModal.host, onChange: e => setServerModal({ ...serverModal, host: e.target.value }), placeholder: '2401:2660:2:e3::a' })),
           h('label', { className: 'onenew-ymbk-field' }, '虚拟网卡地址 (-tun-addr)',
-            h('input', { value: serverModal.tun_addr, onChange: e => setServerModal({ ...serverModal, tun_addr: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, '落地出口（Yamabiko + KCP-TCP）',
-            h('select', {
-              value: serverModal.landing_enabled && serverModal.landing_id ? String(serverModal.landing_id) : '',
-              onChange: e => {
-                const v = e.target.value;
-                setServerModal({ ...serverModal, landing_enabled: !!v, landing_id: v ? Number(v) : null });
-              },
-            },
-              h('option', { value: '' }, '直连（不启用落地）'),
-              allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))))
+            h('input', { value: serverModal.tun_addr, onChange: e => setServerModal({ ...serverModal, tun_addr: e.target.value }) }))
         ),
-        h('div', { className: 'onenew-ymbk-note' }, '提示：Yamabiko 与 kcp-over-tcp 的端口、SNI、带宽等专属参数已移至「新建 / 编辑 SOCKS 节点」按通道单独配置，同一台服务器可创建多个不同端口（如 1083 / 1084）。'),
+        h('div', { className: 'onenew-ymbk-note' }, '提示：Yamabiko 与 kcp-over-tcp 的端口、SNI、带宽及独立落地出口均已在「新建 / 编辑 SOCKS 节点」按节点单独配置，同一台服务器可创建多个不同端口与落地（如 1083 直连 / 1084 落地）。'),
         h('label', { className: 'onenew-ymbk-field' }, '备注',
           h('textarea', { rows: 2, value: serverModal.remarks || '', onChange: e => setServerModal({ ...serverModal, remarks: e.target.value }) })),
         h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
