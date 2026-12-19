@@ -70,6 +70,7 @@ export function patchBundle(source,runtime){
     if(rPos<0||rPos-sPos>600)throw new Error('Reality settings 锚点不存在: '+schema);
     source=source.slice(0,rPos)+rAnchor+'self_steal:uy().default(!1),'+source.slice(rPos+rAnchor.length);
   }
+  source=replaceOnce(source,'Vlt=[{id:"dashboard",title:"nav:dashboard",label:"",href:"/",icon:Q.jsx(tf,{size:18})},','Vlt=[{id:"dashboard",title:"nav:dashboard",label:"",href:"/",icon:Q.jsx(tf,{size:18})},{id:"yamabiko",title:"Yamabiko",label:"",href:"/yamabiko",icon:Q.jsx(Blt,{size:18})},');
   const menus=[
     '{id:"knowledge-management",title:"nav:knowledgeManagement",label:"",href:"/config/knowledge",icon:Q.jsx(af,{size:18})}',
     '{id:"coupon-management",title:"nav:couponManagement",label:"",href:"/finance/coupon",icon:Q.jsx(rf,{size:18})}',
@@ -148,7 +149,7 @@ export function patchBundle(source,runtime){
     const part=source.slice(pos,end),patched=replaceOnce(part,'icon:Q.jsx('+icon+',{size:18})','icon:Q.jsx(OnenewAdmin.AttentionIcon,{react:H,get:IL,kind:"'+kind+'",icon:Q.jsx('+icon+',{size:18})})');
     source=source.slice(0,pos)+patched+source.slice(end);
   }
-  source=replaceOnce(source,'{path:"config",errorElement:','{path:"ai-operations",element:Q.jsx(OnenewAdmin.AiPage,{react:H,get:IL,post:RL,Link:jg,useLocation:ig})},{path:"config",errorElement:');
+  source=replaceOnce(source,'{path:"config",errorElement:','{path:"ai-operations",element:Q.jsx(OnenewAdmin.AiPage,{react:H,get:IL,post:RL,Link:jg,useLocation:ig})},{path:"yamabiko",element:Q.jsx(OnenewAdmin.YamabikoPage,{react:H,get:IL,post:RL})},{path:"config",errorElement:');
   source=replaceOnce(source,'{path:"subscribe-template",element:Q.jsx(WQe,{})}','{path:"ai",element:Q.jsx(OnenewAdmin.AiSettings,{react:H,get:IL,post:RL})},{path:"subscribe-template",element:Q.jsx(WQe,{})}');
   source=replaceOnce(source,'const KGt=[','const KGt=[{title:"AI运维助手设置",key:"ai",icon:Q.jsx(Zm,{size:18}),href:"/config/system/ai",description:"API、模型与密钥配置"},');
   const shellStart=source.indexOf('const sct='),shellEnd=source.indexOf('var oct=',shellStart);

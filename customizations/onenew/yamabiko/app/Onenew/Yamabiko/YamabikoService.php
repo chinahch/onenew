@@ -1,0 +1,380 @@
+<?php
+
+namespace App\Onenew\Yamabiko;
+
+use Illuminate\Support\Facades\DB;
+
+final class YamabikoService
+{
+    public const DEFAULT_TSUBASA_VERSION = 'v1.0.0-rc.3';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko_v1.0.0-rc.3_windows_amd64.zip';
+
+    public static function panelUrl(string $fallback): string
+    {
+        $configured = trim((string) admin_setting('app_url', ''));
+        return rtrim($configured !== '' ? $configured : $fallback, '/');
+    }
+
+    public static function clientDownloadUrl(): string
+    {
+        $custom = trim((string) admin_setting('onenew_yamabiko_client_url', ''));
+        return $custom !== '' ? $custom : self::DEFAULT_CLIENT_ZIP_URL;
+    }
+
+    public static function formatHostPort(string $host, int $port): string
+    {
+        $trimmed = trim($host, " []\t\n\r");
+        if (str_contains($trimmed, ':')) {
+            return '[' . $trimmed . ']:' . $port;
+        }
+        return $trimmed . ':' . $port;
+    }
+
+    public static function isPeerActive(object $peer, ?int $now = null): bool
+    {
+        $now ??= time();
+        if (!((bool) $peer->enabled)) {
+            return false;
+        }
+        if ($peer->expires_at !== null && (int) $peer->expires_at <= $now) {
+            return false;
+        }
+        return true;
+    }
+
+    public static function nextTunnelIp(int $serverId, string $tunAddr): string
+    {
+        $ipPart = explode('/', trim($tunAddr))[0] ?? '10.9.0.1';
+        $parts = explode('.', $ipPart);
+        $prefix = (count($parts) === 4 && ctype_digit($parts[0]) && ctype_digit($parts[1]) && ctype_digit($parts[2]))
+            ? "{$parts[0]}.{$parts[1]}.{$parts[2]}"
+            : '10.9.0';
+        $serverHost = (count($parts) === 4 && ctype_digit($parts[3])) ? (int) $parts[3] : 1;
+
+        $used = DB::table('v2_onenew_yamabiko_peers')
+            ->where('server_id', $serverId)
+            ->pluck('tunnel_ip')
+            ->map(function ($ip) {
+                $bare = explode('/', (string) $ip)[0];
+                $segs = explode('.', $bare);
+                return count($segs) === 4 ? (int) $segs[3] : 0;
+            })
+            ->all();
+
+        for ($i = 2; $i <= 254; $i++) {
+            if ($i === $serverHost) {
+                continue;
+            }
+            if (!in_array($i, $used, true)) {
+                return "{$prefix}.{$i}/32";
+            }
+        }
+        return "{$prefix}.254/32";
+    }
+
+    /**
+     * @return array{toml: string, active_count: int}
+     */
+    public static function renderPeersToml(object $server, ?int $now = null): array
+    {
+        $now ??= time();
+        $peers = DB::table('v2_onenew_yamabiko_peers')
+            ->where('server_id', (int) $server->id)
+            ->orderBy('id')
+            ->get();
+
+        $blocks = [
+            '# Managed by Onenew Yamabiko sync',
+            '# Server: ' . str_replace(["\r", "\n"], ' ', (string) $server->name),
+            '# Updated: ' . gmdate('Y-m-d\TH:i:s\Z', $now),
+        ];
+        $activeCount = 0;
+
+        foreach ($peers as $peer) {
+            if (!self::isPeerActive($peer, $now)) {
+                continue;
+            }
+            $activeCount++;
+            $name = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
+            $password = self::escapeTomlString((string) $peer->password);
+            $tunnelIp = self::escapeTomlString((string) $peer->tunnel_ip);
+            $blocks[] = '';
+            $blocks[] = "[{$name}]";
+            $blocks[] = "password = \"{$password}\"";
+            $blocks[] = "allowed_ips = [\"{$tunnelIp}\"]";
+        }
+
+        return [
+            'toml' => implode("\n", $blocks) . "\n",
+            'active_count' => $activeCount,
+        ];
+    }
+
+    public static function renderClientToml(object $server, object $peer): string
+    {
+        $exit = self::formatHostPort((string) $server->host, (int) $server->udp_port_start);
+        $tag = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $server->name) ?: 'VPS';
+        $password = self::escapeTomlString((string) $peer->password);
+        $lookMode = strtolower((string) ($server->look_mode ?? 'quic'));
+        $lookName = self::escapeTomlString((string) ($server->look_name ?: 'www.cloudflare.com'));
+        $hop = self::escapeTomlString(trim((string) ($server->hop_interval ?? '')));
+        $paths = max(1, min(8, (int) ($server->paths ?? 4)));
+        $socksPort = max(1, min(65535, (int) ($peer->local_socks_port ?? 1080)));
+        $ctrlPort = max(1, min(65535, (int) ($peer->local_control_port ?? 9301)));
+        $streamsTcp = ((bool) ($server->streams_tcp ?? true)) ? 'true' : 'false';
+
+        $lines = [
+            "password = \"{$password}\"",
+            "exits = [\"{$tag}={$exit}\"]",
+            'transport = "udp"',
+            "socks-listen = \"127.0.0.1:{$socksPort}\"",
+            "control = \"127.0.0.1:{$ctrlPort}\"",
+            "paths = {$paths}",
+            'reorder = true',
+        ];
+        if ($hop !== '') {
+            $lines[] = "hop = \"{$hop}\"";
+        }
+        if ($lookMode === 'quic') {
+            $lines[] = 'look = "quic"';
+            $lines[] = "look-name = \"{$lookName}\"";
+        }
+        $lines[] = '';
+        $lines[] = '[fec]';
+        $lines[] = 'enabled = true';
+        $lines[] = '';
+        $lines[] = '[obfs]';
+        $lines[] = 'enabled = ' . ($lookMode === 'quic' ? 'false' : 'true');
+        $lines[] = '';
+        $lines[] = '[streams]';
+        $lines[] = "tcp = {$streamsTcp}";
+        $lines[] = 'udp = false';
+
+        return implode("\n", $lines) . "\n";
+    }
+
+    public static function renderServerInstallCommand(object $server, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/install.sh?token=' . rawurlencode((string) $server->sync_token);
+        return 'unset HISTFILE; curl -fsSL "' . $url . '" | bash';
+    }
+
+    public static function renderServerInstallScript(object $server, string $panelUrl): string
+    {
+        $version = self::DEFAULT_TSUBASA_VERSION;
+        $syncUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/peers.toml';
+        $token = (string) $server->sync_token;
+        $start = max(1, min(65535, (int) $server->udp_port_start));
+        $end = max($start, min(65535, (int) $server->udp_port_end));
+        $listen = $start === $end ? ":{$start}" : ":{$start}-{$end}";
+        $tunAddr = (string) ($server->tun_addr ?: '10.9.0.1/24');
+        $lookMode = strtolower((string) ($server->look_mode ?? 'quic'));
+        $lookSite = (string) ($server->look_site ?: 'www.cloudflare.com:443');
+        $tcpPort = $server->tcp_listen_port !== null && (int) $server->tcp_listen_port > 0
+            ? (int) $server->tcp_listen_port
+            : null;
+        $streamsFlag = ((bool) ($server->streams_tcp ?? true)) ? ' -streams' : '';
+        $lookFlags = $lookMode === 'quic'
+            ? ' -look quic -look-site ' . escapeshellarg($lookSite)
+            : ' -obfs';
+        $tcpFlag = $tcpPort !== null ? ' -tcp-listen ' . escapeshellarg(":{$tcpPort}") : '';
+        $execStart = "/usr/local/bin/tsubasa-tun -mode server -listen {$listen} -tun-addr "
+            . escapeshellarg($tunAddr)
+            . " -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml";
+
+        return <<<BASH
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="{$version}"
+SYNC_URL="{$syncUrl}"
+SYNC_TOKEN="{$token}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Please run as root." >&2
+  exit 1
+fi
+
+ARCH="$(uname -m)"
+case "\$ARCH" in
+  x86_64|amd64) T_ARCH="amd64" ;;
+  aarch64|arm64) T_ARCH="arm64" ;;
+  *) echo "Unsupported arch: \$ARCH" >&2; exit 1 ;;
+esac
+
+if ! command -v curl >/dev/null 2>&1 || ! command -v iptables >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y && apt-get install -y curl tar iptables openssl ca-certificates
+  fi
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "\$TMP_DIR"' EXIT
+
+if [ ! -x /usr/local/bin/tsubasa-tun ]; then
+  echo "[1/4] Downloading tsubasa-tun \${VERSION} (\${T_ARCH})..."
+  URL="https://github.com/AFK-in-RL/tsubasa/releases/download/\${VERSION}/tsubasa_\${VERSION}_linux_\${T_ARCH}.tar.gz"
+  curl -fsSL "\$URL" -o "\$TMP_DIR/tsubasa.tar.gz"
+  tar -xzf "\$TMP_DIR/tsubasa.tar.gz" -C "\$TMP_DIR"
+  BIN="\$(find "\$TMP_DIR" -type f -name 'tsubasa-tun' | head -n 1)"
+  if [ -z "\$BIN" ]; then
+    echo "tsubasa-tun binary not found in archive" >&2
+    exit 1
+  fi
+  install -m 755 "\$BIN" /usr/local/bin/tsubasa-tun
+else
+  echo "[1/4] tsubasa-tun already installed, skipping download."
+fi
+
+echo "[2/4] Configuring /etc/tsubasa..."
+mkdir -p /etc/tsubasa
+chmod 700 /etc/tsubasa
+cat > /etc/tsubasa/sync.env <<'EOF'
+SYNC_URL={$syncUrl}
+SYNC_TOKEN={$token}
+EOF
+chmod 600 /etc/tsubasa/sync.env
+
+cat > /usr/local/bin/tsubasa-sync.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source /etc/tsubasa/sync.env
+TMP="$(mktemp)"
+trap 'rm -f "$TMP"' EXIT
+curl -fsSL -H "Authorization: Bearer ${SYNC_TOKEN}" "$SYNC_URL" -o "$TMP"
+if [ ! -f /etc/tsubasa/peers.toml ] || ! cmp -s "$TMP" /etc/tsubasa/peers.toml; then
+  install -m 600 "$TMP" /etc/tsubasa/peers.toml
+  if systemctl is-active --quiet tsubasa; then
+    systemctl restart tsubasa
+  fi
+fi
+EOF
+chmod 700 /usr/local/bin/tsubasa-sync.sh
+
+echo "[3/4] Initial peers.toml sync..."
+/usr/local/bin/tsubasa-sync.sh
+
+echo "[4/4] Installing systemd service & timer..."
+cat > /etc/systemd/system/tsubasa.service <<'EOF'
+[Unit]
+Description=Tsubasa VPN Server (Onenew Yamabiko Sync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={$execStart}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/tsubasa-sync.service <<'EOF'
+[Unit]
+Description=Sync Tsubasa peers from Onenew
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tsubasa-sync.sh
+EOF
+
+cat > /etc/systemd/system/tsubasa-sync.timer <<'EOF'
+[Unit]
+Description=Periodic Tsubasa peers sync
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+Unit=tsubasa-sync.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now tsubasa.service
+systemctl enable --now tsubasa-sync.timer
+systemctl --no-pager --full status tsubasa.service | head -n 12 || true
+echo "Done! Tsubasa is running and syncing peers every 5 minutes."
+BASH;
+    }
+
+    public static function renderClientInstallCommand(object $peer, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/client/' . rawurlencode((string) $peer->install_token)
+            . '/install.ps1';
+        return 'irm "' . $url . '" | iex';
+    }
+
+    public static function renderClientInstallScript(object $server, object $peer, string $panelUrl): string
+    {
+        $safeName = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
+        $zipUrl = self::clientDownloadUrl();
+        $tomlUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/client/' . rawurlencode((string) $peer->install_token)
+            . '/yamabiko.toml';
+        $socksPort = (int) ($peer->local_socks_port ?? 1080);
+        $ctrlPort = (int) ($peer->local_control_port ?? 9301);
+        $expiresAt = $peer->expires_at !== null ? (int) $peer->expires_at : 0;
+        $cleanupBlock = '';
+        if ($expiresAt > 0) {
+            $iso = gmdate('Y-m-d\TH:i:s\Z', $expiresAt);
+            $cleanupBlock = <<<PS
+
+# Optional local expiry cleanup (true enforcement happens server-side on VPS)
+\$expireUtc = [DateTimeOffset]::Parse("{$iso}").ToLocalTime().DateTime
+if (\$expireUtc -gt (Get-Date)) {
+  \$taskName = "YamabikoCleanup_{$safeName}"
+  \$cleanCmd = "Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like '\$dir*' } | Stop-Process -Force; Remove-Item -Recurse -Force '\$dir' -ErrorAction SilentlyContinue"
+  \$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command \`"\$cleanCmd\`""
+  \$trigger = New-ScheduledTaskTrigger -Once -At \$expireUtc
+  Register-ScheduledTask -TaskName \$taskName -Action \$action -Trigger \$trigger -Force | Out-Null
+  Write-Host "已设置本地到期自动清理时间: \$expireUtc" -ForegroundColor Yellow
+}
+PS;
+        }
+
+        return <<<PS
+\$ErrorActionPreference = 'Stop'
+\$dir = Join-Path \$env:LOCALAPPDATA "Yamabiko\\{$safeName}"
+New-Item -ItemType Directory -Force -Path \$dir | Out-Null
+\$exe = Join-Path \$dir "yamabiko.exe"
+\$cfg = Join-Path \$dir "yamabiko.toml"
+
+if (-not (Test-Path \$exe)) {
+  Write-Host "[1/3] 正在下载 yamabiko 客户端..." -ForegroundColor Cyan
+  \$zip = Join-Path \$dir "yamabiko.zip"
+  Invoke-WebRequest -Uri "{$zipUrl}" -OutFile \$zip -UseBasicParsing
+  Expand-Archive -Path \$zip -DestinationPath \$dir -Force
+  Remove-Item \$zip -Force -ErrorAction SilentlyContinue
+  \$found = Get-ChildItem -Path \$dir -Recurse -Filter "yamabiko.exe" | Select-Object -First 1
+  if (-not \$found) { throw "压缩包中未找到 yamabiko.exe" }
+  if (\$found.FullName -ne \$exe) { Copy-Item \$found.FullName \$exe -Force }
+} else {
+  Write-Host "[1/3] 已检测到 yamabiko.exe，跳过下载。" -ForegroundColor Green
+}
+
+Write-Host "[2/3] 正在写入配置文件..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri "{$tomlUrl}" -OutFile \$cfg -UseBasicParsing
+{$cleanupBlock}
+Write-Host "[3/3] 正在启动 yamabiko..." -ForegroundColor Cyan
+Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath \$exe -ArgumentList "-config", \$cfg -WorkingDirectory \$dir -WindowStyle Hidden
+Write-Host "启动完成！SOCKS5/HTTP: 127.0.0.1:{$socksPort} | 控制面板: http://127.0.0.1:{$ctrlPort}/" -ForegroundColor Green
+Write-Host "安装目录: \$dir"
+PS;
+    }
+
+    private static function escapeTomlString(string $value): string
+    {
+        return str_replace(['\\', '"', "\r", "\n"], ['\\\\', '\\"', '', ''], $value);
+    }
+}

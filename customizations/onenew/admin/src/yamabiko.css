@@ -1,0 +1,224 @@
+.onenew-ymbk {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.onenew-ymbk-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.onenew-ymbk-title {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.onenew-ymbk-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  opacity: 0.72;
+}
+
+.onenew-ymbk-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.onenew-ymbk-card {
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 12px;
+  padding: 16px;
+  background: var(--background, #fff);
+}
+
+.onenew-ymbk-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.onenew-ymbk-server {
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  border-radius: 10px;
+  padding: 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.onenew-ymbk-server.is-active {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.28);
+}
+
+.onenew-ymbk-server-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.onenew-ymbk-server-name {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.onenew-ymbk-meta {
+  font-size: 12px;
+  opacity: 0.76;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+.onenew-ymbk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.onenew-ymbk-badge.ok { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.onenew-ymbk-badge.warn { background: rgba(245, 158, 11, 0.15); color: #d97706; }
+.onenew-ymbk-badge.err { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.onenew-ymbk-badge.muted { background: rgba(107, 114, 128, 0.16); color: #6b7280; }
+
+.onenew-ymbk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: transparent;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.onenew-ymbk-btn.sm { padding: 4px 8px; font-size: 12px; }
+.onenew-ymbk-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+.onenew-ymbk-btn.danger { color: #dc2626; border-color: rgba(220, 38, 38, 0.35); }
+.onenew-ymbk-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.onenew-ymbk-table-wrap {
+  overflow-x: auto;
+}
+
+.onenew-ymbk-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.onenew-ymbk-table th,
+.onenew-ymbk-table td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+  vertical-align: middle;
+}
+
+.onenew-ymbk-table th {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.72;
+}
+
+.onenew-ymbk-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(15, 23, 42, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.onenew-ymbk-modal {
+  width: 100%;
+  max-width: 640px;
+  max-height: 90vh;
+  overflow-y: auto;
+  border-radius: 14px;
+  background: var(--background, #fff);
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.onenew-ymbk-modal h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.onenew-ymbk-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .onenew-ymbk-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.onenew-ymbk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.onenew-ymbk-field input,
+.onenew-ymbk-field select,
+.onenew-ymbk-field textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.32);
+  background: transparent;
+  font-size: 13px;
+}
+
+.onenew-ymbk-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.onenew-ymbk-note {
+  font-size: 12px;
+  opacity: 0.78;
+  line-height: 1.5;
+}
+
+.onenew-ymbk-err {
+  font-size: 12px;
+  color: #dc2626;
+  margin: 0;
+}

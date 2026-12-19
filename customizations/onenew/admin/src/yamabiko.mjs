@@ -1,0 +1,544 @@
+import { formatDateTimeInput, parseDateTimeInput } from './datetime-input.mjs';
+
+const API = '/api/onenew/admin/yamabiko';
+
+function formatRelativeOrTime(epochSec) {
+  if (!epochSec) return '从未同步';
+  return formatDateTimeInput(epochSec) || '未知';
+}
+
+function peerStatus(peer) {
+  if (!peer.enabled) return { label: '已禁用', tone: 'muted' };
+  if (peer.is_expired) return { label: '已过期', tone: 'err' };
+  if (!peer.expires_at) return { label: '永久', tone: 'ok' };
+  const leftSec = peer.expires_at - Math.floor(Date.now() / 1000);
+  if (leftSec <= 3 * 86400) return { label: '即将到期', tone: 'warn' };
+  return { label: '正常', tone: 'ok' };
+}
+
+async function copyText(text) {
+  if (navigator?.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  ta.remove();
+}
+
+function downloadText(filename, content) {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const emptyServer = () => ({
+  id: null,
+  name: '',
+  host: '',
+  udp_port_start: 15300,
+  udp_port_end: 15331,
+  tcp_listen_port: 443,
+  look_mode: 'quic',
+  look_site: 'www.cloudflare.com:443',
+  look_name: 'www.cloudflare.com',
+  tun_addr: '10.9.0.1/24',
+  hop_interval: '10m',
+  paths: 4,
+  streams_tcp: true,
+  enabled: true,
+  remarks: '',
+});
+
+const emptyPeer = serverId => ({
+  id: null,
+  server_id: serverId,
+  name: '',
+  label: '',
+  tunnel_ip: '',
+  local_socks_port: 1080,
+  local_control_port: 9301,
+  expires_text: '',
+  enabled: true,
+  remarks: '',
+});
+
+export function YamabikoPage({ react: React, get, post }) {
+  const h = React.createElement;
+  const [data, setData] = React.useState({ servers: [], peers: [], settings: {} });
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+  const [selectedServerId, setSelectedServerId] = React.useState(null);
+
+  const [serverModal, setServerModal] = React.useState(null);
+  const [peerModal, setPeerModal] = React.useState(null);
+  const [cmdModal, setCmdModal] = React.useState(null);
+  const [exportModal, setExportModal] = React.useState(null);
+  const [showSettings, setShowSettings] = React.useState(false);
+  const [clientUrlDraft, setClientUrlDraft] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await get(`${API}/overview`, { baseURL: '/' });
+      setData(res || { servers: [], peers: [], settings: {} });
+      setClientUrlDraft(res?.settings?.client_download_url || '');
+      const list = res?.servers || [];
+      setSelectedServerId(prev => {
+        if (prev && list.some(s => s.id === prev)) return prev;
+        return list.length ? list[0].id : null;
+      });
+    } catch (e) {
+      setError(e?.message || '加载 Yamabiko 数据失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [get]);
+
+  React.useEffect(() => {
+    load();
+  }, [load]);
+
+  const flash = msg => {
+    setNotice(msg);
+    setTimeout(() => setNotice(cur => (cur === msg ? '' : cur)), 2500);
+  };
+
+  const handleCopy = async (text, label) => {
+    try {
+      await copyText(text);
+      flash(`已复制${label}`);
+    } catch {
+      setError('复制失败，请手动选中复制');
+    }
+  };
+
+  const selectedServer = (data.servers || []).find(s => s.id === selectedServerId) || null;
+  const serverPeers = selectedServer
+    ? (data.peers || []).filter(p => p.server_id === selectedServer.id)
+    : [];
+
+  const saveSettings = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await post(`${API}/settings`, { client_download_url: clientUrlDraft.trim() }, { baseURL: '/' });
+      flash('客户端直链设置已保存');
+      await load();
+    } catch (e) {
+      setError(e?.message || '保存设置失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitServer = async e => {
+    e.preventDefault();
+    if (!serverModal) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await post(`${API}/servers/save`, {
+        ...serverModal,
+        udp_port_start: Number(serverModal.udp_port_start),
+        udp_port_end: Number(serverModal.udp_port_end),
+        tcp_listen_port: serverModal.tcp_listen_port === '' || serverModal.tcp_listen_port === null
+          ? null
+          : Number(serverModal.tcp_listen_port),
+        paths: Number(serverModal.paths || 4),
+      }, { baseURL: '/' });
+      setServerModal(null);
+      await load();
+      if (res?.id) setSelectedServerId(res.id);
+      flash('节点已保存');
+    } catch (err) {
+      setError(err?.message || '保存节点失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteServer = async server => {
+    if (!window.confirm(`确定删除节点「${server.name}」及其下全部子账号吗？`)) return;
+    setBusy(true);
+    try {
+      await post(`${API}/servers/delete`, { id: server.id }, { baseURL: '/' });
+      await load();
+      flash('节点已删除');
+    } catch (err) {
+      setError(err?.message || '删除节点失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rotateServerToken = async server => {
+    if (!window.confirm(`轮换「${server.name}」的同步 Token 后，需要在 VPS 重新执行接入命令。继续？`)) return;
+    setBusy(true);
+    try {
+      await post(`${API}/servers/rotate-token`, { id: server.id }, { baseURL: '/' });
+      await load();
+      flash('同步 Token 已轮换');
+    } catch (err) {
+      setError(err?.message || '轮换失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openServerInstall = async server => {
+    try {
+      const res = await get(`${API}/servers/${server.id}/install-command`, { baseURL: '/' });
+      setCmdModal({ name: server.name, command: res.command, syncUrl: res.sync_url });
+    } catch (err) {
+      setError(err?.message || '获取接入命令失败');
+    }
+  };
+
+  const submitPeer = async e => {
+    e.preventDefault();
+    if (!peerModal) return;
+    let expiresAt = null;
+    const rawExp = String(peerModal.expires_text || '').trim();
+    if (rawExp) {
+      expiresAt = parseDateTimeInput(rawExp);
+      if (expiresAt === null) {
+        setError('到期时间格式无效，示例：2027-01-20 23:59:59（留空表示永久）');
+        return;
+      }
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await post(`${API}/peers/save`, {
+        id: peerModal.id,
+        server_id: Number(peerModal.server_id),
+        name: peerModal.name.trim(),
+        label: peerModal.label.trim(),
+        tunnel_ip: peerModal.tunnel_ip.trim() || null,
+        local_socks_port: Number(peerModal.local_socks_port || 1080),
+        local_control_port: Number(peerModal.local_control_port || 9301),
+        expires_at: expiresAt,
+        enabled: !!peerModal.enabled,
+        remarks: peerModal.remarks.trim(),
+      }, { baseURL: '/' });
+      setPeerModal(null);
+      await load();
+      flash('子账号已保存，VPS 将在 5 分钟内自动同步');
+    } catch (err) {
+      setError(err?.message || '保存子账号失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const togglePeer = async peer => {
+    setBusy(true);
+    try {
+      await post(`${API}/peers/toggle`, { id: peer.id, enabled: !peer.enabled }, { baseURL: '/' });
+      await load();
+      flash(!peer.enabled ? '已启用' : '已禁用（VPS 下次同步时踢出）');
+    } catch (err) {
+      setError(err?.message || '切换状态失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renewPeer = async (peer, days) => {
+    setBusy(true);
+    try {
+      await post(`${API}/peers/renew`, { id: peer.id, days }, { baseURL: '/' });
+      await load();
+      flash(`已为 ${peer.name} 续期 ${days} 天`);
+    } catch (err) {
+      setError(err?.message || '续期失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rotatePeer = async peer => {
+    if (!window.confirm(`重置「${peer.name}」的密码和安装链接后，旧配置将失效。继续？`)) return;
+    setBusy(true);
+    try {
+      await post(`${API}/peers/rotate-credentials`, { id: peer.id }, { baseURL: '/' });
+      await load();
+      flash('已重置密码与安装链接');
+    } catch (err) {
+      setError(err?.message || '重置失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deletePeer = async peer => {
+    if (!window.confirm(`确定删除子账号「${peer.name}」吗？`)) return;
+    setBusy(true);
+    try {
+      await post(`${API}/peers/delete`, { id: peer.id }, { baseURL: '/' });
+      await load();
+      flash('子账号已删除');
+    } catch (err) {
+      setError(err?.message || '删除失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openExport = async peer => {
+    try {
+      const res = await get(`${API}/peers/${peer.id}/export`, { baseURL: '/' });
+      setExportModal(res);
+    } catch (err) {
+      setError(err?.message || '导出配置失败');
+    }
+  };
+
+  return h('div', { className: 'onenew-ymbk' },
+    h('div', { className: 'onenew-ymbk-header' },
+      h('div', null,
+        h('h1', { className: 'onenew-ymbk-title' }, 'Yamabiko 隧道管理'),
+        h('p', { className: 'onenew-ymbk-sub' }, '自用 Tsubasa / Yamabiko 多用户到期同步管理，独立于普通机场订阅。')
+      ),
+      h('div', { className: 'onenew-ymbk-actions' },
+        h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setShowSettings(v => !v) }, '客户端直链设置'),
+        h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: load, disabled: loading }, '刷新'),
+        h('button', { type: 'button', className: 'onenew-ymbk-btn primary', onClick: () => setServerModal(emptyServer()) }, '新建节点')
+      )
+    ),
+
+    error && h('p', { className: 'onenew-ymbk-err', role: 'alert' }, error),
+    notice && h('div', { className: 'onenew-ymbk-badge ok' }, notice),
+
+    showSettings && h('div', { className: 'onenew-ymbk-card' },
+      h('div', { className: 'onenew-ymbk-field' },
+        h('label', null, 'Windows 客户端直链地址（可选，填你自己的镜像/网盘直链，国内用户可免梯子执行 PowerShell 一键安装）'),
+        h('div', { style: { display: 'flex', gap: '8px', marginTop: '6px' } },
+          h('input', {
+            type: 'url',
+            value: clientUrlDraft,
+            onChange: e => setClientUrlDraft(e.target.value),
+            placeholder: data?.settings?.default_client_download_url || 'https://github.com/.../yamabiko_windows_amd64.zip',
+          }),
+          h('button', { type: 'button', className: 'onenew-ymbk-btn primary', onClick: saveSettings, disabled: busy }, '保存')
+        )
+      )
+    ),
+
+    h('div', { className: 'onenew-ymbk-card' },
+      loading && !(data.servers || []).length
+        ? h('div', { className: 'onenew-ymbk-note' }, '加载中...')
+        : !(data.servers || []).length
+          ? h('div', { className: 'onenew-ymbk-note' }, '还没有 Yamabiko 节点。点击右上角「新建节点」添加一台 VPS，首次复制接入命令执行后即可全自动同步。')
+          : h('div', { className: 'onenew-ymbk-servers' },
+              (data.servers || []).map(server =>
+                h('div', {
+                  key: server.id,
+                  className: `onenew-ymbk-server${server.id === selectedServerId ? ' is-active' : ''}`,
+                  onClick: () => setSelectedServerId(server.id),
+                },
+                  h('div', { className: 'onenew-ymbk-server-top' },
+                    h('span', { className: 'onenew-ymbk-server-name' }, server.name),
+                    h('span', { className: `onenew-ymbk-badge ${server.enabled ? 'ok' : 'muted'}` }, server.enabled ? '启用中' : '已停用')
+                  ),
+                  h('div', { className: 'onenew-ymbk-meta' }, `${server.host} · UDP ${server.udp_port_start}-${server.udp_port_end}${server.tcp_listen_port ? ` · TCP :${server.tcp_listen_port}` : ''}`),
+                  h('div', { className: 'onenew-ymbk-meta' }, `伪装: ${server.look_mode}${server.hop_interval ? ` · hop=${server.hop_interval}` : ''} · 同步: ${formatRelativeOrTime(server.last_sync_at)} (${server.last_peer_count} 有效)`),
+                  h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '接入命令'),
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setServerModal({ ...server, tcp_listen_port: server.tcp_listen_port ?? '' }) }, '编辑'),
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => rotateServerToken(server) }, '轮换 Token'),
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteServer(server) }, '删除')
+                  )
+                )
+              )
+            )
+    ),
+
+    selectedServer && h('div', { className: 'onenew-ymbk-card' },
+      h('div', { className: 'onenew-ymbk-header', style: { marginBottom: '12px' } },
+        h('div', null,
+          h('strong', null, `${selectedServer.name} · 子账号与到期管理`),
+          h('p', { className: 'onenew-ymbk-sub' }, 'VPS 每 5 分钟自动拉取最新有效名单；到期或禁用后会在服务端强制踢出。')
+        ),
+        h('button', {
+          type: 'button',
+          className: 'onenew-ymbk-btn primary',
+          onClick: () => setPeerModal(emptyPeer(selectedServer.id)),
+        }, '新增子账号')
+      ),
+      !serverPeers.length
+        ? h('div', { className: 'onenew-ymbk-note' }, '该节点还没有子账号，点击「新增子账号」创建一个。')
+        : h('div', { className: 'onenew-ymbk-table-wrap' },
+            h('table', { className: 'onenew-ymbk-table' },
+              h('thead', null,
+                h('tr', null,
+                  h('th', null, '账号 / 备注'),
+                  h('th', null, '状态'),
+                  h('th', null, '虚拟 IP'),
+                  h('th', null, '本地端口'),
+                  h('th', null, '到期时间'),
+                  h('th', null, '操作')
+                )
+              ),
+              h('tbody', null,
+                serverPeers.map(peer => {
+                  const st = peerStatus(peer);
+                  return h('tr', { key: peer.id },
+                    h('td', null,
+                      h('div', { style: { fontWeight: 600 } }, peer.name),
+                      peer.label && h('div', { className: 'onenew-ymbk-note' }, peer.label)
+                    ),
+                    h('td', null, h('span', { className: `onenew-ymbk-badge ${st.tone}` }, st.label)),
+                    h('td', { className: 'onenew-ymbk-meta' }, peer.tunnel_ip),
+                    h('td', { className: 'onenew-ymbk-meta' }, `${peer.local_socks_port} / ${peer.local_control_port}`),
+                    h('td', { className: 'onenew-ymbk-meta' }, peer.expires_at ? formatDateTimeInput(peer.expires_at) : '永久'),
+                    h('td', null,
+                      h('div', { className: 'onenew-ymbk-actions' },
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openExport(peer) }, '配置 / 命令'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => renewPeer(peer, 30) }, '+30天'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => togglePeer(peer) }, peer.enabled ? '禁用' : '启用'),
+                        h('button', {
+                          type: 'button',
+                          className: 'onenew-ymbk-btn sm',
+                          onClick: () => setPeerModal({
+                            id: peer.id,
+                            server_id: peer.server_id,
+                            name: peer.name,
+                            label: peer.label || '',
+                            tunnel_ip: peer.tunnel_ip || '',
+                            local_socks_port: peer.local_socks_port,
+                            local_control_port: peer.local_control_port,
+                            expires_text: peer.expires_at ? formatDateTimeInput(peer.expires_at) : '',
+                            enabled: peer.enabled,
+                            remarks: peer.remarks || '',
+                          }),
+                        }, '编辑'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => rotatePeer(peer) }, '重置密码'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deletePeer(peer) }, '删除')
+                      )
+                    )
+                  );
+                })
+              )
+            )
+          )
+    ),
+
+    serverModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setServerModal(null) },
+      h('form', { className: 'onenew-ymbk-modal', onSubmit: submitServer, onClick: e => e.stopPropagation() },
+        h('h3', null, serverModal.id ? '编辑 Yamabiko 节点' : '新建 Yamabiko 节点'),
+        h('div', { className: 'onenew-ymbk-grid' },
+          h('label', { className: 'onenew-ymbk-field' }, '节点名称（仅用于标识）',
+            h('input', { required: true, value: serverModal.name, onChange: e => setServerModal({ ...serverModal, name: e.target.value }), placeholder: 'VPS1' })),
+          h('label', { className: 'onenew-ymbk-field' }, '入口地址（IPv4 / IPv6 / 域名）',
+            h('input', { required: true, value: serverModal.host, onChange: e => setServerModal({ ...serverModal, host: e.target.value }), placeholder: '2401:2660:2:e3::a' })),
+          h('label', { className: 'onenew-ymbk-field' }, 'UDP 起始端口',
+            h('input', { required: true, type: 'number', value: serverModal.udp_port_start, onChange: e => setServerModal({ ...serverModal, udp_port_start: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, 'UDP 结束端口',
+            h('input', { required: true, type: 'number', value: serverModal.udp_port_end, onChange: e => setServerModal({ ...serverModal, udp_port_end: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, 'TCP 回退端口（留空关闭）',
+            h('input', { type: 'number', value: serverModal.tcp_listen_port ?? '', onChange: e => setServerModal({ ...serverModal, tcp_listen_port: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '伪装模式',
+            h('select', { value: serverModal.look_mode, onChange: e => setServerModal({ ...serverModal, look_mode: e.target.value }) },
+              h('option', { value: 'quic' }, 'QUIC 伪装 (-look quic)'),
+              h('option', { value: 'obfs' }, '随机混淆 (-obfs)'))),
+          h('label', { className: 'onenew-ymbk-field' }, '伪装回源站点 (-look-site)',
+            h('input', { value: serverModal.look_site, onChange: e => setServerModal({ ...serverModal, look_site: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '客户端 SNI (look-name)',
+            h('input', { value: serverModal.look_name, onChange: e => setServerModal({ ...serverModal, look_name: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '虚拟网卡地址 (-tun-addr)',
+            h('input', { value: serverModal.tun_addr, onChange: e => setServerModal({ ...serverModal, tun_addr: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '主动跳端口周期 (hop)',
+            h('input', { value: serverModal.hop_interval, onChange: e => setServerModal({ ...serverModal, hop_interval: e.target.value }), placeholder: '10m（留空关闭）' })),
+          h('label', { className: 'onenew-ymbk-field' }, '多路径数 (paths)',
+            h('input', { type: 'number', min: 1, max: 8, value: serverModal.paths, onChange: e => setServerModal({ ...serverModal, paths: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, 'TCP 可靠流 (-streams)',
+            h('select', { value: serverModal.streams_tcp ? '1' : '0', onChange: e => setServerModal({ ...serverModal, streams_tcp: e.target.value === '1' }) },
+              h('option', { value: '1' }, '开启（延迟更低）'),
+              h('option', { value: '0' }, '关闭（传统隧道模式）')))
+        ),
+        h('label', { className: 'onenew-ymbk-field' }, '备注',
+          h('textarea', { rows: 2, value: serverModal.remarks || '', onChange: e => setServerModal({ ...serverModal, remarks: e.target.value }) })),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setServerModal(null) }, '取消'),
+          h('button', { type: 'submit', className: 'onenew-ymbk-btn primary', disabled: busy }, '保存节点')
+        )
+      )
+    ),
+
+    peerModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setPeerModal(null) },
+      h('form', { className: 'onenew-ymbk-modal', onSubmit: submitPeer, onClick: e => e.stopPropagation() },
+        h('h3', null, peerModal.id ? '编辑子账号' : '新增子账号'),
+        h('div', { className: 'onenew-ymbk-grid' },
+          h('label', { className: 'onenew-ymbk-field' }, '账号标识（仅限字母/数字/_/-）',
+            h('input', { required: true, pattern: '[a-zA-Z0-9_-]+', value: peerModal.name, onChange: e => setPeerModal({ ...peerModal, name: e.target.value }), placeholder: 'owner' })),
+          h('label', { className: 'onenew-ymbk-field' }, '显示备注',
+            h('input', { value: peerModal.label, onChange: e => setPeerModal({ ...peerModal, label: e.target.value }), placeholder: '自己电脑 / 朋友A' })),
+          h('label', { className: 'onenew-ymbk-field' }, '虚拟 IP（留空自动分配）',
+            h('input', { value: peerModal.tunnel_ip, onChange: e => setPeerModal({ ...peerModal, tunnel_ip: e.target.value }), placeholder: '10.9.0.2/32' })),
+          h('label', { className: 'onenew-ymbk-field' }, '到期时间（留空永久）',
+            h('input', { value: peerModal.expires_text, onChange: e => setPeerModal({ ...peerModal, expires_text: e.target.value }), placeholder: '2027-01-20 23:59:59' })),
+          h('label', { className: 'onenew-ymbk-field' }, '本地 SOCKS5/HTTP 端口',
+            h('input', { type: 'number', value: peerModal.local_socks_port, onChange: e => setPeerModal({ ...peerModal, local_socks_port: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '本地控制面板端口',
+            h('input', { type: 'number', value: peerModal.local_control_port, onChange: e => setPeerModal({ ...peerModal, local_control_port: e.target.value }) }))
+        ),
+        h('div', { className: 'onenew-ymbk-note' }, '密码与专属安装链接在创建时自动随机生成；如需更换请在列表点击「重置密码」。'),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setPeerModal(null) }, '取消'),
+          h('button', { type: 'submit', className: 'onenew-ymbk-btn primary', disabled: busy }, '保存子账号')
+        )
+      )
+    ),
+
+    cmdModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setCmdModal(null) },
+      h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
+        h('h3', null, `VPS 接入命令 · ${cmdModal.name}`),
+        h('p', { className: 'onenew-ymbk-note' }, '在对应 VPS 上以 root 执行一次即可完成安装 tsubasa-tun、生成 systemd 服务并每 5 分钟自动同步有效名单。命令前自带 unset HISTFILE，不会写入历史记录。'),
+        h('pre', { className: 'onenew-ymbk-code' }, cmdModal.command),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn primary', onClick: () => handleCopy(cmdModal.command, '接入命令') }, '复制命令'),
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setCmdModal(null) }, '关闭')
+        )
+      )
+    ),
+
+    exportModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setExportModal(null) },
+      h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
+        h('h3', null, `客户端配置与安装命令 · ${exportModal.name} (${exportModal.server_name})`),
+        !exportModal.is_active && h('p', { className: 'onenew-ymbk-err' }, '提示：该账号当前已禁用或已过期，安装命令与服务端连接均会被拒绝。'),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'Windows PowerShell 一键安装命令（含可选到期本地自动清理）'),
+          h('pre', { className: 'onenew-ymbk-code' }, exportModal.ps_command),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(exportModal.ps_command, 'PowerShell 命令') }, '复制安装命令')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'yamabiko.toml 配置内容'),
+          h('pre', { className: 'onenew-ymbk-code' }, exportModal.toml),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(exportModal.toml, 'yamabiko.toml') }, '复制配置'),
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => downloadText(`yamabiko-${exportModal.name}.toml`, exportModal.toml) }, '下载 .toml')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setExportModal(null) }, '关闭')
+        )
+      )
+    )
+  );
+}
