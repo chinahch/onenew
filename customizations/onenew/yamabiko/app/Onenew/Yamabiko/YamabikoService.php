@@ -429,6 +429,9 @@ YAML . "\n";
             return null;
         }
         $outbound = $variant['settings'];
+        if (empty($outbound['type']) && !empty($variant['protocol'])) {
+            $outbound['type'] = (string) $variant['protocol'];
+        }
         $outbound['tag'] = 'landing';
 
         return [
