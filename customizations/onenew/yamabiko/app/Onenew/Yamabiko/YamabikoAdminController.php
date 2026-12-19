@@ -317,10 +317,20 @@ class YamabikoAdminController extends Controller
             return response()->json(['message' => '所属节点不存在'], 404);
         }
         $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        $displayName = trim((string) ($peer->label ?? '')) !== ''
+            ? trim((string) $peer->label)
+            : (string) $server->name . '-' . (string) $peer->name;
+        $socksPort = max(1, min(65535, (int) ($peer->local_socks_port ?? 1080)));
+        $socksLink = 'socks://Og@127.0.0.1:' . $socksPort . '#' . rawurlencode($displayName);
+        $yamlName = str_replace(['"', "\r", "\n"], ['\\"', '', ''], $displayName);
+        $clashYaml = "- name: \"{$yamlName}\"\n  type: socks5\n  server: 127.0.0.1\n  port: {$socksPort}";
 
         return response()->json([
             'name' => (string) $peer->name,
+            'display_name' => $displayName,
             'server_name' => (string) $server->name,
+            'socks_link' => $socksLink,
+            'clash_yaml' => $clashYaml,
             'toml' => YamabikoService::renderClientToml($server, $peer),
             'ps_command' => YamabikoService::renderClientInstallCommand($peer, $panelUrl),
             'expires_at' => $peer->expires_at !== null ? (int) $peer->expires_at : null,

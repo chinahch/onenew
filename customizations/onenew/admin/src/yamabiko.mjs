@@ -521,7 +521,21 @@ export function YamabikoPage({ react: React, get, post }) {
         h('h3', null, `客户端配置与安装命令 · ${exportModal.name} (${exportModal.server_name})`),
         !exportModal.is_active && h('p', { className: 'onenew-ymbk-err' }, '提示：该账号当前已禁用或已过期，安装命令与服务端连接均会被拒绝。'),
         h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'Windows PowerShell 一键安装命令（含可选到期本地自动清理）'),
+          h('strong', null, 'v2rayN 导入链接（复制到剪贴板后在 v2rayN 按 Ctrl+V）'),
+          h('pre', { className: 'onenew-ymbk-code' }, exportModal.socks_link || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(exportModal.socks_link || '', 'v2rayN 链接') }, '复制 SOCKS 链接')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'Clash / Mihomo 节点片段'),
+          h('pre', { className: 'onenew-ymbk-code' }, exportModal.clash_yaml || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(exportModal.clash_yaml || '', 'Clash 片段') }, '复制 Clash 片段')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'Windows PowerShell 一键安装命令（含开机自启与可选到期本地清理）'),
           h('pre', { className: 'onenew-ymbk-code' }, exportModal.ps_command),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
             h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(exportModal.ps_command, 'PowerShell 命令') }, '复制安装命令')
