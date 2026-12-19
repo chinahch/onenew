@@ -101,7 +101,7 @@ final class YamabikoService
             $blocks[] = '';
             $blocks[] = "[{$name}]";
             $blocks[] = "password = \"{$password}\"";
-            $blocks[] = "allowed_ips = [\"{$tunnelIp}\"]";
+            $blocks[] = "ips = [\"{$tunnelIp}\"]";
         }
 
         return [
