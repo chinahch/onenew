@@ -70,8 +70,38 @@ class YamabikoAdminController extends Controller
             })
             ->values();
 
+        $groups = DB::table('v2_server_group')
+            ->orderBy('id')
+            ->get(['id', 'name'])
+            ->map(fn ($g) => ['id' => (int) $g->id, 'name' => (string) $g->name])
+            ->values();
+
+        $nodes = DB::table('v2_onenew_yamabiko_nodes')
+            ->orderBy('sort')
+            ->orderBy('id')
+            ->get()
+            ->map(function ($n) {
+                return [
+                    'id' => (int) $n->id,
+                    'name' => (string) $n->name,
+                    'channel' => (string) $n->channel,
+                    'server_id' => (int) $n->server_id,
+                    'group_ids' => YamabikoService::parseGroupIds($n->group_ids ?? null),
+                    'host' => (string) $n->host,
+                    'port' => (int) $n->port,
+                    'enabled' => (bool) $n->enabled,
+                    'sort' => (int) $n->sort,
+                    'remarks' => (string) ($n->remarks ?? ''),
+                    'socks_link' => YamabikoService::nodeSocksLink($n),
+                    'clash_yaml' => YamabikoService::nodeClashSnippet($n),
+                ];
+            })
+            ->values();
+
         return response()->json([
             'servers' => $servers,
+            'nodes' => $nodes,
+            'groups' => $groups,
             'peers' => $peers,
             'settings' => [
                 'client_download_url' => (string) admin_setting('onenew_yamabiko_client_url', ''),
@@ -385,6 +415,129 @@ class YamabikoAdminController extends Controller
             'ps_uninstall_command' => YamabikoService::renderClientUninstallCommand($peer),
             'expires_at' => $peer->expires_at !== null ? (int) $peer->expires_at : null,
             'is_active' => YamabikoService::isPeerActive($peer),
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function saveNode(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'id' => 'nullable|integer|min:1',
+            'name' => 'required|string|max:100',
+            'channel' => 'required|in:yamabiko,kcp',
+            'server_id' => 'required|integer|min:1',
+            'group_ids' => 'nullable|array',
+            'group_ids.*' => 'integer|min:1',
+            'host' => 'required|string|max:255',
+            'port' => 'required|integer|min:1|max:65535',
+            'enabled' => 'nullable|boolean',
+            'sort' => 'nullable|integer',
+            'remarks' => 'nullable|string|max:500',
+        ]);
+
+        $serverExists = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $data['server_id'])->exists();
+        if (!$serverExists) {
+            return response()->json(['message' => '绑定的服务器不存在'], 404);
+        }
+
+        $payload = [
+            'name' => trim($data['name']),
+            'channel' => (string) $data['channel'],
+            'server_id' => (int) $data['server_id'],
+            'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
+            'host' => trim($data['host']),
+            'port' => (int) $data['port'],
+            'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
+            'sort' => (int) ($data['sort'] ?? 0),
+            'remarks' => trim((string) ($data['remarks'] ?? '')),
+            'updated_at' => now(),
+        ];
+
+        $id = $data['id'] ?? null;
+        if ($id) {
+            DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $id)->update($payload);
+        } else {
+            $payload['created_at'] = now();
+            $id = DB::table('v2_onenew_yamabiko_nodes')->insertGetId($payload);
+        }
+
+        return response()->json(['ok' => true, 'id' => (int) $id]);
+    }
+
+    public function deleteNode(Request $request): JsonResponse
+    {
+        $data = $request->validate(['id' => 'required|integer|min:1']);
+        DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $data['id'])->delete();
+        return response()->json(['ok' => true]);
+    }
+
+    public function toggleNode(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'id' => 'required|integer|min:1',
+            'enabled' => 'required|boolean',
+        ]);
+        DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $data['id'])->update([
+            'enabled' => (bool) $data['enabled'],
+            'updated_at' => now(),
+        ]);
+        return response()->json(['ok' => true]);
+    }
+
+    public function userLinks(Request $request, int $userId): JsonResponse
+    {
+        $user = DB::table('v2_user')->where('id', $userId)->first();
+        if (!$user) {
+            return response()->json(['message' => '用户不存在'], 404);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        $subPath = trim((string) admin_setting('subscribe_path', 's'), '/');
+        $formalSubUrl = $panelUrl . '/' . $subPath . '/' . (string) $user->token;
+        $yamabikoSubUrl = $panelUrl . '/api/onenew/yamabiko/sub/' . (string) $user->token;
+        $status = YamabikoService::userPeerStatus($user);
+
+        $nodes = YamabikoService::nodesForUser($user);
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
+        $serverMap = empty($serverIds)
+            ? []
+            : DB::table('v2_onenew_yamabiko_servers')->whereIn('id', $serverIds)->get()->keyBy('id')->all();
+
+        $nodeItems = [];
+        foreach ($nodes as $n) {
+            $srv = $serverMap[(int) $n->server_id] ?? null;
+            if (!$srv) {
+                continue;
+            }
+            $isKcp = (string) $n->channel === 'kcp';
+            $peer = $isKcp ? null : YamabikoService::buildBoundPeerObject($srv, $user, $n);
+            $nodeItems[] = [
+                'id' => (int) $n->id,
+                'name' => (string) $n->name,
+                'channel' => (string) $n->channel,
+                'server_name' => (string) $srv->name,
+                'host' => (string) $n->host,
+                'port' => (int) $n->port,
+                'socks_link' => YamabikoService::nodeSocksLink($n),
+                'clash_yaml' => YamabikoService::nodeClashSnippet($n),
+                'install_command' => $isKcp
+                    ? YamabikoService::renderKcpClientInstallCommand($srv, $panelUrl)
+                    : YamabikoService::renderBoundUserInstallCommand($srv, $user, $panelUrl),
+                'config_content' => $isKcp
+                    ? YamabikoService::renderKcpClientYaml($srv)
+                    : YamabikoService::renderClientToml($srv, $peer),
+            ];
+        }
+
+        return response()->json([
+            'user' => [
+                'id' => (int) $user->id,
+                'email' => (string) $user->email,
+                'status' => $status,
+                'is_active' => $status === 'active',
+                'expires_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
+                'subscribe_url' => $formalSubUrl,
+                'yamabiko_sub_url' => $yamabikoSubUrl,
+            ],
+            'nodes' => $nodeItems,
         ])->header('Cache-Control', 'no-store');
     }
 }
