@@ -92,6 +92,7 @@ copyOverlay($custom . '/self-steal/app', $root . '/app');
 copyOverlay($custom . '/telegram-ops/app', $root . '/app');
 copyOverlay($custom . '/ai-operations/app', $root . '/app');
 copyOverlay($custom . '/runtime-logs/app', $root . '/app');
+copyOverlay($custom . '/yamabiko/app', $root . '/app');
 copyOverlay($custom . '/landing-library/app', $root . '/app');
 require $custom . '/landing-library/install.php';
 applyOnenewLandingLibrary($root);
