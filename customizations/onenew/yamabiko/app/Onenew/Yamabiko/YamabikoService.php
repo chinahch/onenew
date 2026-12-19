@@ -680,7 +680,17 @@ Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path
 Start-ScheduledTask -TaskName \$autoTask
 Write-Host "启动完成！SOCKS5 入站: 127.0.0.1:{$localPort}" -ForegroundColor Green
 Write-Host "v2rayN 导入链接: {$socksLink}" -ForegroundColor Cyan
-Write-Host "提示：若未安装 Npcap，请先前往 https://npcap.com/ 安装 (勾选 WinPcap API-compatible Mode)。" -ForegroundColor Yellow
+
+\$npcapSvc = Get-Service -Name npcap -ErrorAction SilentlyContinue
+\$npcapDll = (Test-Path "\$env:SystemRoot\\System32\\Npcap\\wpcap.dll") -or (Test-Path "\$env:SystemRoot\\System32\\wpcap.dll")
+if (\$npcapSvc -and \$npcapSvc.Status -eq 'Running' -and \$npcapDll) {
+  Write-Host "Npcap 检测: 已安装并运行中 ✓" -ForegroundColor Green
+} elseif (\$npcapSvc -and \$npcapDll) {
+  Write-Host "Npcap 检测: 已安装但未运行，正在尝试启动..." -ForegroundColor Yellow
+  try { Start-Service -Name npcap -ErrorAction Stop; Write-Host "Npcap 已启动 ✓" -ForegroundColor Green } catch { Write-Host "Npcap 启动失败，请手动检查服务或重装 Npcap。" -ForegroundColor Red }
+} else {
+  Write-Host "Npcap 检测: 未安装！kcp-over-tcp 无法抓包，请前往 https://npcap.com/ 安装 (勾选 WinPcap API-compatible Mode)。" -ForegroundColor Red
+}
 PS;
     }
 }
