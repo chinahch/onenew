@@ -14,12 +14,14 @@ export function formatDateTimeInput(epochSeconds) {
 
 function normalizeDateTimeText(raw) {
   return raw
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]/g, '')
     .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/[：]/g, ':')
-    .replace(/[－—–]/g, '-')
+    .replace(/[\uff1a\ufe55\u2236]/g, ':')
+    .replace(/[\uff0f\u2044\u2215]/g, '/')
+    .replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]/g, '-')
     .replace(/[年月]/g, '-')
     .replace(/日/g, ' ')
-    .replace(/\u00a0/g, ' ')
+    .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ')
     .trim()
     .replace(/\s+/g, ' ');
 }
