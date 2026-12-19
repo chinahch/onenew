@@ -1121,17 +1121,18 @@ PS;
     {
         $nid = (int) $node->id;
         $landingUnit = "tsubasa-landing-node-{$nid}.service";
+        $syncUnit = "yamabiko-node-{$nid}-sync";
         if ((string) $node->channel === 'kcp') {
             $unit = "kcp-over-tcp-node-{$nid}.service";
             $nftTable = "kcp_landing_node_{$nid}";
             return [
-                'vps' => "systemctl disable --now {$unit} {$landingUnit} 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/systemd/system/{$landingUnit} /etc/kcp-over-tcp/node-{$nid}.yaml /etc/tsubasa/landing-node-{$nid}.json; systemctl daemon-reload; echo \"{$unit} uninstalled.\"",
+                'vps' => "systemctl disable --now {$unit} {$landingUnit} {$syncUnit}.timer {$syncUnit}.service 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /usr/local/bin/{$syncUnit}.sh /etc/kcp-over-tcp/node-{$nid}.yaml /etc/kcp-over-tcp/node-{$nid}.sha256 /etc/tsubasa/landing-node-{$nid}.json; systemctl daemon-reload; echo \"{$unit} uninstalled.\"",
                 'windows' => "Unregister-ScheduledTask -TaskName 'KcpOverTcpAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\kcp-over-tcp\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\kcp-over-tcp\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"kcp-over-tcp node-{$nid} uninstalled.\"",
             ];
         }
         $nftTable = "tsubasa_landing_node_{$nid}";
         return [
-            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/tsubasa/landing-node-{$nid}.json; systemctl daemon-reload; echo \"tsubasa-node-{$nid} uninstalled.\"",
+            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /usr/local/bin/{$syncUnit}.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256; systemctl daemon-reload; echo \"tsubasa-node-{$nid} uninstalled.\"",
             'windows' => "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\Yamabiko\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\Yamabiko\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"Yamabiko node-{$nid} uninstalled.\"",
         ];
     }
@@ -1201,6 +1202,56 @@ PS;
         $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
         $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort);
         $sbVer = ltrim(self::DEFAULT_SINGBOX_VERSION, 'v');
+        $syncUnit = "yamabiko-node-{$nid}-sync";
+        $nodeSyncUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/node/' . $nid
+            . '/install.sh?token=' . rawurlencode((string) $server->sync_token);
+        $hashDir = ((string) $node->channel === 'kcp') ? '/etc/kcp-over-tcp' : '/etc/tsubasa';
+        $hashFile = "{$hashDir}/node-{$nid}.sha256";
+        $vpsSyncBlock = <<<SBLK
+if [ "\${YMBK_FROM_SYNC:-0}" != "1" ]; then
+  mkdir -p {$hashDir}
+  cat > /usr/local/bin/{$syncUnit}.sh <<'EOF_SY'
+#!/usr/bin/env bash
+set -euo pipefail
+TMP=\$(mktemp)
+trap 'rm -f "\$TMP"' EXIT
+curl -fsSL --max-time 20 "{$nodeSyncUrl}" -o "\$TMP"
+NEW_HASH=\$(sha256sum "\$TMP" | awk '{print \$1}')
+OLD_HASH=\$(cat "{$hashFile}" 2>/dev/null || echo "")
+if [ "\$NEW_HASH" = "\$OLD_HASH" ]; then
+  exit 0
+fi
+echo "\$NEW_HASH" > "{$hashFile}"
+YMBK_FROM_SYNC=1 bash "\$TMP"
+EOF_SY
+  chmod 0700 /usr/local/bin/{$syncUnit}.sh
+  cat > /etc/systemd/system/{$syncUnit}.service <<'EOF_SS'
+[Unit]
+Description=Onenew Node {$nid} Auto-Sync
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/{$syncUnit}.sh
+EOF_SS
+  cat > /etc/systemd/system/{$syncUnit}.timer <<'EOF_ST'
+[Unit]
+Description=Onenew Node {$nid} 1-minute Auto-Sync Timer
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF_ST
+  curl -fsSL --max-time 20 "{$nodeSyncUrl}" | sha256sum | awk '{print \$1}' > "{$hashFile}" || true
+  systemctl daemon-reload
+  systemctl enable --now {$syncUnit}.timer
+fi
+SBLK;
 
         if ((string) $node->channel !== 'kcp') {
             $tunName = "tsub{$nid}";
@@ -1307,7 +1358,8 @@ systemctl daemon-reload
 systemctl enable --now {$nodeUnit}
 systemctl restart {$nodeUnit}
 {$landingBlock}
-echo "Done! {$nodeUnit} ({$tunName}, {$tunAddr}) ready."
+{$vpsSyncBlock}
+echo "Done! {$nodeUnit} ({$tunName}, {$tunAddr}) ready (auto-sync every 1m)."
 BASH;
         }
 
@@ -1468,8 +1520,9 @@ systemctl daemon-reload
 systemctl enable --now {$unit}
 systemctl restart {$unit}
 {$kcpLandingBlock}
+{$vpsSyncBlock}
 systemctl --no-pager --full status {$unit} | head -n 10 || true
-echo "Done! {$unit} listening on \${LISTEN_HOST}:{$port}."
+echo "Done! {$unit} listening on \${LISTEN_HOST}:{$port} (auto-sync every 1m)."
 BASH;
     }
 
@@ -1736,9 +1789,9 @@ Set-Content -Path \$syncPs1 -Value \$workerCode -Encoding UTF8
 \$syncVbsContent = "CreateObject(""WScript.Shell"").Run ""powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """"\$syncPs1"""""", 0, False"
 Set-Content -Path \$syncVbs -Value \$syncVbsContent -Encoding ASCII
 
-Write-Host "[1/2] 正在注册每 12 小时自动同步任务 (KcpOverTcpSyncAll)..." -ForegroundColor Cyan
+Write-Host "[1/2] 正在注册每 1 分钟自动同步任务 (KcpOverTcpSyncAll)..." -ForegroundColor Cyan
 \$tLogon = New-ScheduledTaskTrigger -AtLogOn
-\$tRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 12)
+\$tRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
 \$syncAction = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ('//B //NoLogo "{0}"' -f \$syncVbs) -WorkingDirectory \$rootDir
 \$syncPrincipal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
 \$syncSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
@@ -1747,7 +1800,7 @@ Register-ScheduledTask -TaskName "KcpOverTcpSyncAll" -Action \$syncAction -Trigg
 Write-Host "[2/2] 正在立即同步全部 KCP 节点..." -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File \$syncPs1
 Write-Host ""
-Write-Host "完成！已开启开机 + 每 12 小时后台静默自动同步（新增/修改/下线节点无需再手动跑命令）。" -ForegroundColor Green
+Write-Host "完成！已开启开机 + 每 1 分钟后台静默自动同步（新增/修改/下线节点无需再手动跑命令）。" -ForegroundColor Green
 Write-Host "同步日志: \$syncLog" -ForegroundColor Gray
 PS;
     }
