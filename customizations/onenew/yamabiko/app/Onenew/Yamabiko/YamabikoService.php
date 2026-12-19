@@ -8,6 +8,8 @@ final class YamabikoService
 {
     public const DEFAULT_TSUBASA_VERSION = 'v1.0.0-rc.3';
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko-1.0.0-rc.3-windows-amd64.zip';
+    public const DEFAULT_KCP_VERSION = 'v1.4.0';
+    public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
 
     public static function panelUrl(string $fallback): string
     {
@@ -390,5 +392,273 @@ PS;
     private static function escapeTomlString(string $value): string
     {
         return str_replace(['\\', '"', "\r", "\n"], ['\\\\', '\\"', '', ''], $value);
+    }
+
+    public static function kcpListenHost(object $server): string
+    {
+        $override = trim((string) ($server->kcp_ipv4 ?? ''));
+        if ($override !== '') {
+            return $override;
+        }
+        $host = trim((string) ($server->host ?? ''), " []\t\n\r");
+        return $host;
+    }
+
+    public static function kcpPort(object $server): int
+    {
+        $p = (int) ($server->kcp_port ?? 40443);
+        return ($p >= 1 && $p <= 65535) ? $p : 40443;
+    }
+
+    public static function kcpPsk(object $server): string
+    {
+        $psk = trim((string) ($server->kcp_psk ?? ''));
+        if ($psk !== '') {
+            return $psk;
+        }
+        $generated = bin2hex(random_bytes(24));
+        DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update(['kcp_psk' => $generated]);
+        return $generated;
+    }
+
+    public static function renderKcpServerInstallCommand(object $server, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/kcp-install.sh?token=' . rawurlencode((string) $server->sync_token);
+        return 'unset HISTFILE; curl -fsSL "' . $url . '" | bash';
+    }
+
+    public static function renderKcpClientInstallCommand(object $server, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/kcp-install.ps1?token=' . rawurlencode((string) $server->sync_token);
+        return 'irm "' . $url . '" | iex';
+    }
+
+    public static function renderKcpClientYaml(object $server): string
+    {
+        $host = self::kcpListenHost($server);
+        $port = self::kcpPort($server);
+        $psk = self::escapeTomlString(self::kcpPsk($server));
+        $sni = self::escapeTomlString(trim((string) ($server->kcp_sni ?? '')) ?: 'www.microsoft.com');
+        $localPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
+        $bw = max(1, min(10000, (int) ($server->kcp_bandwidth_mbps ?? 250)));
+        $autoFec = ((bool) ($server->kcp_auto_fec ?? false)) ? 'true' : 'false';
+
+        return <<<YAML
+mode: client
+psk: "{$psk}"
+cipher: aes-256-gcm
+server_addr: "{$host}:{$port}"
+verify_checksum: true
+keepalive_interval: 20s
+conn_num: 3
+stripe_conns: 3
+tls:
+  enabled: true
+  sni: "{$sni}"
+  alpn: ["h2", "http/1.1"]
+  fingerprint: chrome
+kcp:
+  mode: brutal
+  mtu: 1350
+  sndwnd: 4096
+  rcvwnd: 4096
+  data_shards: 10
+  parity_shards: 3
+  auto_fec: {$autoFec}
+  bandwidth_mbps: {$bw}
+  auto_tune: true
+  brutal_max_loss: 0.50
+  brutal_burst_kb: 48
+socks5:
+  listen: "127.0.0.1:{$localPort}"
+  username: ""
+  password: ""
+YAML . "\n";
+    }
+
+    public static function renderKcpServerInstallScript(object $server): string
+    {
+        $version = self::DEFAULT_KCP_VERSION;
+        $host = self::kcpListenHost($server);
+        $port = self::kcpPort($server);
+        $psk = self::escapeTomlString(self::kcpPsk($server));
+        $sni = self::escapeTomlString(trim((string) ($server->kcp_sni ?? '')) ?: 'www.microsoft.com');
+        $bw = max(1, min(10000, (int) ($server->kcp_bandwidth_mbps ?? 250)));
+        $autoFec = ((bool) ($server->kcp_auto_fec ?? false)) ? 'true' : 'false';
+
+        return <<<BASH
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="{$version}"
+LISTEN_HOST="{$host}"
+LISTEN_PORT="{$port}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Please run as root." >&2
+  exit 1
+fi
+
+# kcp-over-tcp v1.4.0 requires an IPv4 listen_addr
+if [[ "\$LISTEN_HOST" == *:* ]]; then
+  AUTO_V4="\$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(\$i=="src") {print \$(i+1); exit}}' || true)"
+  if [ -n "\$AUTO_V4" ]; then
+    echo "Detected IPv6 host; using server IPv4 \$AUTO_V4 for kcp-over-tcp v1.4.0."
+    LISTEN_HOST="\$AUTO_V4"
+  else
+    echo "kcp-over-tcp v1.4.0 requires an IPv4 address. Please set 'KCP-TCP IPv4' in the panel." >&2
+    exit 1
+  fi
+fi
+
+ARCH="$(uname -m)"
+case "\$ARCH" in
+  x86_64|amd64) K_ARCH="amd64" ;;
+  aarch64|arm64) K_ARCH="arm64" ;;
+  *) echo "Unsupported arch: \$ARCH" >&2; exit 1 ;;
+esac
+
+if ! command -v curl >/dev/null 2>&1 || ! command -v nft >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y && apt-get install -y curl tar nftables ca-certificates
+  fi
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "\$TMP_DIR"' EXIT
+
+if [ ! -x /usr/local/bin/kcp-over-tcp ]; then
+  echo "[1/3] Downloading kcp-over-tcp \${VERSION} (\${K_ARCH})..."
+  URL="https://github.com/filefox/kcp-over-tcp/releases/download/\${VERSION}/kcp-over-tcp-linux-\${K_ARCH}.tar.gz"
+  curl -fsSL "\$URL" -o "\$TMP_DIR/kcp.tar.gz"
+  tar -xzf "\$TMP_DIR/kcp.tar.gz" -C "\$TMP_DIR"
+  BIN="\$(find "\$TMP_DIR" -type f -name 'kcp-over-tcp-static' | head -n 1 || true)"
+  if [ -z "\$BIN" ]; then
+    BIN="\$(find "\$TMP_DIR" -type f -name 'kcp-over-tcp' | head -n 1 || true)"
+  fi
+  if [ -z "\$BIN" ]; then
+    echo "kcp-over-tcp binary not found in archive" >&2
+    exit 1
+  fi
+  install -m 755 "\$BIN" /usr/local/bin/kcp-over-tcp
+else
+  echo "[1/3] kcp-over-tcp already installed, skipping download."
+fi
+
+echo "[2/3] Writing /etc/kcp-over-tcp/server.yaml..."
+mkdir -p /etc/kcp-over-tcp
+chmod 700 /etc/kcp-over-tcp
+cat > /etc/kcp-over-tcp/server.yaml <<EOF
+mode: server
+psk: "{$psk}"
+cipher: aes-256-gcm
+listen_addr: "\${LISTEN_HOST}:\${LISTEN_PORT}"
+verify_checksum: true
+pending_limit: 4096
+pending_timeout: 5s
+session_timeout: 120s
+tls:
+  enabled: true
+  server_names:
+    - "{$sni}"
+kcp:
+  mode: brutal
+  mtu: 1350
+  sndwnd: 4096
+  rcvwnd: 4096
+  data_shards: 10
+  parity_shards: 3
+  auto_fec: {$autoFec}
+  bandwidth_mbps: {$bw}
+  brutal_max_loss: 0.50
+  brutal_burst_kb: 48
+EOF
+chmod 600 /etc/kcp-over-tcp/server.yaml
+
+echo "[3/3] Starting kcp-over-tcp-server.service..."
+cat > /etc/systemd/system/kcp-over-tcp-server.service <<'EOF'
+[Unit]
+Description=KCP-over-FakeTCP TLS Proxy Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kcp-over-tcp server -c /etc/kcp-over-tcp/server.yaml --auto-firewall --firewall-backend nftables --stats-interval 60s
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now kcp-over-tcp-server.service
+systemctl restart kcp-over-tcp-server.service
+systemctl --no-pager --full status kcp-over-tcp-server.service | head -n 12 || true
+echo "Done! kcp-over-tcp listening via Fake-TCP on \${LISTEN_HOST}:\${LISTEN_PORT}."
+BASH;
+    }
+
+    public static function renderKcpClientInstallScript(object $server, string $panelUrl): string
+    {
+        $safeName = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $server->name) ?: ('server' . $server->id);
+        $zipUrl = self::DEFAULT_KCP_WINDOWS_ZIP_URL;
+        $yamlUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/kcp-client.yaml?token=' . rawurlencode((string) $server->sync_token);
+        $localPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
+        $displayName = trim((string) $server->name) . '-KCP';
+        $socksLink = 'socks://Og@127.0.0.1:' . $localPort . '#' . rawurlencode($displayName);
+
+        return <<<PS
+\$ErrorActionPreference = 'Stop'
+\$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not \$isAdmin) {
+  Write-Host "请以管理员身份打开 PowerShell 后再运行此命令 (Npcap 抓包与防火墙规则需要管理员权限)。" -ForegroundColor Red
+  exit 1
+}
+
+\$dir = Join-Path \$env:LOCALAPPDATA "kcp-over-tcp\\{$safeName}"
+New-Item -ItemType Directory -Force -Path \$dir | Out-Null
+\$exe = Join-Path \$dir "kcp-over-tcp.exe"
+\$cfg = Join-Path \$dir "client.yaml"
+
+if (-not (Test-Path \$exe)) {
+  Write-Host "[1/4] 正在下载 kcp-over-tcp Windows 客户端..." -ForegroundColor Cyan
+  \$zip = Join-Path \$dir "kcp.zip"
+  Invoke-WebRequest -Uri "{$zipUrl}" -OutFile \$zip -UseBasicParsing
+  Expand-Archive -Path \$zip -DestinationPath \$dir -Force
+  Remove-Item \$zip -Force -ErrorAction SilentlyContinue
+  \$found = Get-ChildItem -Path \$dir -Recurse -Filter "kcp-over-tcp.exe" | Select-Object -First 1
+  if (-not \$found) { throw "压缩包中未找到 kcp-over-tcp.exe" }
+  if (\$found.FullName -ne \$exe) { Copy-Item \$found.FullName \$exe -Force }
+} else {
+  Write-Host "[1/4] 已检测到 kcp-over-tcp.exe，跳过下载。" -ForegroundColor Green
+}
+
+Write-Host "[2/4] 正在写入 client.yaml..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri "{$yamlUrl}" -OutFile \$cfg -UseBasicParsing
+
+Write-Host "[3/4] 正在注册开机自启计划任务 (最高权限)..." -ForegroundColor Cyan
+\$autoTask = "KcpOverTcpAutoStart_{$safeName}"
+\$action = New-ScheduledTaskAction -Execute \$exe -Argument "client -c \`"\$cfg\`" --auto-firewall" -WorkingDirectory \$dir
+\$trigger = New-ScheduledTaskTrigger -AtLogOn
+\$principal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
+\$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+Register-ScheduledTask -TaskName \$autoTask -Action \$action -Trigger \$trigger -Principal \$principal -Settings \$settings -Force | Out-Null
+
+Write-Host "[4/4] 正在启动 kcp-over-tcp..." -ForegroundColor Cyan
+Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName \$autoTask
+Write-Host "启动完成！SOCKS5 入站: 127.0.0.1:{$localPort}" -ForegroundColor Green
+Write-Host "v2rayN 导入链接: {$socksLink}" -ForegroundColor Cyan
+Write-Host "提示：若未安装 Npcap，请先前往 https://npcap.com/ 安装 (勾选 WinPcap API-compatible Mode)。" -ForegroundColor Yellow
+PS;
     }
 }
