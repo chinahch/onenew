@@ -74,6 +74,126 @@ final class YamabikoService
         return "{$prefix}.254/32";
     }
 
+    public static function parseGroupIds(mixed $raw): array
+    {
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($raw)) {
+            return [];
+        }
+        $ids = [];
+        foreach ($raw as $v) {
+            if (is_numeric($v) && (int) $v > 0) {
+                $ids[] = (int) $v;
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+        return $ids;
+    }
+
+    public static function userPeerName(object $user): string
+    {
+        return 'u' . (int) $user->id;
+    }
+
+    public static function userPeerPassword(object $server, object $user): string
+    {
+        return hash_hmac(
+            'sha256',
+            'yamabiko-peer:' . (int) $server->id . ':' . (int) $user->id . ':' . (string) ($user->token ?? ''),
+            (string) $server->sync_token
+        );
+    }
+
+    public static function userInstallSig(object $server, object $user): string
+    {
+        return substr(hash_hmac(
+            'sha256',
+            'yamabiko-install:' . (int) $server->id . ':' . (int) $user->id . ':' . (string) ($user->token ?? ''),
+            (string) $server->sync_token
+        ), 0, 32);
+    }
+
+    public static function userTunnelIp(object $server, int $userId): string
+    {
+        $ipPart = explode('/', trim((string) ($server->tun_addr ?: '10.9.0.1/24')))[0] ?? '10.9.0.1';
+        $parts = explode('.', $ipPart);
+        $a = (count($parts) === 4 && ctype_digit($parts[0])) ? (int) $parts[0] : 10;
+        $b = (count($parts) === 4 && ctype_digit($parts[1])) ? (int) $parts[1] : 9;
+        $c = (count($parts) === 4 && ctype_digit($parts[2])) ? (int) $parts[2] : 0;
+        $mask = (int) (explode('/', trim((string) ($server->tun_addr ?: '10.9.0.1/24')))[1] ?? 24);
+        if ($mask <= 16) {
+            $oct3 = (($userId >> 8) % 250) + 1;
+            $oct4 = ($userId % 250) + 2;
+            return "{$a}.{$b}.{$oct3}.{$oct4}/32";
+        }
+        $oct4 = ($userId % 150) + 100;
+        return "{$a}.{$b}.{$c}.{$oct4}/32";
+    }
+
+    public static function userPeerStatus(object $user, ?int $now = null): string
+    {
+        $now ??= time();
+        if ((bool) ($user->banned ?? false)) {
+            return 'banned';
+        }
+        if ($user->expired_at !== null && (int) $user->expired_at > 0 && (int) $user->expired_at <= $now) {
+            return 'expired';
+        }
+        $used = (int) ($user->u ?? 0) + (int) ($user->d ?? 0);
+        $limit = (int) ($user->transfer_enable ?? 0);
+        if ($limit > 0 && $used >= $limit) {
+            return 'over_quota';
+        }
+        return 'active';
+    }
+
+    public static function isV2UserActive(object $user, ?int $now = null): bool
+    {
+        return self::userPeerStatus($user, $now) === 'active';
+    }
+
+    public static function buildBoundPeerObject(object $server, object $user): object
+    {
+        return (object) [
+            'id' => (int) $user->id,
+            'name' => self::userPeerName($user),
+            'label' => trim((string) $server->name),
+            'password' => self::userPeerPassword($server, $user),
+            'tunnel_ip' => self::userTunnelIp($server, (int) $user->id),
+            'local_socks_port' => 1084,
+            'local_control_port' => 9304,
+            'expires_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
+            'enabled' => !((bool) ($user->banned ?? false)),
+        ];
+    }
+
+    public static function renderBoundUserInstallCommand(object $server, object $user, string $panelUrl): string
+    {
+        $sig = self::userInstallSig($server, $user);
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/u/' . (int) $server->id
+            . '/' . (int) $user->id
+            . '/' . $sig
+            . '/install.ps1';
+        return 'irm "' . $url . '" | iex';
+    }
+
+    public static function renderBoundUserClientInstallScript(object $server, object $user, string $panelUrl): string
+    {
+        $peer = self::buildBoundPeerObject($server, $user);
+        $sig = self::userInstallSig($server, $user);
+        $tomlUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/u/' . (int) $server->id
+            . '/' . (int) $user->id
+            . '/' . $sig
+            . '/yamabiko.toml';
+        return self::renderClientInstallScriptWithTomlUrl($server, $peer, $tomlUrl);
+    }
+
     /**
      * @return array{toml: string, active_count: int}
      */
@@ -91,19 +211,46 @@ final class YamabikoService
             '# Updated: ' . gmdate('Y-m-d\TH:i:s\Z', $now),
         ];
         $activeCount = 0;
+        $seenNames = [];
 
         foreach ($peers as $peer) {
             if (!self::isPeerActive($peer, $now)) {
                 continue;
             }
-            $activeCount++;
             $name = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
+            $seenNames[$name] = true;
+            $activeCount++;
             $password = self::escapeTomlString((string) $peer->password);
             $tunnelIp = self::escapeTomlString((string) $peer->tunnel_ip);
             $blocks[] = '';
             $blocks[] = "[{$name}]";
             $blocks[] = "password = \"{$password}\"";
             $blocks[] = "ips = [\"{$tunnelIp}\"]";
+        }
+
+        $groupIds = self::parseGroupIds($server->group_ids ?? null);
+        if (!empty($groupIds)) {
+            $users = DB::table('v2_user')
+                ->whereIn('group_id', $groupIds)
+                ->orderBy('id')
+                ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
+            foreach ($users as $user) {
+                if (!self::isV2UserActive($user, $now)) {
+                    continue;
+                }
+                $name = self::userPeerName($user);
+                if (isset($seenNames[$name])) {
+                    continue;
+                }
+                $seenNames[$name] = true;
+                $activeCount++;
+                $password = self::escapeTomlString(self::userPeerPassword($server, $user));
+                $tunnelIp = self::escapeTomlString(self::userTunnelIp($server, (int) $user->id));
+                $blocks[] = '';
+                $blocks[] = "[{$name}]";
+                $blocks[] = "password = \"{$password}\"";
+                $blocks[] = "ips = [\"{$tunnelIp}\"]";
+            }
         }
 
         return [
@@ -341,11 +488,16 @@ BASH;
 
     public static function renderClientInstallScript(object $server, object $peer, string $panelUrl): string
     {
-        $safeName = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
-        $zipUrl = self::clientDownloadUrl();
         $tomlUrl = rtrim($panelUrl, '/')
             . '/api/onenew/yamabiko/client/' . rawurlencode((string) $peer->install_token)
             . '/yamabiko.toml';
+        return self::renderClientInstallScriptWithTomlUrl($server, $peer, $tomlUrl);
+    }
+
+    public static function renderClientInstallScriptWithTomlUrl(object $server, object $peer, string $tomlUrl): string
+    {
+        $safeName = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
+        $zipUrl = self::clientDownloadUrl();
         $socksPort = (int) ($peer->local_socks_port ?? 1080);
         $ctrlPort = (int) ($peer->local_control_port ?? 9301);
         $displayName = trim((string) ($peer->label ?? '')) !== ''
