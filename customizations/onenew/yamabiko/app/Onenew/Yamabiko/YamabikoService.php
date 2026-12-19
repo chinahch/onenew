@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 final class YamabikoService
 {
     public const DEFAULT_TSUBASA_VERSION = 'v1.0.0-rc.3';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko_v1.0.0-rc.3_windows_amd64.zip';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko-1.0.0-rc.3-windows-amd64.zip';
 
     public static function panelUrl(string $fallback): string
     {
@@ -217,7 +217,8 @@ trap 'rm -rf "\$TMP_DIR"' EXIT
 
 if [ ! -x /usr/local/bin/tsubasa-tun ]; then
   echo "[1/4] Downloading tsubasa-tun \${VERSION} (\${T_ARCH})..."
-  URL="https://github.com/AFK-in-RL/tsubasa/releases/download/\${VERSION}/tsubasa_\${VERSION}_linux_\${T_ARCH}.tar.gz"
+  VER_NO_V="\${VERSION#v}"
+  URL="https://github.com/AFK-in-RL/tsubasa/releases/download/\${VERSION}/tsubasa-\${VER_NO_V}-linux-\${T_ARCH}.tar.gz"
   curl -fsSL "\$URL" -o "\$TMP_DIR/tsubasa.tar.gz"
   tar -xzf "\$TMP_DIR/tsubasa.tar.gz" -C "\$TMP_DIR"
   BIN="\$(find "\$TMP_DIR" -type f -name 'tsubasa-tun' | head -n 1)"
