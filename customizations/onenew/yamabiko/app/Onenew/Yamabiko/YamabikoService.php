@@ -163,6 +163,28 @@ final class YamabikoService
         return 'unset HISTFILE; curl -fsSL "' . $url . '" | bash';
     }
 
+    public static function renderServerUninstallCommand(): string
+    {
+        return 'systemctl disable --now tsubasa.service tsubasa-sync.timer 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa.service /etc/systemd/system/tsubasa-sync.service /etc/systemd/system/tsubasa-sync.timer /usr/local/bin/tsubasa-tun /usr/local/bin/tsubasa-sync.sh; rm -rf /etc/tsubasa; systemctl daemon-reload; echo "tsubasa uninstalled."';
+    }
+
+    public static function renderClientUninstallCommand(object $peer): string
+    {
+        $safeName = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
+        return "\$n='{$safeName}'; Unregister-ScheduledTask -TaskName \"YamabikoAutoStart_\$n\",\"YamabikoCleanup_\$n\" -Confirm:\$false -ErrorAction SilentlyContinue; \$d=\"\$env:LOCALAPPDATA\\Yamabiko\\\$n\"; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"\$d*\" } | Stop-Process -Force; Remove-Item -Recurse -Force \$d -ErrorAction SilentlyContinue; Write-Host \"Yamabiko (\$n) uninstalled.\" -ForegroundColor Green";
+    }
+
+    public static function renderKcpServerUninstallCommand(): string
+    {
+        return 'systemctl disable --now kcp-over-tcp-server.service 2>/dev/null || true; rm -f /etc/systemd/system/kcp-over-tcp-server.service /usr/local/bin/kcp-over-tcp; rm -rf /etc/kcp-over-tcp; systemctl daemon-reload; echo "kcp-over-tcp uninstalled."';
+    }
+
+    public static function renderKcpClientUninstallCommand(object $server): string
+    {
+        $safeName = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $server->name) ?: ('server' . $server->id);
+        return "\$n='{$safeName}'; Unregister-ScheduledTask -TaskName \"KcpOverTcpAutoStart_\$n\" -Confirm:\$false -ErrorAction SilentlyContinue; \$d=\"\$env:LOCALAPPDATA\\kcp-over-tcp\\\$n\"; Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"\$d*\" } | Stop-Process -Force; Remove-Item -Recurse -Force \$d -ErrorAction SilentlyContinue; Write-Host \"kcp-over-tcp (\$n) uninstalled.\" -ForegroundColor Green";
+    }
+
     public static function renderServerInstallScript(object $server, string $panelUrl): string
     {
         $version = self::DEFAULT_TSUBASA_VERSION;

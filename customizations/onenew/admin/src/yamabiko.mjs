@@ -208,7 +208,7 @@ export function YamabikoPage({ react: React, get, post }) {
   const openServerInstall = async server => {
     try {
       const res = await get(`${API}/servers/${server.id}/install-command`, { baseURL: '/' });
-      setCmdModal({ name: server.name, command: res.command, syncUrl: res.sync_url });
+      setCmdModal({ name: server.name, command: res.command, uninstallCommand: res.uninstall_command, syncUrl: res.sync_url });
     } catch (err) {
       setError(err?.message || '获取接入命令失败');
     }
@@ -539,9 +539,21 @@ export function YamabikoPage({ react: React, get, post }) {
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `VPS 接入命令 · ${cmdModal.name}`),
         h('p', { className: 'onenew-ymbk-note' }, '在对应 VPS 上以 root 执行一次即可完成安装 tsubasa-tun、生成 systemd 服务并每 5 分钟自动同步有效名单。命令前自带 unset HISTFILE，不会写入历史记录。'),
-        h('pre', { className: 'onenew-ymbk-code' }, cmdModal.command),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, '安装 / 更新命令'),
+          h('pre', { className: 'onenew-ymbk-code' }, cmdModal.command),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(cmdModal.command, '接入命令') }, '复制安装命令')
+          )
+        ),
+        cmdModal.uninstallCommand && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, '卸载命令（仅移除 tsubasa / Yamabiko，不影响 kcp-over-tcp）'),
+          h('pre', { className: 'onenew-ymbk-code' }, cmdModal.uninstallCommand),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(cmdModal.uninstallCommand, 'VPS 卸载命令') }, '复制卸载命令')
+          )
+        ),
         h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
-          h('button', { type: 'button', className: 'onenew-ymbk-btn primary', onClick: () => handleCopy(cmdModal.command, '接入命令') }, '复制命令'),
           h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setCmdModal(null) }, '关闭')
         )
       )
@@ -570,14 +582,28 @@ export function YamabikoPage({ react: React, get, post }) {
           h('strong', null, 'VPS 服务端一键安装命令（含 nftables RST 抑制）'),
           h('pre', { className: 'onenew-ymbk-code' }, kcpModal.server_command || ''),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.server_command || '', 'VPS 安装命令') }, '复制 VPS 命令')
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.server_command || '', 'VPS 安装命令') }, '复制 VPS 安装命令')
+          )
+        ),
+        kcpModal.server_uninstall_command && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'VPS 服务端卸载命令（不影响 tsubasa / Yamabiko）'),
+          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.server_uninstall_command),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(kcpModal.server_uninstall_command, 'VPS 卸载命令') }, '复制 VPS 卸载命令')
           )
         ),
         h('div', { className: 'onenew-ymbk-field' },
           h('strong', null, 'Windows 客户端一键安装命令（需管理员 PowerShell + 开机自启）'),
           h('pre', { className: 'onenew-ymbk-code' }, kcpModal.client_command || ''),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.client_command || '', 'Windows 安装命令') }, '复制 Windows 命令')
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.client_command || '', 'Windows 安装命令') }, '复制 Windows 安装命令')
+          )
+        ),
+        kcpModal.client_uninstall_command && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'Windows 客户端卸载命令（需管理员 PowerShell）'),
+          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.client_uninstall_command),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(kcpModal.client_uninstall_command, 'Windows 卸载命令') }, '复制 Windows 卸载命令')
           )
         ),
         h('div', { className: 'onenew-ymbk-field' },
@@ -617,6 +643,13 @@ export function YamabikoPage({ react: React, get, post }) {
           h('pre', { className: 'onenew-ymbk-code' }, exportModal.ps_command),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
             h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(exportModal.ps_command, 'PowerShell 命令') }, '复制安装命令')
+          )
+        ),
+        exportModal.ps_uninstall_command && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'Windows 客户端卸载命令（移除自启、停止进程并删除本地目录）'),
+          h('pre', { className: 'onenew-ymbk-code' }, exportModal.ps_uninstall_command),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(exportModal.ps_uninstall_command, 'Windows 卸载命令') }, '复制卸载命令')
           )
         ),
         h('div', { className: 'onenew-ymbk-field' },
