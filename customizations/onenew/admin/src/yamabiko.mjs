@@ -651,7 +651,7 @@ export function YamabikoPage({ react: React, get, post }) {
             h('select', { value: serverModal.kcp_auto_fec ? '1' : '0', onChange: e => setServerModal({ ...serverModal, kcp_auto_fec: e.target.value === '1' }) },
               h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
               h('option', { value: '1' }, '开启（自适应纠错省流量）'))),
-          h('label', { className: 'onenew-ymbk-field' }, 'Yamabiko 落地出口（仅接管 tsub0）',
+          h('label', { className: 'onenew-ymbk-field' }, '落地出口（Yamabiko + KCP-TCP）',
             h('select', {
               value: serverModal.landing_enabled && serverModal.landing_id ? String(serverModal.landing_id) : '',
               onChange: e => {
