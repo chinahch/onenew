@@ -16,6 +16,108 @@ function peerStatus(peer) {
   return { label: '正常', tone: 'ok' };
 }
 
+function userBadge(u) {
+  if (u.status === 'banned') return { label: '已封禁', tone: 'err' };
+  if (u.status === 'expired') return { label: '已过期', tone: 'err' };
+  if (u.status === 'over_quota') return { label: '流量用尽', tone: 'warn' };
+  if (!u.expires_at) return { label: '永久', tone: 'ok' };
+  const leftSec = u.expires_at - Math.floor(Date.now() / 1000);
+  if (leftSec <= 3 * 86400) return { label: '即将到期', tone: 'warn' };
+  return { label: '正常', tone: 'ok' };
+}
+
+const subModalListeners = new Set();
+export function openUserSubscribeModal(user) {
+  for (const fn of subModalListeners) fn(user);
+}
+
+export function UserSubscribeModalHost({ react: React, get, toast }) {
+  const h = React.createElement;
+  const [target, setTarget] = React.useState(null);
+  const [info, setInfo] = React.useState(null);
+  const [loading, setLoading] = React.useState(false);
+  const [err, setErr] = React.useState('');
+
+  React.useEffect(() => {
+    const handler = user => {
+      setTarget(user);
+      setInfo(null);
+      setErr('');
+      setLoading(true);
+      get(`${API}/user/${Number(user.id)}/links`, { baseURL: '/' })
+        .then(res => setInfo(res))
+        .catch(e => setErr(e?.message || '获取链接失败'))
+        .finally(() => setLoading(false));
+    };
+    subModalListeners.add(handler);
+    return () => subModalListeners.delete(handler);
+  }, [get]);
+
+  if (!target) return null;
+
+  const copy = async (text, label) => {
+    try {
+      await copyText(text);
+      toast?.success?.(`已复制${label}`);
+    } catch {
+      toast?.error?.('复制失败');
+    }
+  };
+
+  const formalUrl = target.subscribe_url || info?.user?.subscribe_url || '';
+  const ymbkSubUrl = info?.user?.yamabiko_sub_url || '';
+  const nodes = info?.nodes || [];
+  const uStatus = info?.user ? userBadge(info.user) : null;
+
+  return h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setTarget(null) },
+    h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
+      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+        h('h3', null, `复制订阅链接 · ${target.email}`),
+        uStatus && h('span', { className: `onenew-ymbk-badge ${uStatus.tone}` }, uStatus.label)
+      ),
+      h('div', { className: 'onenew-ymbk-field' },
+        h('strong', null, '1. 正式项目订阅链接（原 Xboard 节点）'),
+        h('pre', { className: 'onenew-ymbk-code' }, formalUrl || '暂无'),
+        h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !formalUrl, onClick: () => copy(formalUrl, '正式订阅链接') }, '复制正式订阅链接')
+        )
+      ),
+      h('div', { className: 'onenew-ymbk-field', style: { borderTop: '1px solid rgba(148,163,184,0.28)', paddingTop: '10px' } },
+        h('strong', null, '2. Yamabiko / kcp-over-tcp 订阅链接（仅 SOCKS 节点）'),
+        loading
+          ? h('div', { className: 'onenew-ymbk-note' }, '加载中...')
+          : err
+            ? h('p', { className: 'onenew-ymbk-err' }, err)
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+                h('pre', { className: 'onenew-ymbk-code' }, ymbkSubUrl || '暂无'),
+                h('div', { className: 'onenew-ymbk-actions' },
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko/KCP 订阅链接') }, '复制 Yamabiko/KCP 订阅链接')
+                ),
+                !nodes.length
+                  ? h('div', { className: 'onenew-ymbk-note' }, '该用户权限组暂无启用的 SOCKS 节点，请前往左侧「Yamabiko」→ 新建 SOCKS 节点并勾选该权限组。')
+                  : nodes.map(n =>
+                      h('div', { key: n.id, className: 'onenew-ymbk-card', style: { padding: '10px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+                        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+                          h('strong', { style: { fontSize: '13px' } }, n.name),
+                          h('span', { className: `onenew-ymbk-badge ${n.channel === 'kcp' ? 'warn' : 'ok'}` }, n.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko')
+                        ),
+                        h('div', { className: 'onenew-ymbk-meta' }, `${n.host}:${n.port} · 绑定服务器: ${n.server_name}`),
+                        h('div', { className: 'onenew-ymbk-actions' },
+                          h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => copy(n.install_command, `${n.name} 安装命令`) }, '复制客户端安装命令'),
+                          h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(n.socks_link, `${n.name} SOCKS 链接`) }, '复制 SOCKS 链接'),
+                          h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(n.config_content, `${n.name} 配置`) }, '复制配置')
+                        )
+                      )
+                    )
+              )
+      ),
+      h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+        h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setTarget(null) }, '关闭')
+      )
+    )
+  );
+}
+
 async function copyText(text) {
   if (navigator?.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
@@ -65,6 +167,19 @@ const emptyServer = () => ({
   remarks: '',
 });
 
+const emptyNode = (serverId, channel = 'yamabiko') => ({
+  id: null,
+  name: '',
+  channel,
+  server_id: serverId || '',
+  group_ids: [],
+  host: '127.0.0.1',
+  port: channel === 'kcp' ? 1083 : 1084,
+  sort: 0,
+  enabled: true,
+  remarks: '',
+});
+
 const emptyPeer = serverId => ({
   id: null,
   server_id: serverId,
@@ -87,6 +202,8 @@ export function YamabikoPage({ react: React, get, post }) {
   const [selectedServerId, setSelectedServerId] = React.useState(null);
 
   const [serverModal, setServerModal] = React.useState(null);
+  const [nodeModal, setNodeModal] = React.useState(null);
+  const [nodeLinkModal, setNodeLinkModal] = React.useState(null);
   const [peerModal, setPeerModal] = React.useState(null);
   const [cmdModal, setCmdModal] = React.useState(null);
   const [kcpModal, setKcpModal] = React.useState(null);
@@ -136,6 +253,10 @@ export function YamabikoPage({ react: React, get, post }) {
   const serverPeers = selectedServer
     ? (data.peers || []).filter(p => p.server_id === selectedServer.id)
     : [];
+  const allGroups = data.groups || [];
+  const allNodes = data.nodes || [];
+  const groupNameMap = Object.fromEntries(allGroups.map(g => [g.id, g.name]));
+  const serverNameMap = Object.fromEntries((data.servers || []).map(s => [s.id, s.name]));
 
   const saveSettings = async () => {
     setBusy(true);
@@ -220,6 +341,60 @@ export function YamabikoPage({ react: React, get, post }) {
       setKcpModal(res);
     } catch (err) {
       setError(err?.message || '获取 KCP-TCP 安装信息失败');
+    }
+  };
+
+  const submitNode = async e => {
+    e.preventDefault();
+    if (!nodeModal) return;
+    if (!nodeModal.server_id) {
+      setError('请选择绑定的服务器');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await post(`${API}/nodes/save`, {
+        ...nodeModal,
+        server_id: Number(nodeModal.server_id),
+        port: Number(nodeModal.port),
+        sort: Number(nodeModal.sort || 0),
+        enabled: !!nodeModal.enabled,
+      }, { baseURL: '/' });
+      setNodeModal(null);
+      await load();
+      flash('SOCKS 节点已保存');
+    } catch (err) {
+      setError(err?.message || '保存 SOCKS 节点失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleNode = async node => {
+    setBusy(true);
+    try {
+      await post(`${API}/nodes/toggle`, { id: node.id, enabled: !node.enabled }, { baseURL: '/' });
+      await load();
+      flash(!node.enabled ? '节点已启用' : '节点已停用');
+    } catch (err) {
+      setError(err?.message || '切换节点状态失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteNode = async node => {
+    if (!window.confirm(`确定删除 SOCKS 节点「${node.name}」吗？`)) return;
+    setBusy(true);
+    try {
+      await post(`${API}/nodes/delete`, { id: node.id }, { baseURL: '/' });
+      await load();
+      flash('SOCKS 节点已删除');
+    } catch (err) {
+      setError(err?.message || '删除节点失败');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -384,6 +559,58 @@ export function YamabikoPage({ react: React, get, post }) {
             )
     ),
 
+    h('div', { className: 'onenew-ymbk-card' },
+      h('div', { className: 'onenew-ymbk-header', style: { marginBottom: '12px' } },
+        h('div', null,
+          h('strong', null, 'SOCKS 节点管理（仅 SOCKS · 绑定服务器）'),
+          h('p', { className: 'onenew-ymbk-sub' }, '独立于正式节点管理；按权限组通过「用户管理 → 复制订阅URL → Yamabiko/KCP 订阅链接」下发。')
+        ),
+        h('button', {
+          type: 'button',
+          className: 'onenew-ymbk-btn primary',
+          disabled: !(data.servers || []).length,
+          onClick: () => setNodeModal(emptyNode(selectedServerId || data.servers?.[0]?.id || '', 'yamabiko')),
+        }, '新建 SOCKS 节点')
+      ),
+      !allNodes.length
+        ? h('div', { className: 'onenew-ymbk-note' }, '还没有 SOCKS 节点。点击「新建 SOCKS 节点」创建并绑定已安装了 Yamabiko + kcp-over-tcp 的服务器。')
+        : h('div', { className: 'onenew-ymbk-table-wrap' },
+            h('table', { className: 'onenew-ymbk-table' },
+              h('thead', null,
+                h('tr', null,
+                  h('th', null, '节点名称'),
+                  h('th', null, '通道'),
+                  h('th', null, '权限组'),
+                  h('th', null, 'SOCKS 地址'),
+                  h('th', null, '绑定服务器'),
+                  h('th', null, '状态'),
+                  h('th', null, '操作')
+                )
+              ),
+              h('tbody', null,
+                allNodes.map(n =>
+                  h('tr', { key: n.id },
+                    h('td', { style: { fontWeight: 600 } }, n.name),
+                    h('td', null, h('span', { className: `onenew-ymbk-badge ${n.channel === 'kcp' ? 'warn' : 'ok'}` }, n.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko')),
+                    h('td', { className: 'onenew-ymbk-note' }, (n.group_ids || []).length ? n.group_ids.map(id => groupNameMap[id] || `#${id}`).join('、') : '未选择'),
+                    h('td', { className: 'onenew-ymbk-meta' }, `${n.host}:${n.port}`),
+                    h('td', { className: 'onenew-ymbk-note' }, serverNameMap[n.server_id] || `#${n.server_id}`),
+                    h('td', null, h('span', { className: `onenew-ymbk-badge ${n.enabled ? 'ok' : 'muted'}` }, n.enabled ? '启用' : '停用')),
+                    h('td', null,
+                      h('div', { className: 'onenew-ymbk-actions' },
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => setNodeLinkModal(n) }, '链接'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...n }) }, '编辑'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteNode(n) }, '删除')
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+    ),
+
     selectedServer && h('div', { className: 'onenew-ymbk-card' },
       h('div', { className: 'onenew-ymbk-header', style: { marginBottom: '12px' } },
         h('div', null,
@@ -510,6 +737,86 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
+    nodeModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setNodeModal(null) },
+      h('form', { className: 'onenew-ymbk-modal', onSubmit: submitNode, onClick: e => e.stopPropagation() },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+          h('h3', null, nodeModal.id ? '编辑 SOCKS 节点' : '新建 SOCKS 节点'),
+          h('span', { className: 'onenew-ymbk-badge ok' }, 'SOCKS')
+        ),
+        h('div', { className: 'onenew-ymbk-grid' },
+          h('label', { className: 'onenew-ymbk-field' }, '节点名称',
+            h('input', { required: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '家人云 / 家人云-KCP' })),
+          h('label', { className: 'onenew-ymbk-field' }, '通道类型',
+            h('select', { value: nodeModal.channel, onChange: e => setNodeModal({ ...nodeModal, channel: e.target.value, port: nodeModal.id ? nodeModal.port : (e.target.value === 'kcp' ? 1083 : 1084) }) },
+              h('option', { value: 'yamabiko' }, 'Yamabiko (UDP 多路径)'),
+              h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP)'))),
+          h('label', { className: 'onenew-ymbk-field' }, '节点地址',
+            h('input', { required: true, value: nodeModal.host, onChange: e => setNodeModal({ ...nodeModal, host: e.target.value }), placeholder: '127.0.0.1' })),
+          h('label', { className: 'onenew-ymbk-field' }, '连接端口',
+            h('input', { required: true, type: 'number', min: 1, max: 65535, value: nodeModal.port, onChange: e => setNodeModal({ ...nodeModal, port: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '绑定服务器（已安装 Yamabiko + kcp-over-tcp）',
+            h('select', { required: true, value: nodeModal.server_id, onChange: e => setNodeModal({ ...nodeModal, server_id: Number(e.target.value) }) },
+              (data.servers || []).map(s => h('option', { key: s.id, value: s.id }, `${s.name} (${s.host})`)))),
+          h('label', { className: 'onenew-ymbk-field' }, '排序',
+            h('input', { type: 'number', value: nodeModal.sort ?? 0, onChange: e => setNodeModal({ ...nodeModal, sort: e.target.value }) }))
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, '权限组'),
+          !allGroups.length
+            ? h('span', { className: 'onenew-ymbk-note' }, '暂无权限组')
+            : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '4px' } },
+                allGroups.map(g => {
+                  const checked = (nodeModal.group_ids || []).includes(g.id);
+                  return h('label', { key: g.id, style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
+                    h('input', {
+                      type: 'checkbox',
+                      style: { width: 'auto' },
+                      checked,
+                      onChange: e => {
+                        const prev = nodeModal.group_ids || [];
+                        const next = e.target.checked
+                          ? [...new Set([...prev, g.id])]
+                          : prev.filter(id => id !== g.id);
+                        setNodeModal({ ...nodeModal, group_ids: next });
+                      },
+                    }),
+                    g.name
+                  );
+                })
+              )
+        ),
+        h('label', { className: 'onenew-ymbk-field' }, '备注',
+          h('textarea', { rows: 2, value: nodeModal.remarks || '', onChange: e => setNodeModal({ ...nodeModal, remarks: e.target.value }) })),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setNodeModal(null) }, '取消'),
+          h('button', { type: 'submit', className: 'onenew-ymbk-btn primary', disabled: busy }, '提交')
+        )
+      )
+    ),
+
+    nodeLinkModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setNodeLinkModal(null) },
+      h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
+        h('h3', null, `SOCKS 节点链接 · ${nodeLinkModal.name}`),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'v2rayN 导入链接'),
+          h('pre', { className: 'onenew-ymbk-code' }, nodeLinkModal.socks_link || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(nodeLinkModal.socks_link || '', 'SOCKS 链接') }, '复制 SOCKS 链接')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'Clash / Mihomo 节点片段'),
+          h('pre', { className: 'onenew-ymbk-code' }, nodeLinkModal.clash_yaml || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(nodeLinkModal.clash_yaml || '', 'Clash 片段') }, '复制 Clash 片段')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setNodeLinkModal(null) }, '关闭')
+        )
+      )
+    ),
+
     peerModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setPeerModal(null) },
       h('form', { className: 'onenew-ymbk-modal', onSubmit: submitPeer, onClick: e => e.stopPropagation() },
         h('h3', null, peerModal.id ? '编辑子账号' : '新增子账号'),
@@ -538,9 +845,9 @@ export function YamabikoPage({ react: React, get, post }) {
     cmdModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setCmdModal(null) },
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `VPS 接入命令 · ${cmdModal.name}`),
-        h('p', { className: 'onenew-ymbk-note' }, '在对应 VPS 上以 root 执行一次即可完成安装 tsubasa-tun、生成 systemd 服务并每 5 分钟自动同步有效名单。命令前自带 unset HISTFILE，不会写入历史记录。'),
+        h('p', { className: 'onenew-ymbk-note' }, '在对应 VPS 上以 root 执行一次，将同时安装 tsubasa-tun（Yamabiko，每 5 分钟自动同步名单）和 kcp-over-tcp 两个服务端。命令前自带 unset HISTFILE，不会写入历史记录。'),
         h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, '安装 / 更新命令'),
+          h('strong', null, '双服务端安装 / 更新命令（Yamabiko + kcp-over-tcp）'),
           h('pre', { className: 'onenew-ymbk-code' }, cmdModal.command),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
             h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(cmdModal.command, '接入命令') }, '复制安装命令')

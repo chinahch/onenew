@@ -14,6 +14,11 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/yamabiko')->group
     Route::get('/servers/{id}/install-command', [YamabikoAdminController::class, 'installCommand'])->whereNumber('id');
     Route::get('/servers/{id}/kcp-export', [YamabikoAdminController::class, 'kcpExport'])->whereNumber('id');
 
+    Route::post('/nodes/save', [YamabikoAdminController::class, 'saveNode']);
+    Route::post('/nodes/delete', [YamabikoAdminController::class, 'deleteNode']);
+    Route::post('/nodes/toggle', [YamabikoAdminController::class, 'toggleNode']);
+    Route::get('/user/{userId}/links', [YamabikoAdminController::class, 'userLinks'])->whereNumber('userId');
+
     Route::post('/peers/save', [YamabikoAdminController::class, 'savePeer']);
     Route::post('/peers/delete', [YamabikoAdminController::class, 'deletePeer']);
     Route::post('/peers/toggle', [YamabikoAdminController::class, 'togglePeer']);
@@ -30,4 +35,7 @@ Route::middleware(['api'])->prefix('/api/onenew/yamabiko')->group(function () {
     Route::get('/server/{id}/kcp-client.yaml', [YamabikoSyncController::class, 'kcpClientYaml'])->whereNumber('id');
     Route::get('/client/{installToken}/install.ps1', [YamabikoSyncController::class, 'clientInstallScript']);
     Route::get('/client/{installToken}/yamabiko.toml', [YamabikoSyncController::class, 'clientToml']);
+    Route::get('/sub/{token}', [YamabikoSyncController::class, 'userSubscription']);
+    Route::get('/u/{serverId}/{userId}/{sig}/install.ps1', [YamabikoSyncController::class, 'boundUserInstallScript'])->whereNumber(['serverId', 'userId']);
+    Route::get('/u/{serverId}/{userId}/{sig}/yamabiko.toml', [YamabikoSyncController::class, 'boundUserToml'])->whereNumber(['serverId', 'userId']);
 });
