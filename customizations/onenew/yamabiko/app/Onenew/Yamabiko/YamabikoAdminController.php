@@ -40,6 +40,8 @@ class YamabikoAdminController extends Controller
                     'kcp_local_port' => (int) ($s->kcp_local_port ?? 1083),
                     'kcp_bandwidth_mbps' => (int) ($s->kcp_bandwidth_mbps ?? 250),
                     'kcp_auto_fec' => (bool) ($s->kcp_auto_fec ?? false),
+                    'landing_enabled' => (bool) ($s->landing_enabled ?? false),
+                    'landing_id' => $s->landing_id !== null ? (int) $s->landing_id : null,
                     'enabled' => (bool) $s->enabled,
                     'remarks' => (string) ($s->remarks ?? ''),
                     'install_command' => YamabikoService::renderServerInstallCommand($s, $panelUrl),
@@ -98,10 +100,38 @@ class YamabikoAdminController extends Controller
             })
             ->values();
 
+        $landings = [];
+        try {
+            $landingRows = DB::table(\App\Onenew\LandingLibrary\Library::TABLE)
+                ->where('enabled', true)
+                ->orderBy('sort')
+                ->orderBy('id')
+                ->get();
+            foreach ($landingRows as $lr) {
+                try {
+                    $p = \App\Onenew\LandingLibrary\Library::payload($lr);
+                    if (empty($p['variants']['singbox']) || !is_array($p['variants']['singbox'])) {
+                        continue;
+                    }
+                    $proto = (string) ($p['variants']['singbox']['protocol'] ?? '');
+                    $landings[] = [
+                        'id' => (int) $lr->id,
+                        'name' => (string) $lr->name,
+                        'protocol' => $proto,
+                    ];
+                } catch (\Throwable) {
+                    continue;
+                }
+            }
+        } catch (\Throwable) {
+            $landings = [];
+        }
+
         return response()->json([
             'servers' => $servers,
             'nodes' => $nodes,
             'groups' => $groups,
+            'landings' => $landings,
             'peers' => $peers,
             'settings' => [
                 'client_download_url' => (string) admin_setting('onenew_yamabiko_client_url', ''),
@@ -146,6 +176,8 @@ class YamabikoAdminController extends Controller
             'kcp_local_port' => 'nullable|integer|min:1|max:65535',
             'kcp_bandwidth_mbps' => 'nullable|integer|min:1|max:10000',
             'kcp_auto_fec' => 'nullable|boolean',
+            'landing_enabled' => 'nullable|boolean',
+            'landing_id' => 'nullable|integer|min:1',
             'enabled' => 'nullable|boolean',
             'remarks' => 'nullable|string|max:1000',
         ]);
@@ -175,6 +207,8 @@ class YamabikoAdminController extends Controller
             'kcp_local_port' => isset($data['kcp_local_port']) && (int) $data['kcp_local_port'] > 0 ? (int) $data['kcp_local_port'] : 1083,
             'kcp_bandwidth_mbps' => isset($data['kcp_bandwidth_mbps']) && (int) $data['kcp_bandwidth_mbps'] > 0 ? (int) $data['kcp_bandwidth_mbps'] : 250,
             'kcp_auto_fec' => array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : false,
+            'landing_enabled' => !empty($data['landing_enabled']) && !empty($data['landing_id']),
+            'landing_id' => (!empty($data['landing_enabled']) && !empty($data['landing_id'])) ? (int) $data['landing_id'] : null,
             'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
             'remarks' => trim((string) ($data['remarks'] ?? '')),
             'updated_at' => now(),
