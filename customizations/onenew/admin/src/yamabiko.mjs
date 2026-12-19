@@ -177,6 +177,19 @@ const emptyNode = (serverId, channel = 'yamabiko') => ({
   group_ids: [],
   host: '127.0.0.1',
   port: channel === 'kcp' ? 1083 : 1084,
+  kcp_ipv4: '',
+  kcp_sni: 'www.microsoft.com',
+  kcp_bandwidth_mbps: 250,
+  kcp_auto_fec: false,
+  udp_port_start: 15300,
+  udp_port_end: 15331,
+  tcp_listen_port: 8443,
+  look_mode: 'quic',
+  look_site: 'www.cloudflare.com:443',
+  look_name: 'www.cloudflare.com',
+  hop_interval: '3m',
+  paths: 4,
+  streams_tcp: false,
   sort: 0,
   enabled: true,
   remarks: '',
@@ -206,6 +219,7 @@ export function YamabikoPage({ react: React, get, post }) {
   const [serverModal, setServerModal] = React.useState(null);
   const [nodeModal, setNodeModal] = React.useState(null);
   const [nodeLinkModal, setNodeLinkModal] = React.useState(null);
+  const [nodeCmdModal, setNodeCmdModal] = React.useState(null);
   const [peerModal, setPeerModal] = React.useState(null);
   const [cmdModal, setCmdModal] = React.useState(null);
   const [exportModal, setExportModal] = React.useState(null);
@@ -348,18 +362,57 @@ export function YamabikoPage({ react: React, get, post }) {
     setBusy(true);
     setError('');
     try {
-      await post(`${API}/nodes/save`, {
-        ...nodeModal,
+      const base = {
+        id: nodeModal.id,
+        name: nodeModal.name,
+        channel: nodeModal.channel,
         server_id: Number(nodeModal.server_id),
+        group_ids: nodeModal.group_ids || [],
+        host: nodeModal.host,
         port: Number(nodeModal.port),
         sort: Number(nodeModal.sort || 0),
         enabled: !!nodeModal.enabled,
-      }, { baseURL: '/' });
+        remarks: nodeModal.remarks || '',
+      };
+      const payload = nodeModal.channel === 'kcp'
+        ? {
+            ...base,
+            kcp_ipv4: (nodeModal.kcp_ipv4 || '').trim(),
+            kcp_sni: (nodeModal.kcp_sni || '').trim() || 'www.microsoft.com',
+            kcp_bandwidth_mbps: Number(nodeModal.kcp_bandwidth_mbps || 250),
+            kcp_auto_fec: !!nodeModal.kcp_auto_fec,
+          }
+        : {
+            ...base,
+            udp_port_start: Number(nodeModal.udp_port_start || 15300),
+            udp_port_end: Number(nodeModal.udp_port_end || 15331),
+            tcp_listen_port: nodeModal.tcp_listen_port ? Number(nodeModal.tcp_listen_port) : null,
+            look_mode: nodeModal.look_mode || 'quic',
+            look_site: (nodeModal.look_site || '').trim() || 'www.cloudflare.com:443',
+            look_name: (nodeModal.look_name || '').trim() || 'www.cloudflare.com',
+            hop_interval: (nodeModal.hop_interval || '').trim() || '3m',
+            paths: Number(nodeModal.paths || 4),
+            streams_tcp: !!nodeModal.streams_tcp,
+          };
+      await post(`${API}/nodes/save`, payload, { baseURL: '/' });
       setNodeModal(null);
       await load();
       flash('SOCKS 节点已保存');
     } catch (err) {
       setError(err?.message || '保存 SOCKS 节点失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openNodeCmd = async node => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await get(`${API}/nodes/${node.id}/install-command`, { baseURL: '/' });
+      setNodeCmdModal(res);
+    } catch (err) {
+      setError(err?.message || '获取节点安装命令失败');
     } finally {
       setBusy(false);
     }
@@ -592,9 +645,10 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.enabled ? 'ok' : 'muted'}` }, n.enabled ? '启用' : '停用')),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => setNodeLinkModal(n) }, '链接'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openNodeCmd(n) }, '安装命令'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...n }) }, '编辑'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n }) }, '编辑'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteNode(n) }, '删除')
                       )
                     )
@@ -613,44 +667,8 @@ export function YamabikoPage({ react: React, get, post }) {
             h('input', { required: true, value: serverModal.name, onChange: e => setServerModal({ ...serverModal, name: e.target.value }), placeholder: 'VPS1' })),
           h('label', { className: 'onenew-ymbk-field' }, '入口地址（IPv4 / IPv6 / 域名）',
             h('input', { required: true, value: serverModal.host, onChange: e => setServerModal({ ...serverModal, host: e.target.value }), placeholder: '2401:2660:2:e3::a' })),
-          h('label', { className: 'onenew-ymbk-field' }, 'UDP 起始端口',
-            h('input', { required: true, type: 'number', value: serverModal.udp_port_start, onChange: e => setServerModal({ ...serverModal, udp_port_start: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'UDP 结束端口',
-            h('input', { required: true, type: 'number', value: serverModal.udp_port_end, onChange: e => setServerModal({ ...serverModal, udp_port_end: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'TCP 回退端口（留空关闭）',
-            h('input', { type: 'number', value: serverModal.tcp_listen_port ?? '', onChange: e => setServerModal({ ...serverModal, tcp_listen_port: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, '伪装模式',
-            h('select', { value: serverModal.look_mode, onChange: e => setServerModal({ ...serverModal, look_mode: e.target.value }) },
-              h('option', { value: 'quic' }, 'QUIC 伪装 (-look quic)'),
-              h('option', { value: 'obfs' }, '随机混淆 (-obfs)'))),
-          h('label', { className: 'onenew-ymbk-field' }, '伪装回源站点 (-look-site)',
-            h('input', { value: serverModal.look_site, onChange: e => setServerModal({ ...serverModal, look_site: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, '客户端 SNI (look-name)',
-            h('input', { value: serverModal.look_name, onChange: e => setServerModal({ ...serverModal, look_name: e.target.value }) })),
           h('label', { className: 'onenew-ymbk-field' }, '虚拟网卡地址 (-tun-addr)',
             h('input', { value: serverModal.tun_addr, onChange: e => setServerModal({ ...serverModal, tun_addr: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, '主动跳端口周期 (hop)',
-            h('input', { value: serverModal.hop_interval, onChange: e => setServerModal({ ...serverModal, hop_interval: e.target.value }), placeholder: '10m（留空关闭）' })),
-          h('label', { className: 'onenew-ymbk-field' }, '多路径数 (paths)',
-            h('input', { type: 'number', min: 1, max: 8, value: serverModal.paths, onChange: e => setServerModal({ ...serverModal, paths: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'TCP 可靠流 (-streams)',
-            h('select', { value: serverModal.streams_tcp ? '1' : '0', onChange: e => setServerModal({ ...serverModal, streams_tcp: e.target.value === '1' }) },
-              h('option', { value: '1' }, '开启（延迟更低）'),
-              h('option', { value: '0' }, '关闭（传统隧道模式）'))),
-          h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 监听端口 (Fake-TCP)',
-            h('input', { type: 'number', value: serverModal.kcp_port ?? 40443, onChange: e => setServerModal({ ...serverModal, kcp_port: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP IPv4（入口为 IPv6 时可填）',
-            h('input', { value: serverModal.kcp_ipv4 || '', onChange: e => setServerModal({ ...serverModal, kcp_ipv4: e.target.value }), placeholder: '留空自动使用入口/本机 IPv4' })),
-          h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 伪装 SNI',
-            h('input', { value: serverModal.kcp_sni || 'www.microsoft.com', onChange: e => setServerModal({ ...serverModal, kcp_sni: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 本地 SOCKS5 端口',
-            h('input', { type: 'number', value: serverModal.kcp_local_port ?? 1083, onChange: e => setServerModal({ ...serverModal, kcp_local_port: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 带宽上限 (Mbps)',
-            h('input', { type: 'number', value: serverModal.kcp_bandwidth_mbps ?? 250, onChange: e => setServerModal({ ...serverModal, kcp_bandwidth_mbps: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
-            h('select', { value: serverModal.kcp_auto_fec ? '1' : '0', onChange: e => setServerModal({ ...serverModal, kcp_auto_fec: e.target.value === '1' }) },
-              h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
-              h('option', { value: '1' }, '开启（自适应纠错省流量）'))),
           h('label', { className: 'onenew-ymbk-field' }, '落地出口（Yamabiko + KCP-TCP）',
             h('select', {
               value: serverModal.landing_enabled && serverModal.landing_id ? String(serverModal.landing_id) : '',
@@ -662,6 +680,7 @@ export function YamabikoPage({ react: React, get, post }) {
               h('option', { value: '' }, '直连（不启用落地）'),
               allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))))
         ),
+        h('div', { className: 'onenew-ymbk-note' }, '提示：Yamabiko 与 kcp-over-tcp 的端口、SNI、带宽等专属参数已移至「新建 / 编辑 SOCKS 节点」按通道单独配置，同一台服务器可创建多个不同端口（如 1083 / 1084）。'),
         h('label', { className: 'onenew-ymbk-field' }, '备注',
           h('textarea', { rows: 2, value: serverModal.remarks || '', onChange: e => setServerModal({ ...serverModal, remarks: e.target.value }) })),
         h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
@@ -686,7 +705,7 @@ export function YamabikoPage({ react: React, get, post }) {
               h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP)'))),
           h('label', { className: 'onenew-ymbk-field' }, '节点地址',
             h('input', { required: true, value: nodeModal.host, onChange: e => setNodeModal({ ...nodeModal, host: e.target.value }), placeholder: '127.0.0.1' })),
-          h('label', { className: 'onenew-ymbk-field' }, '连接端口',
+          h('label', { className: 'onenew-ymbk-field' }, nodeModal.channel === 'kcp' ? '端口（服务端监听 = 本地 SOCKS）' : '本地 SOCKS 端口',
             h('input', { required: true, type: 'number', min: 1, max: 65535, value: nodeModal.port, onChange: e => setNodeModal({ ...nodeModal, port: e.target.value }) })),
           h('label', { className: 'onenew-ymbk-field' }, '绑定服务器（已安装 Yamabiko + kcp-over-tcp）',
             h('select', { required: true, value: nodeModal.server_id, onChange: e => setNodeModal({ ...nodeModal, server_id: Number(e.target.value) }) },
@@ -694,6 +713,50 @@ export function YamabikoPage({ react: React, get, post }) {
           h('label', { className: 'onenew-ymbk-field' }, '排序',
             h('input', { type: 'number', value: nodeModal.sort ?? 0, onChange: e => setNodeModal({ ...nodeModal, sort: e.target.value }) }))
         ),
+        nodeModal.channel === 'kcp'
+          ? h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+              h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端与 SOCKS 统一端口 :${nodeModal.port || 1083}）`),
+              h('div', { className: 'onenew-ymbk-grid' },
+                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 伪装 SNI',
+                  h('input', { value: nodeModal.kcp_sni || '', onChange: e => setNodeModal({ ...nodeModal, kcp_sni: e.target.value }), placeholder: 'www.microsoft.com' })),
+                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 带宽上限 (Mbps)',
+                  h('input', { type: 'number', min: 1, max: 10000, value: nodeModal.kcp_bandwidth_mbps ?? 250, onChange: e => setNodeModal({ ...nodeModal, kcp_bandwidth_mbps: e.target.value }) })),
+                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP IPv4（入口为 IPv6 时可填）',
+                  h('input', { value: nodeModal.kcp_ipv4 || '', onChange: e => setNodeModal({ ...nodeModal, kcp_ipv4: e.target.value }), placeholder: '留空自动使用入口/本机 IPv4' })),
+                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
+                  h('select', { value: nodeModal.kcp_auto_fec ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_fec: e.target.value === '1' }) },
+                    h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
+                    h('option', { value: '1' }, '开启（自适应纠错）')))
+              )
+            )
+          : h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+              h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, 'Yamabiko 专属设置'),
+              h('div', { className: 'onenew-ymbk-grid' },
+                h('label', { className: 'onenew-ymbk-field' }, 'UDP 起始端口',
+                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_start ?? 15300, onChange: e => setNodeModal({ ...nodeModal, udp_port_start: e.target.value }) })),
+                h('label', { className: 'onenew-ymbk-field' }, 'UDP 结束端口',
+                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_end ?? 15331, onChange: e => setNodeModal({ ...nodeModal, udp_port_end: e.target.value }) })),
+                h('label', { className: 'onenew-ymbk-field' }, 'TCP 回退端口（留空关闭）',
+                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.tcp_listen_port ?? '', onChange: e => setNodeModal({ ...nodeModal, tcp_listen_port: e.target.value }) })),
+                h('label', { className: 'onenew-ymbk-field' }, '伪装模式',
+                  h('select', { value: nodeModal.look_mode || 'quic', onChange: e => setNodeModal({ ...nodeModal, look_mode: e.target.value }) },
+                    h('option', { value: 'quic' }, 'QUIC 伪装 (-look quic)'),
+                    h('option', { value: 'obfs' }, '随机混淆 (-obfs)'),
+                    h('option', { value: 'none' }, '关闭'))),
+                h('label', { className: 'onenew-ymbk-field' }, '伪装回源站点 (-look-site)',
+                  h('input', { value: nodeModal.look_site || '', onChange: e => setNodeModal({ ...nodeModal, look_site: e.target.value }), placeholder: 'www.cloudflare.com:443' })),
+                h('label', { className: 'onenew-ymbk-field' }, '客户端 SNI (look-name)',
+                  h('input', { value: nodeModal.look_name || '', onChange: e => setNodeModal({ ...nodeModal, look_name: e.target.value }), placeholder: 'www.cloudflare.com' })),
+                h('label', { className: 'onenew-ymbk-field' }, '主动跳端口周期 (hop)',
+                  h('input', { value: nodeModal.hop_interval || '', onChange: e => setNodeModal({ ...nodeModal, hop_interval: e.target.value }), placeholder: '3m' })),
+                h('label', { className: 'onenew-ymbk-field' }, '多路径数 (paths)',
+                  h('input', { type: 'number', min: 1, max: 8, value: nodeModal.paths ?? 4, onChange: e => setNodeModal({ ...nodeModal, paths: e.target.value }) })),
+                h('label', { className: 'onenew-ymbk-field' }, 'TCP 可靠流 (-streams)',
+                  h('select', { value: nodeModal.streams_tcp ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, streams_tcp: e.target.value === '1' }) },
+                    h('option', { value: '0' }, '关闭（传统隧道模式）'),
+                    h('option', { value: '1' }, '开启（streams=tcp）')))
+              )
+            ),
         h('div', { className: 'onenew-ymbk-field' },
           h('strong', null, '权限组'),
           !allGroups.length
@@ -724,6 +787,44 @@ export function YamabikoPage({ react: React, get, post }) {
         h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
           h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setNodeModal(null) }, '取消'),
           h('button', { type: 'submit', className: 'onenew-ymbk-btn primary', disabled: busy }, '提交')
+        )
+      )
+    ),
+
+    nodeCmdModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setNodeCmdModal(null) },
+      h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
+        h('h3', null, `安装命令 · ${nodeCmdModal.name} (${nodeCmdModal.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko'} :${nodeCmdModal.port})`),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, `1. VPS 服务端安装/启动命令（${nodeCmdModal.server_name} · 端口 ${nodeCmdModal.port}）`),
+          h('pre', { className: 'onenew-ymbk-code' }, nodeCmdModal.vps_command || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(nodeCmdModal.vps_command || '', 'VPS 安装命令') }, '复制 VPS 命令')
+          )
+        ),
+        nodeCmdModal.channel === 'kcp' && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, `2. Windows 客户端安装命令（管理员 PowerShell · 后台静默自启 · 127.0.0.1:${nodeCmdModal.port}）`),
+          h('pre', { className: 'onenew-ymbk-code' }, nodeCmdModal.windows_command || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(nodeCmdModal.windows_command || '', 'Windows 安装命令') }, '复制 Windows 命令')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'SOCKS 导入链接'),
+          h('pre', { className: 'onenew-ymbk-code' }, nodeCmdModal.socks_link || ''),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(nodeCmdModal.socks_link || '', 'SOCKS 链接') }, '复制 SOCKS 链接'),
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(nodeCmdModal.clash_yaml || '', 'Clash 片段') }, '复制 Clash 片段')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, '卸载命令'),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(nodeCmdModal.vps_uninstall_command || '', 'VPS 卸载命令') }, '复制 VPS 卸载'),
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(nodeCmdModal.windows_uninstall_command || '', 'Windows 卸载命令') }, '复制 Windows 卸载')
+          )
+        ),
+        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
+          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setNodeCmdModal(null) }, '关闭')
         )
       )
     ),

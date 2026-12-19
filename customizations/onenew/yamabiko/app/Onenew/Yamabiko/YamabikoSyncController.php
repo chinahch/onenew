@@ -87,6 +87,66 @@ class YamabikoSyncController extends Controller
         ]);
     }
 
+    public function nodeServerInstallScript(Request $request, int $id): Response
+    {
+        $resolved = $this->authenticateNode($request, $id);
+        if (!$resolved) {
+            return response('Unauthorized', 403);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        return response(
+            YamabikoService::renderNodeServerInstallScript($resolved['server'], $resolved['node'], $panelUrl),
+            200,
+            ['Content-Type' => 'text/x-shellscript; charset=UTF-8', 'Cache-Control' => 'no-store']
+        );
+    }
+
+    public function nodeClientInstallScript(Request $request, int $id): Response
+    {
+        $resolved = $this->authenticateNode($request, $id);
+        if (!$resolved) {
+            return response('Write-Error "Unauthorized"', 403, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        return response(
+            YamabikoService::renderNodeClientInstallScript($resolved['server'], $resolved['node'], $panelUrl),
+            200,
+            ['Content-Type' => 'text/plain; charset=UTF-8', 'Cache-Control' => 'no-store']
+        );
+    }
+
+    public function nodeKcpClientYaml(Request $request, int $id): Response
+    {
+        $resolved = $this->authenticateNode($request, $id);
+        if (!$resolved) {
+            return response('Unauthorized', 403);
+        }
+        return response(
+            YamabikoService::renderNodeKcpClientYaml($resolved['server'], $resolved['node']),
+            200,
+            ['Content-Type' => 'text/plain; charset=UTF-8', 'Cache-Control' => 'no-store']
+        );
+    }
+
+    /**
+     * @return array{server: object, node: object}|null
+     */
+    private function authenticateNode(Request $request, int $id): ?array
+    {
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
+        if (!$node || !((bool) $node->enabled)) {
+            return null;
+        }
+        $server = $this->authenticateServer($request, (int) $node->server_id);
+        if (!$server) {
+            return null;
+        }
+        return ['server' => $server, 'node' => $node];
+    }
+
     public function clientInstallScript(Request $request, string $installToken): Response
     {
         $resolved = $this->resolveActivePeer($installToken);
