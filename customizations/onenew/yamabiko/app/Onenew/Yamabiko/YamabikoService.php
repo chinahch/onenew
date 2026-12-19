@@ -10,6 +10,8 @@ final class YamabikoService
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko-1.0.0-rc.3-windows-amd64.zip';
     public const DEFAULT_KCP_VERSION = 'v1.4.0';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
+    public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
+    public const LANDING_REDIRECT_PORT = 12345;
 
     public static function panelUrl(string $fallback): string
     {
@@ -405,9 +407,56 @@ YAML . "\n";
         return 'unset HISTFILE; curl -fsSL "' . $url . '" | bash';
     }
 
+    public static function buildLandingSingboxConfig(object $server): ?array
+    {
+        if (!((bool) ($server->landing_enabled ?? false))) {
+            return null;
+        }
+        $landingId = (int) ($server->landing_id ?? 0);
+        if ($landingId <= 0) {
+            return null;
+        }
+        $row = DB::table(\App\Onenew\LandingLibrary\Library::TABLE)
+            ->where('id', $landingId)
+            ->where('enabled', true)
+            ->first();
+        if (!$row) {
+            return null;
+        }
+        $payload = \App\Onenew\LandingLibrary\Library::payload($row);
+        $variant = $payload['variants']['singbox'] ?? null;
+        if (!is_array($variant) || empty($variant['settings']) || !is_array($variant['settings'])) {
+            return null;
+        }
+        $outbound = $variant['settings'];
+        $outbound['tag'] = 'landing';
+
+        return [
+            'log' => ['level' => 'warn', 'timestamp' => true],
+            'inbounds' => [
+                [
+                    'type' => 'redirect',
+                    'tag' => 'ymbk-redirect',
+                    'listen' => '127.0.0.1',
+                    'listen_port' => self::LANDING_REDIRECT_PORT,
+                ],
+            ],
+            'outbounds' => [
+                $outbound,
+                ['type' => 'direct', 'tag' => 'direct'],
+            ],
+            'route' => [
+                'rules' => [
+                    ['ip_is_private' => true, 'outbound' => 'direct'],
+                ],
+                'final' => 'landing',
+            ],
+        ];
+    }
+
     public static function renderServerUninstallCommand(): string
     {
-        return 'systemctl disable --now tsubasa.service tsubasa-sync.timer kcp-over-tcp-server.service 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa.service /etc/systemd/system/tsubasa-sync.service /etc/systemd/system/tsubasa-sync.timer /etc/systemd/system/kcp-over-tcp-server.service /usr/local/bin/tsubasa-tun /usr/local/bin/tsubasa-sync.sh /usr/local/bin/kcp-over-tcp; rm -rf /etc/tsubasa /etc/kcp-over-tcp; systemctl daemon-reload; echo "tsubasa and kcp-over-tcp uninstalled."';
+        return 'systemctl disable --now tsubasa.service tsubasa-sync.timer tsubasa-landing.service kcp-over-tcp-server.service 2>/dev/null || true; nft delete table inet tsubasa_landing 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa.service /etc/systemd/system/tsubasa-sync.service /etc/systemd/system/tsubasa-sync.timer /etc/systemd/system/tsubasa-landing.service /etc/systemd/system/kcp-over-tcp-server.service /usr/local/bin/tsubasa-tun /usr/local/bin/tsubasa-sync.sh /usr/local/bin/sing-box-ymbk /usr/local/bin/kcp-over-tcp; rm -rf /etc/tsubasa /etc/kcp-over-tcp; systemctl daemon-reload; echo "tsubasa, landing, and kcp-over-tcp uninstalled."';
     }
 
     public static function renderClientUninstallCommand(object $peer): string
@@ -451,6 +500,61 @@ YAML . "\n";
         $execStart = "/usr/local/bin/tsubasa-tun -mode server -listen {$listen} -tun-addr "
             . escapeshellarg($tunAddr)
             . " -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml";
+
+        $landingCfg = self::buildLandingSingboxConfig($server);
+        if ($landingCfg !== null) {
+            $landingJson = json_encode($landingCfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $sbVer = self::DEFAULT_SINGBOX_VERSION;
+            $sbVerNoV = ltrim($sbVer, 'v');
+            $redirPort = self::LANDING_REDIRECT_PORT;
+            $landingBlock = <<<BASH
+
+echo "[6/6] Configuring Yamabiko landing exit (sing-box redirect for tsub0 only)..."
+if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
+  SB_URL="https://github.com/SagerNet/sing-box/releases/download/{$sbVer}/sing-box-{$sbVerNoV}-linux-\${T_ARCH}.tar.gz"
+  curl -fsSL "\$SB_URL" -o "\$TMP_DIR/sing-box.tar.gz"
+  tar -xzf "\$TMP_DIR/sing-box.tar.gz" -C "\$TMP_DIR"
+  SB_BIN="\$(find "\$TMP_DIR" -type f -name 'sing-box' | head -n 1)"
+  install -m 755 "\$SB_BIN" /usr/local/bin/sing-box-ymbk
+fi
+cat > /etc/tsubasa/landing.json <<'ONENEW_LANDING_EOF'
+{$landingJson}
+ONENEW_LANDING_EOF
+chmod 600 /etc/tsubasa/landing.json
+
+cat > /etc/systemd/system/tsubasa-landing.service <<'EOF'
+[Unit]
+Description=Onenew Yamabiko Landing Forwarder (sing-box)
+After=network-online.target tsubasa.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box-ymbk run -c /etc/tsubasa/landing.json
+ExecStartPost=/bin/sh -c 'nft delete table inet tsubasa_landing 2>/dev/null || true; nft add table inet tsubasa_landing; nft add chain inet tsubasa_landing prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet tsubasa_landing prerouting iifname "tsub0" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet tsubasa_landing prerouting iifname "tsub0" meta l4proto tcp redirect to :{$redirPort}'
+ExecStopPost=/bin/sh -c 'nft delete table inet tsubasa_landing 2>/dev/null || true'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now tsubasa-landing.service
+systemctl restart tsubasa-landing.service
+echo "Landing exit enabled for tsub0 TCP traffic -> 127.0.0.1:{$redirPort}."
+BASH;
+        } else {
+            $landingBlock = <<<BASH
+
+echo "[6/6] Landing exit disabled; cleaning up any old landing forwarder..."
+systemctl disable --now tsubasa-landing.service 2>/dev/null || true
+nft delete table inet tsubasa_landing 2>/dev/null || true
+rm -f /etc/systemd/system/tsubasa-landing.service /etc/tsubasa/landing.json
+systemctl daemon-reload
+BASH;
+        }
 
         return <<<BASH
 #!/usr/bin/env bash
@@ -575,6 +679,7 @@ KCP_INSTALL_SCRIPT="\$(curl -fsSL -H "Authorization: Bearer {$token}" "{$panelUr
 if [ -n "\$KCP_INSTALL_SCRIPT" ]; then
   printf '%s\n' "\$KCP_INSTALL_SCRIPT" | bash || echo "Warning: kcp-over-tcp install step failed (check IPv4 / network)." >&2
 fi
+{$landingBlock}
 echo "Done! Both Tsubasa (Yamabiko) and kcp-over-tcp are installed."
 BASH;
     }

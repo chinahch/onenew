@@ -163,6 +163,8 @@ const emptyServer = () => ({
   kcp_local_port: 1083,
   kcp_bandwidth_mbps: 250,
   kcp_auto_fec: false,
+  landing_enabled: false,
+  landing_id: '',
   enabled: true,
   remarks: '',
 });
@@ -255,8 +257,10 @@ export function YamabikoPage({ react: React, get, post }) {
     : [];
   const allGroups = data.groups || [];
   const allNodes = data.nodes || [];
+  const allLandings = data.landings || [];
   const groupNameMap = Object.fromEntries(allGroups.map(g => [g.id, g.name]));
   const serverNameMap = Object.fromEntries((data.servers || []).map(s => [s.id, s.name]));
+  const landingNameMap = Object.fromEntries(allLandings.map(l => [l.id, l.name]));
 
   const saveSettings = async () => {
     setBusy(true);
@@ -547,6 +551,7 @@ export function YamabikoPage({ react: React, get, post }) {
                   ),
                   h('div', { className: 'onenew-ymbk-meta' }, `${server.host} · UDP ${server.udp_port_start}-${server.udp_port_end}${server.tcp_listen_port ? ` · TCP :${server.tcp_listen_port}` : ''}`),
                   h('div', { className: 'onenew-ymbk-meta' }, `伪装: ${server.look_mode}${server.hop_interval ? ` · hop=${server.hop_interval}` : ''} · 同步: ${formatRelativeOrTime(server.last_sync_at)} (${server.last_peer_count} 有效)`),
+                  server.landing_enabled && server.landing_id && h('div', null, h('span', { className: 'onenew-ymbk-badge warn' }, `落地: ${landingNameMap[server.landing_id] || `#${server.landing_id}`}`)),
                   h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '接入命令'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => openKcpExport(server) }, 'KCP-TCP'),
@@ -656,7 +661,17 @@ export function YamabikoPage({ react: React, get, post }) {
           h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
             h('select', { value: serverModal.kcp_auto_fec ? '1' : '0', onChange: e => setServerModal({ ...serverModal, kcp_auto_fec: e.target.value === '1' }) },
               h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
-              h('option', { value: '1' }, '开启（自适应纠错省流量）')))
+              h('option', { value: '1' }, '开启（自适应纠错省流量）'))),
+          h('label', { className: 'onenew-ymbk-field' }, 'Yamabiko 落地出口（仅接管 tsub0）',
+            h('select', {
+              value: serverModal.landing_enabled && serverModal.landing_id ? String(serverModal.landing_id) : '',
+              onChange: e => {
+                const v = e.target.value;
+                setServerModal({ ...serverModal, landing_enabled: !!v, landing_id: v ? Number(v) : null });
+              },
+            },
+              h('option', { value: '' }, '直连（不启用落地）'),
+              allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))))
         ),
         h('label', { className: 'onenew-ymbk-field' }, '备注',
           h('textarea', { rows: 2, value: serverModal.remarks || '', onChange: e => setServerModal({ ...serverModal, remarks: e.target.value }) })),
