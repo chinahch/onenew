@@ -324,6 +324,10 @@ BASH;
             . '/yamabiko.toml';
         $socksPort = (int) ($peer->local_socks_port ?? 1080);
         $ctrlPort = (int) ($peer->local_control_port ?? 9301);
+        $displayName = trim((string) ($peer->label ?? '')) !== ''
+            ? trim((string) $peer->label)
+            : (string) $server->name . '-' . (string) $peer->name;
+        $socksLink = 'socks://Og@127.0.0.1:' . $socksPort . '#' . rawurlencode($displayName);
         $expiresAt = $peer->expires_at !== null ? (int) $peer->expires_at : 0;
         $cleanupBlock = '';
         if ($expiresAt > 0) {
@@ -378,6 +382,7 @@ Write-Host "[4/4] 正在启动 yamabiko..." -ForegroundColor Cyan
 Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath \$exe -ArgumentList "-config", \$cfg -WorkingDirectory \$dir -WindowStyle Hidden
 Write-Host "启动完成！SOCKS5/HTTP: 127.0.0.1:{$socksPort} | 控制面板: http://127.0.0.1:{$ctrlPort}/" -ForegroundColor Green
+Write-Host "v2rayN 导入链接: {$socksLink}" -ForegroundColor Cyan
 Write-Host "已开启开机自启 (计划任务: \$autoTask) | 安装目录: \$dir" -ForegroundColor Green
 PS;
     }
