@@ -34,7 +34,6 @@ class YamabikoAdminController extends Controller
                     'streams_tcp' => (bool) $s->streams_tcp,
                     'last_sync_at' => $s->last_sync_at !== null ? (int) $s->last_sync_at : null,
                     'last_peer_count' => (int) $s->last_peer_count,
-                    'group_ids' => YamabikoService::parseGroupIds($s->group_ids ?? null),
                     'kcp_port' => $s->kcp_port !== null ? (int) $s->kcp_port : 40443,
                     'kcp_ipv4' => (string) ($s->kcp_ipv4 ?? ''),
                     'kcp_sni' => (string) ($s->kcp_sni ?? 'www.microsoft.com'),
@@ -71,58 +70,9 @@ class YamabikoAdminController extends Controller
             })
             ->values();
 
-        $groups = DB::table('v2_server_group')
-            ->orderBy('id')
-            ->get(['id', 'name'])
-            ->map(fn ($g) => ['id' => (int) $g->id, 'name' => (string) $g->name])
-            ->values();
-
-        $allGroupIds = [];
-        foreach ($servers as $srv) {
-            foreach ($srv['group_ids'] as $gid) {
-                $allGroupIds[$gid] = true;
-            }
-        }
-        $groupUsersByGid = [];
-        if (!empty($allGroupIds)) {
-            $v2Users = DB::table('v2_user')
-                ->whereIn('group_id', array_keys($allGroupIds))
-                ->orderBy('id')
-                ->get(['id', 'email', 'group_id', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
-            foreach ($v2Users as $u) {
-                $gid = (int) $u->group_id;
-                $status = YamabikoService::userPeerStatus($u, $now);
-                $groupUsersByGid[$gid][] = [
-                    'id' => (int) $u->id,
-                    'peer_name' => YamabikoService::userPeerName($u),
-                    'email' => (string) $u->email,
-                    'group_id' => $gid,
-                    'banned' => (bool) $u->banned,
-                    'expires_at' => ($u->expired_at !== null && (int) $u->expired_at > 0) ? (int) $u->expired_at : null,
-                    'used_bytes' => (int) ($u->u ?? 0) + (int) ($u->d ?? 0),
-                    'transfer_enable' => (int) ($u->transfer_enable ?? 0),
-                    'status' => $status,
-                    'is_active' => $status === 'active',
-                ];
-            }
-        }
-
-        $serverGroupUsers = [];
-        foreach ($servers as $srv) {
-            $list = [];
-            foreach ($srv['group_ids'] as $gid) {
-                foreach ($groupUsersByGid[$gid] ?? [] as $entry) {
-                    $list[] = $entry;
-                }
-            }
-            $serverGroupUsers[(string) $srv['id']] = $list;
-        }
-
         return response()->json([
             'servers' => $servers,
             'peers' => $peers,
-            'groups' => $groups,
-            'group_users' => $serverGroupUsers,
             'settings' => [
                 'client_download_url' => (string) admin_setting('onenew_yamabiko_client_url', ''),
                 'default_client_download_url' => YamabikoService::DEFAULT_CLIENT_ZIP_URL,
@@ -160,8 +110,6 @@ class YamabikoAdminController extends Controller
             'hop_interval' => 'nullable|string|max:16',
             'paths' => 'nullable|integer|min:1|max:8',
             'streams_tcp' => 'nullable|boolean',
-            'group_ids' => 'nullable|array',
-            'group_ids.*' => 'integer|min:1',
             'kcp_port' => 'nullable|integer|min:1|max:65535',
             'kcp_ipv4' => 'nullable|string|max:64',
             'kcp_sni' => 'nullable|string|max:255',
@@ -191,7 +139,6 @@ class YamabikoAdminController extends Controller
             'hop_interval' => trim((string) ($data['hop_interval'] ?? '10m')),
             'paths' => max(1, min(8, (int) ($data['paths'] ?? 4))),
             'streams_tcp' => array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : true,
-            'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
             'kcp_port' => isset($data['kcp_port']) && (int) $data['kcp_port'] > 0 ? (int) $data['kcp_port'] : 40443,
             'kcp_ipv4' => trim((string) ($data['kcp_ipv4'] ?? '')) ?: null,
             'kcp_sni' => trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com',
@@ -438,96 +385,6 @@ class YamabikoAdminController extends Controller
             'ps_uninstall_command' => YamabikoService::renderClientUninstallCommand($peer),
             'expires_at' => $peer->expires_at !== null ? (int) $peer->expires_at : null,
             'is_active' => YamabikoService::isPeerActive($peer),
-        ])->header('Cache-Control', 'no-store');
-    }
-
-    public function exportBoundUser(Request $request, int $serverId, int $userId): JsonResponse
-    {
-        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $serverId)->first();
-        if (!$server) {
-            return response()->json(['message' => '节点不存在'], 404);
-        }
-        $user = DB::table('v2_user')->where('id', $userId)->first();
-        if (!$user) {
-            return response()->json(['message' => '用户不存在'], 404);
-        }
-        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
-        $peer = YamabikoService::buildBoundPeerObject($server, $user);
-        $displayName = trim((string) $server->name);
-        $socksLink = 'socks://Og@127.0.0.1:' . (int) $peer->local_socks_port . '#' . rawurlencode($displayName);
-        $yamlName = str_replace(['"', "\r", "\n"], ['\\"', '', ''], $displayName);
-        $clashYaml = "- name: \"{$yamlName}\"\n  type: socks5\n  server: 127.0.0.1\n  port: " . (int) $peer->local_socks_port;
-        $status = YamabikoService::userPeerStatus($user);
-
-        return response()->json([
-            'name' => $peer->name,
-            'email' => (string) $user->email,
-            'server_name' => (string) $server->name,
-            'status' => $status,
-            'is_active' => $status === 'active',
-            'expires_at' => $peer->expires_at,
-            'socks_link' => $socksLink,
-            'clash_yaml' => $clashYaml,
-            'toml' => YamabikoService::renderClientToml($server, $peer),
-            'ps_command' => YamabikoService::renderBoundUserInstallCommand($server, $user, $panelUrl),
-            'ps_uninstall_command' => YamabikoService::renderClientUninstallCommand($peer),
-        ])->header('Cache-Control', 'no-store');
-    }
-
-    public function userLinks(Request $request, int $userId): JsonResponse
-    {
-        $user = DB::table('v2_user')->where('id', $userId)->first();
-        if (!$user) {
-            return response()->json(['message' => '用户不存在'], 404);
-        }
-        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
-        $gid = (int) ($user->group_id ?? 0);
-        $status = YamabikoService::userPeerStatus($user);
-        $subPath = trim((string) admin_setting('subscribe_path', 's'), '/');
-        $subscribeUrl = $panelUrl . '/' . $subPath . '/' . (string) $user->token;
-
-        $servers = DB::table('v2_onenew_yamabiko_servers')
-            ->where('enabled', true)
-            ->orderBy('id')
-            ->get();
-
-        $matched = [];
-        foreach ($servers as $server) {
-            $gids = YamabikoService::parseGroupIds($server->group_ids ?? null);
-            if ($gid <= 0 || !in_array($gid, $gids, true)) {
-                continue;
-            }
-            $peer = YamabikoService::buildBoundPeerObject($server, $user);
-            $ymbkName = trim((string) $server->name);
-            $kcpName = $ymbkName . '-KCP';
-            $kcpPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
-            $matched[] = [
-                'server_id' => (int) $server->id,
-                'server_name' => $ymbkName,
-                'host' => (string) $server->host,
-                'yamabiko' => [
-                    'socks_link' => 'socks://Og@127.0.0.1:' . (int) $peer->local_socks_port . '#' . rawurlencode($ymbkName),
-                    'ps_command' => YamabikoService::renderBoundUserInstallCommand($server, $user, $panelUrl),
-                    'toml' => YamabikoService::renderClientToml($server, $peer),
-                ],
-                'kcp' => [
-                    'socks_link' => 'socks://Og@127.0.0.1:' . $kcpPort . '#' . rawurlencode($kcpName),
-                    'client_command' => YamabikoService::renderKcpClientInstallCommand($server, $panelUrl),
-                ],
-            ];
-        }
-
-        return response()->json([
-            'user' => [
-                'id' => (int) $user->id,
-                'email' => (string) $user->email,
-                'group_id' => $gid,
-                'subscribe_url' => $subscribeUrl,
-                'status' => $status,
-                'is_active' => $status === 'active',
-                'expires_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
-            ],
-            'servers' => $matched,
         ])->header('Cache-Control', 'no-store');
     }
 }

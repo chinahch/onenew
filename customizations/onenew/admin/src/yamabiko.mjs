@@ -16,109 +16,6 @@ function peerStatus(peer) {
   return { label: '正常', tone: 'ok' };
 }
 
-function groupUserStatus(u) {
-  if (u.status === 'banned') return { label: '已封禁', tone: 'err' };
-  if (u.status === 'expired') return { label: '已过期', tone: 'err' };
-  if (u.status === 'over_quota') return { label: '流量用尽', tone: 'warn' };
-  if (!u.expires_at) return { label: '永久', tone: 'ok' };
-  const leftSec = u.expires_at - Math.floor(Date.now() / 1000);
-  if (leftSec <= 3 * 86400) return { label: '即将到期', tone: 'warn' };
-  return { label: '正常', tone: 'ok' };
-}
-
-const formatBytes = b => {
-  const n = Number(b || 0);
-  if (n < 1024) return `${n} B`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
-  return `${(n / 1073741824).toFixed(2)} GB`;
-};
-
-const subModalListeners = new Set();
-export function openUserSubscribeModal(user) {
-  for (const fn of subModalListeners) fn(user);
-}
-
-export function UserSubscribeModalHost({ react: React, get, toast }) {
-  const h = React.createElement;
-  const [target, setTarget] = React.useState(null);
-  const [info, setInfo] = React.useState(null);
-  const [loading, setLoading] = React.useState(false);
-  const [err, setErr] = React.useState('');
-
-  React.useEffect(() => {
-    const handler = user => {
-      setTarget(user);
-      setInfo(null);
-      setErr('');
-      setLoading(true);
-      get(`${API}/user/${Number(user.id)}/links`, { baseURL: '/' })
-        .then(res => setInfo(res))
-        .catch(e => setErr(e?.message || '获取 Yamabiko / KCP-TCP 链接失败'))
-        .finally(() => setLoading(false));
-    };
-    subModalListeners.add(handler);
-    return () => subModalListeners.delete(handler);
-  }, [get]);
-
-  if (!target) return null;
-
-  const copy = async (text, label) => {
-    try {
-      await copyText(text);
-      toast?.success ? toast.success(`已复制${label}`) : null;
-    } catch {
-      toast?.error ? toast.error('复制失败') : null;
-    }
-  };
-
-  const formalUrl = target.subscribe_url || info?.user?.subscribe_url || '';
-  const servers = info?.servers || [];
-  const uStatus = info?.user ? groupUserStatus(info.user) : null;
-
-  return h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setTarget(null) },
-    h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
-      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
-        h('h3', null, `复制订阅与隧道链接 · ${target.email}`),
-        uStatus && h('span', { className: `onenew-ymbk-badge ${uStatus.tone}` }, uStatus.label)
-      ),
-      h('div', { className: 'onenew-ymbk-field' },
-        h('strong', null, '正式项目订阅链接（Clash / v2rayN / 小火箭）'),
-        h('pre', { className: 'onenew-ymbk-code' }, formalUrl || '暂无订阅链接'),
-        h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-          h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !formalUrl, onClick: () => copy(formalUrl, '正式订阅链接') }, '复制正式订阅链接')
-        )
-      ),
-      h('div', { style: { borderTop: '1px solid rgba(148,163,184,0.28)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '10px' } },
-        h('strong', { style: { fontSize: '13px' } }, 'Yamabiko / kcp-over-tcp 链接'),
-        loading && h('div', { className: 'onenew-ymbk-note' }, '加载中...'),
-        err && h('p', { className: 'onenew-ymbk-err' }, err),
-        !loading && !err && !servers.length && h('div', { className: 'onenew-ymbk-note' }, '该用户所在权限组尚未绑定任何启用的 Yamabiko 节点。请到左侧「Yamabiko」→ 编辑节点 → 勾选对应权限组。'),
-        servers.map(s =>
-          h('div', { key: s.server_id, className: 'onenew-ymbk-card', style: { padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' } },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-              h('strong', null, s.server_name),
-              h('span', { className: 'onenew-ymbk-meta' }, s.host)
-            ),
-            h('div', { className: 'onenew-ymbk-actions' },
-              h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => copy(s.yamabiko.ps_command, 'Yamabiko 安装命令') }, '复制 Yamabiko 安装命令'),
-              h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(s.yamabiko.socks_link, 'Yamabiko SOCKS 链接') }, '复制 SOCKS 链接'),
-              h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(s.yamabiko.toml, 'yamabiko.toml') }, '复制 .toml')
-            ),
-            h('div', { className: 'onenew-ymbk-actions' },
-              h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(s.kcp.client_command, 'KCP-TCP 安装命令') }, '复制 KCP-TCP 安装命令'),
-              h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(s.kcp.socks_link, 'KCP-TCP SOCKS 链接') }, '复制 KCP SOCKS 链接')
-            )
-          )
-        )
-      ),
-      h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
-        h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setTarget(null) }, '关闭')
-      )
-    )
-  );
-}
-
 async function copyText(text) {
   if (navigator?.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
@@ -158,7 +55,6 @@ const emptyServer = () => ({
   hop_interval: '10m',
   paths: 4,
   streams_tcp: true,
-  group_ids: [],
   kcp_port: 40443,
   kcp_ipv4: '',
   kcp_sni: 'www.microsoft.com',
@@ -240,11 +136,6 @@ export function YamabikoPage({ react: React, get, post }) {
   const serverPeers = selectedServer
     ? (data.peers || []).filter(p => p.server_id === selectedServer.id)
     : [];
-  const boundUsers = selectedServer
-    ? ((data.group_users || {})[String(selectedServer.id)] || [])
-    : [];
-  const allGroups = data.groups || [];
-  const groupNameMap = Object.fromEntries(allGroups.map(g => [g.id, g.name]));
 
   const saveSettings = async () => {
     setBusy(true);
@@ -432,15 +323,6 @@ export function YamabikoPage({ react: React, get, post }) {
     }
   };
 
-  const openBoundUserExport = async (serverId, userId) => {
-    try {
-      const res = await get(`${API}/servers/${serverId}/users/${userId}/export`, { baseURL: '/' });
-      setExportModal(res);
-    } catch (err) {
-      setError(err?.message || '导出用户配置失败');
-    }
-  };
-
   return h('div', { className: 'onenew-ymbk' },
     h('div', { className: 'onenew-ymbk-header' },
       h('div', null,
@@ -490,7 +372,6 @@ export function YamabikoPage({ react: React, get, post }) {
                   ),
                   h('div', { className: 'onenew-ymbk-meta' }, `${server.host} · UDP ${server.udp_port_start}-${server.udp_port_end}${server.tcp_listen_port ? ` · TCP :${server.tcp_listen_port}` : ''}`),
                   h('div', { className: 'onenew-ymbk-meta' }, `伪装: ${server.look_mode}${server.hop_interval ? ` · hop=${server.hop_interval}` : ''} · 同步: ${formatRelativeOrTime(server.last_sync_at)} (${server.last_peer_count} 有效)`),
-                  (server.group_ids || []).length > 0 && h('div', { className: 'onenew-ymbk-note' }, `绑定权限组: ${(server.group_ids || []).map(id => groupNameMap[id] || `#${id}`).join('、')}`),
                   h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '接入命令'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => openKcpExport(server) }, 'KCP-TCP'),
@@ -498,51 +379,6 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => rotateServerToken(server) }, '轮换 Token'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteServer(server) }, '删除')
                   )
-                )
-              )
-            )
-    ),
-
-    selectedServer && h('div', { className: 'onenew-ymbk-card' },
-      h('div', { className: 'onenew-ymbk-header', style: { marginBottom: '12px' } },
-        h('div', null,
-          h('strong', null, `${selectedServer.name} · 绑定权限组用户（全部含已过期）`),
-          h('p', { className: 'onenew-ymbk-sub' }, '直接跟随「用户管理」的到期时间、封禁状态与流量上限；VPS 仅同步有效用户，用户续费后自动恢复。')
-        )
-      ),
-      !(selectedServer.group_ids || []).length
-        ? h('div', { className: 'onenew-ymbk-note' }, '尚未绑定权限组。点击该节点卡片上的「编辑」勾选权限组即可自动引入用户。')
-        : !boundUsers.length
-          ? h('div', { className: 'onenew-ymbk-note' }, '已绑定的权限组内暂时没有用户。')
-          : h('div', { className: 'onenew-ymbk-table-wrap' },
-              h('table', { className: 'onenew-ymbk-table' },
-                h('thead', null,
-                  h('tr', null,
-                    h('th', null, '用户邮箱 / 标识'),
-                    h('th', null, '状态'),
-                    h('th', null, '权限组'),
-                    h('th', null, '已用 / 总流量'),
-                    h('th', null, '到期时间'),
-                    h('th', null, '操作')
-                  )
-                ),
-                h('tbody', null,
-                  boundUsers.map(u => {
-                    const st = groupUserStatus(u);
-                    return h('tr', { key: u.id },
-                      h('td', null,
-                        h('div', { style: { fontWeight: 600 } }, u.email),
-                        h('div', { className: 'onenew-ymbk-meta' }, u.peer_name)
-                      ),
-                      h('td', null, h('span', { className: `onenew-ymbk-badge ${st.tone}` }, st.label)),
-                      h('td', { className: 'onenew-ymbk-note' }, groupNameMap[u.group_id] || `#${u.group_id}`),
-                      h('td', { className: 'onenew-ymbk-meta' }, `${formatBytes(u.used_bytes)} / ${formatBytes(u.transfer_enable)}`),
-                      h('td', { className: 'onenew-ymbk-meta' }, u.expires_at ? formatDateTimeInput(u.expires_at) : '永久'),
-                      h('td', null,
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openBoundUserExport(selectedServer.id, u.id) }, '配置 / 命令')
-                      )
-                    );
-                  })
                 )
               )
             )
@@ -664,31 +500,6 @@ export function YamabikoPage({ react: React, get, post }) {
             h('select', { value: serverModal.kcp_auto_fec ? '1' : '0', onChange: e => setServerModal({ ...serverModal, kcp_auto_fec: e.target.value === '1' }) },
               h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
               h('option', { value: '1' }, '开启（自适应纠错省流量）')))
-        ),
-        h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, '绑定权限组（自动引入「用户管理」中对应权限组的全部用户，含过期）'),
-          !allGroups.length
-            ? h('span', { className: 'onenew-ymbk-note' }, '暂无权限组')
-            : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '4px' } },
-                allGroups.map(g => {
-                  const checked = (serverModal.group_ids || []).includes(g.id);
-                  return h('label', { key: g.id, style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
-                    h('input', {
-                      type: 'checkbox',
-                      style: { width: 'auto' },
-                      checked,
-                      onChange: e => {
-                        const prev = serverModal.group_ids || [];
-                        const next = e.target.checked
-                          ? [...new Set([...prev, g.id])]
-                          : prev.filter(id => id !== g.id);
-                        setServerModal({ ...serverModal, group_ids: next });
-                      },
-                    }),
-                    `${g.name} (#${g.id})`
-                  );
-                })
-              )
         ),
         h('label', { className: 'onenew-ymbk-field' }, '备注',
           h('textarea', { rows: 2, value: serverModal.remarks || '', onChange: e => setServerModal({ ...serverModal, remarks: e.target.value }) })),
