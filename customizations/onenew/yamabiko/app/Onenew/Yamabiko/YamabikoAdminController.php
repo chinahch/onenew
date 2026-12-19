@@ -82,7 +82,10 @@ class YamabikoAdminController extends Controller
             ->orderBy('sort')
             ->orderBy('id')
             ->get()
-            ->map(function ($n) {
+            ->map(function ($n) use ($panelUrl, $servers) {
+                $srv = $servers->firstWhere('id', (int) $n->server_id);
+                $srvObj = $srv ? (object) $srv : null;
+                $uninstall = YamabikoService::renderNodeUninstallCommands($n);
                 return [
                     'id' => (int) $n->id,
                     'name' => (string) $n->name,
@@ -91,11 +94,26 @@ class YamabikoAdminController extends Controller
                     'group_ids' => YamabikoService::parseGroupIds($n->group_ids ?? null),
                     'host' => (string) $n->host,
                     'port' => (int) $n->port,
+                    'kcp_ipv4' => (string) ($n->kcp_ipv4 ?? ($srv['kcp_ipv4'] ?? '')),
+                    'kcp_sni' => (string) ($n->kcp_sni ?? ($srv['kcp_sni'] ?? 'www.microsoft.com')),
+                    'kcp_bandwidth_mbps' => (int) ($n->kcp_bandwidth_mbps ?? ($srv['kcp_bandwidth_mbps'] ?? 250)),
+                    'kcp_auto_fec' => $n->kcp_auto_fec !== null ? (bool) $n->kcp_auto_fec : (bool) ($srv['kcp_auto_fec'] ?? false),
+                    'udp_port_start' => (int) ($n->udp_port_start ?? ($srv['udp_port_start'] ?? 15300)),
+                    'udp_port_end' => (int) ($n->udp_port_end ?? ($srv['udp_port_end'] ?? 15331)),
+                    'tcp_listen_port' => $n->tcp_listen_port !== null ? (int) $n->tcp_listen_port : ($srv['tcp_listen_port'] ?? null),
+                    'look_mode' => (string) ($n->look_mode ?? ($srv['look_mode'] ?? 'quic')),
+                    'look_site' => (string) ($n->look_site ?? ($srv['look_site'] ?? 'www.cloudflare.com:443')),
+                    'look_name' => (string) ($n->look_name ?? ($srv['look_name'] ?? 'www.cloudflare.com')),
+                    'hop_interval' => (string) ($n->hop_interval ?? ($srv['hop_interval'] ?? '3m')),
+                    'paths' => (int) ($n->paths ?? ($srv['paths'] ?? 4)),
+                    'streams_tcp' => $n->streams_tcp !== null ? (bool) $n->streams_tcp : (bool) ($srv['streams_tcp'] ?? false),
                     'enabled' => (bool) $n->enabled,
                     'sort' => (int) $n->sort,
                     'remarks' => (string) ($n->remarks ?? ''),
                     'socks_link' => YamabikoService::nodeSocksLink($n),
                     'clash_yaml' => YamabikoService::nodeClashSnippet($n),
+                    'vps_uninstall_command' => $uninstall['vps'],
+                    'windows_uninstall_command' => $uninstall['windows'],
                 ];
             })
             ->values();
@@ -434,19 +452,33 @@ class YamabikoAdminController extends Controller
             'group_ids.*' => 'integer|min:1',
             'host' => 'required|string|max:255',
             'port' => 'required|integer|min:1|max:65535',
+            'kcp_ipv4' => 'nullable|string|max:64',
+            'kcp_sni' => 'nullable|string|max:255',
+            'kcp_bandwidth_mbps' => 'nullable|integer|min:1|max:10000',
+            'kcp_auto_fec' => 'nullable|boolean',
+            'udp_port_start' => 'nullable|integer|min:1|max:65535',
+            'udp_port_end' => 'nullable|integer|min:1|max:65535',
+            'tcp_listen_port' => 'nullable|integer|min:1|max:65535',
+            'look_mode' => 'nullable|in:quic,obfs,none',
+            'look_site' => 'nullable|string|max:255',
+            'look_name' => 'nullable|string|max:255',
+            'hop_interval' => 'nullable|string|max:32',
+            'paths' => 'nullable|integer|min:1|max:8',
+            'streams_tcp' => 'nullable|boolean',
             'enabled' => 'nullable|boolean',
             'sort' => 'nullable|integer',
             'remarks' => 'nullable|string|max:500',
         ]);
 
-        $serverExists = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $data['server_id'])->exists();
-        if (!$serverExists) {
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $data['server_id'])->first();
+        if (!$server) {
             return response()->json(['message' => '绑定的服务器不存在'], 404);
         }
 
+        $channel = (string) $data['channel'];
         $payload = [
             'name' => trim($data['name']),
-            'channel' => (string) $data['channel'],
+            'channel' => $channel,
             'server_id' => (int) $data['server_id'],
             'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
             'host' => trim($data['host']),
@@ -457,15 +489,71 @@ class YamabikoAdminController extends Controller
             'updated_at' => now(),
         ];
 
+        if ($channel === 'kcp') {
+            $payload['kcp_ipv4'] = trim((string) ($data['kcp_ipv4'] ?? '')) ?: null;
+            $payload['kcp_sni'] = trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com';
+            $payload['kcp_bandwidth_mbps'] = !empty($data['kcp_bandwidth_mbps']) ? (int) $data['kcp_bandwidth_mbps'] : 250;
+            $payload['kcp_auto_fec'] = array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : false;
+        } else {
+            $udpStart = !empty($data['udp_port_start']) ? (int) $data['udp_port_start'] : (int) ($server->udp_port_start ?? 15300);
+            $udpEnd = !empty($data['udp_port_end']) ? (int) $data['udp_port_end'] : (int) ($server->udp_port_end ?? 15331);
+            if ($udpEnd < $udpStart) {
+                return response()->json(['message' => 'UDP 结束端口不能小于起始端口'], 422);
+            }
+            $payload['udp_port_start'] = $udpStart;
+            $payload['udp_port_end'] = $udpEnd;
+            $payload['tcp_listen_port'] = !empty($data['tcp_listen_port']) ? (int) $data['tcp_listen_port'] : null;
+            $payload['look_mode'] = (string) ($data['look_mode'] ?? ($server->look_mode ?? 'quic'));
+            $payload['look_site'] = trim((string) ($data['look_site'] ?? '')) ?: (string) ($server->look_site ?? 'www.cloudflare.com:443');
+            $payload['look_name'] = trim((string) ($data['look_name'] ?? '')) ?: (string) ($server->look_name ?? 'www.cloudflare.com');
+            $payload['hop_interval'] = trim((string) ($data['hop_interval'] ?? '')) ?: (string) ($server->hop_interval ?? '3m');
+            $payload['paths'] = !empty($data['paths']) ? max(1, min(8, (int) $data['paths'])) : (int) ($server->paths ?? 4);
+            $payload['streams_tcp'] = array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : (bool) ($server->streams_tcp ?? false);
+        }
+
         $id = $data['id'] ?? null;
         if ($id) {
+            $existing = DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $id)->first();
+            if ($channel === 'kcp' && empty($existing->kcp_psk)) {
+                $payload['kcp_psk'] = (string) ($server->kcp_psk ?: bin2hex(random_bytes(24)));
+            }
             DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $id)->update($payload);
         } else {
+            if ($channel === 'kcp') {
+                $payload['kcp_psk'] = bin2hex(random_bytes(24));
+            }
             $payload['created_at'] = now();
             $id = DB::table('v2_onenew_yamabiko_nodes')->insertGetId($payload);
         }
 
         return response()->json(['ok' => true, 'id' => (int) $id]);
+    }
+
+    public function nodeInstallCommand(Request $request, int $id): JsonResponse
+    {
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
+        if (!$node) {
+            return response()->json(['message' => 'SOCKS 节点不存在'], 404);
+        }
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $node->server_id)->first();
+        if (!$server) {
+            return response()->json(['message' => '绑定的服务器不存在'], 404);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        $uninstall = YamabikoService::renderNodeUninstallCommands($node);
+        return response()->json([
+            'id' => (int) $node->id,
+            'name' => (string) $node->name,
+            'channel' => (string) $node->channel,
+            'port' => (int) $node->port,
+            'server_name' => (string) $server->name,
+            'vps_command' => YamabikoService::renderNodeServerInstallCommand($server, $node, $panelUrl),
+            'windows_command' => YamabikoService::renderNodeClientInstallCommand($server, $node, $panelUrl),
+            'vps_uninstall_command' => $uninstall['vps'],
+            'windows_uninstall_command' => $uninstall['windows'],
+            'socks_link' => YamabikoService::nodeSocksLink($node),
+            'clash_yaml' => YamabikoService::nodeClashSnippet($node),
+        ])->header('Cache-Control', 'no-store');
     }
 
     public function deleteNode(Request $request): JsonResponse

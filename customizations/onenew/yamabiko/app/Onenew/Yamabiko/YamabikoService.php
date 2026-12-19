@@ -1046,4 +1046,291 @@ if (\$npcapSvc -and \$npcapSvc.Status -eq 'Running' -and \$npcapDll) {
 }
 PS;
     }
+
+    public static function effectiveNodeServer(object $server, object $node): object
+    {
+        $eff = clone $server;
+        $port = max(1, min(65535, (int) ($node->port ?? 1083)));
+        if ((string) $node->channel === 'kcp') {
+            $eff->kcp_port = $port;
+            $eff->kcp_local_port = $port;
+            if (!empty($node->kcp_ipv4)) {
+                $eff->kcp_ipv4 = (string) $node->kcp_ipv4;
+            }
+            if (!empty($node->kcp_sni)) {
+                $eff->kcp_sni = (string) $node->kcp_sni;
+            }
+            if (!empty($node->kcp_bandwidth_mbps)) {
+                $eff->kcp_bandwidth_mbps = (int) $node->kcp_bandwidth_mbps;
+            }
+            if ($node->kcp_auto_fec !== null) {
+                $eff->kcp_auto_fec = (bool) $node->kcp_auto_fec;
+            }
+            if (!empty($node->kcp_psk)) {
+                $eff->kcp_psk = (string) $node->kcp_psk;
+            }
+        } else {
+            if (!empty($node->udp_port_start)) {
+                $eff->udp_port_start = (int) $node->udp_port_start;
+            }
+            if (!empty($node->udp_port_end)) {
+                $eff->udp_port_end = (int) $node->udp_port_end;
+            }
+            if ($node->tcp_listen_port !== null && (int) $node->tcp_listen_port > 0) {
+                $eff->tcp_listen_port = (int) $node->tcp_listen_port;
+            }
+            if (!empty($node->look_mode)) {
+                $eff->look_mode = (string) $node->look_mode;
+            }
+            if (!empty($node->look_site)) {
+                $eff->look_site = (string) $node->look_site;
+            }
+            if (!empty($node->look_name)) {
+                $eff->look_name = (string) $node->look_name;
+            }
+            if (!empty($node->hop_interval)) {
+                $eff->hop_interval = (string) $node->hop_interval;
+            }
+            if (!empty($node->paths)) {
+                $eff->paths = (int) $node->paths;
+            }
+            if ($node->streams_tcp !== null) {
+                $eff->streams_tcp = (bool) $node->streams_tcp;
+            }
+        }
+        return $eff;
+    }
+
+    public static function renderNodeServerInstallCommand(object $server, object $node, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/node/' . (int) $node->id
+            . '/install.sh?token=' . rawurlencode((string) $server->sync_token);
+        return 'curl -fsSL "' . $url . '" | bash';
+    }
+
+    public static function renderNodeClientInstallCommand(object $server, object $node, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/node/' . (int) $node->id
+            . '/install.ps1?token=' . rawurlencode((string) $server->sync_token);
+        return 'irm "' . $url . '" | iex';
+    }
+
+    public static function renderNodeUninstallCommands(object $node): array
+    {
+        $nid = (int) $node->id;
+        if ((string) $node->channel === 'kcp') {
+            $unit = "kcp-over-tcp-node-{$nid}.service";
+            return [
+                'vps' => "systemctl disable --now {$unit} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/kcp-over-tcp/node-{$nid}.yaml; systemctl daemon-reload; echo \"{$unit} uninstalled.\"",
+                'windows' => "Unregister-ScheduledTask -TaskName 'KcpOverTcpAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\kcp-over-tcp\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\kcp-over-tcp\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"kcp-over-tcp node-{$nid} uninstalled.\"",
+            ];
+        }
+        return [
+            'vps' => self::renderServerUninstallCommand(),
+            'windows' => "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\Yamabiko\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\Yamabiko\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"Yamabiko node-{$nid} uninstalled.\"",
+        ];
+    }
+
+    public static function renderNodeKcpClientYaml(object $server, object $node): string
+    {
+        $eff = self::effectiveNodeServer($server, $node);
+        return self::renderKcpClientYaml($eff);
+    }
+
+    public static function renderNodeServerInstallScript(object $server, object $node, string $panelUrl): string
+    {
+        $eff = self::effectiveNodeServer($server, $node);
+        if ((string) $node->channel !== 'kcp') {
+            return self::renderServerInstallScript($eff, $panelUrl);
+        }
+
+        $nid = (int) $node->id;
+        $port = max(1, min(65535, (int) $node->port));
+        $unit = "kcp-over-tcp-node-{$nid}.service";
+        $cfgFile = "/etc/kcp-over-tcp/node-{$nid}.yaml";
+        $baseHost = trim((string) ($eff->kcp_ipv4 ?? ''));
+        $psk = self::escapeTomlString(self::kcpPsk($eff));
+        $sni = self::escapeTomlString(trim((string) ($eff->kcp_sni ?? '')) ?: 'www.microsoft.com');
+        $bw = max(1, min(10000, (int) ($eff->kcp_bandwidth_mbps ?? 250)));
+        $autoFec = ((bool) ($eff->kcp_auto_fec ?? false)) ? 'true' : 'false';
+        $kcpAmd64Url = self::DEFAULT_KCP_LINUX_AMD64_URL;
+        $kcpArm64Url = self::DEFAULT_KCP_LINUX_ARM64_URL;
+        $redirPort = self::LANDING_REDIRECT_PORT;
+
+        return <<<BASH
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "\$(id -u)" -ne 0 ]; then
+  echo "ERROR: Please run as root." >&2
+  exit 1
+fi
+
+ARCH=\$(uname -m)
+case "\$ARCH" in
+  x86_64|amd64) KCP_URL="{$kcpAmd64Url}" ;;
+  aarch64|arm64) KCP_URL="{$kcpArm64Url}" ;;
+  *) echo "ERROR: Unsupported architecture: \$ARCH" >&2; exit 1 ;;
+esac
+
+if [ ! -x /usr/local/bin/kcp-over-tcp ]; then
+  echo "[1/3] Downloading kcp-over-tcp..."
+  TMP=\$(mktemp -d)
+  trap 'rm -rf "\$TMP"' EXIT
+  curl -fSL "\$KCP_URL" -o "\$TMP/kcp.tar.gz"
+  tar -xzf "\$TMP/kcp.tar.gz" -C "\$TMP"
+  BIN=\$(find "\$TMP" -type f -name 'kcp-over-tcp*' ! -name '*.tar.gz' | head -n1 || true)
+  [ -n "\$BIN" ] || { echo "ERROR: kcp-over-tcp binary not found in archive" >&2; exit 1; }
+  install -m 0755 "\$BIN" /usr/local/bin/kcp-over-tcp
+else
+  echo "[1/3] kcp-over-tcp already installed, skipping download."
+fi
+
+LISTEN_HOST="{$baseHost}"
+if [ -z "\$LISTEN_HOST" ]; then
+  LISTEN_HOST=\$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(\$i=="src") print \$(i+1)}' | head -n1 || true)
+fi
+if [ -z "\$LISTEN_HOST" ]; then
+  LISTEN_HOST=\$(curl -4 -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo "0.0.0.0")
+fi
+
+echo "[2/3] Writing {$cfgFile} (port {$port})..."
+mkdir -p /etc/kcp-over-tcp
+chmod 700 /etc/kcp-over-tcp
+cat > {$cfgFile} <<EOF
+mode: server
+psk: "{$psk}"
+cipher: aes-256-gcm
+listen_addr: "\${LISTEN_HOST}:{$port}"
+verify_checksum: true
+keepalive_interval: 20s
+conn_num: 3
+stripe_conns: 3
+tls:
+  enabled: true
+  sni: "{$sni}"
+  alpn: ["h2", "http/1.1"]
+  fingerprint: chrome
+kcp:
+  mode: brutal
+  mtu: 1350
+  sndwnd: 4096
+  rcvwnd: 4096
+  data_shards: 10
+  parity_shards: 3
+  auto_fec: {$autoFec}
+  bandwidth_mbps: {$bw}
+  auto_tune: true
+  brutal_max_loss: 0.50
+  brutal_burst_kb: 48
+EOF
+chmod 600 {$cfgFile}
+
+echo "[3/3] Starting {$unit}..."
+cat > /etc/systemd/system/{$unit} <<'EOF'
+[Unit]
+Description=KCP-over-FakeTCP Server (Node {$nid} / Port {$port})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kcp-over-tcp server -c {$cfgFile} --auto-firewall --firewall-backend nftables --stats-interval 60s
+ExecStartPost=/bin/sh -c 'if nft list table inet tsubasa_landing >/dev/null 2>&1; then nft list chain inet tsubasa_landing output >/dev/null 2>&1 || nft add chain inet tsubasa_landing output "{ type nat hook output priority -100; policy accept; }"; nft list chain inet tsubasa_landing output | grep -q "system.slice/{$unit}" || (nft add rule inet tsubasa_landing output socket cgroupv2 level 2 "system.slice/{$unit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet tsubasa_landing output socket cgroupv2 level 2 "system.slice/{$unit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet tsubasa_landing output socket cgroupv2 level 2 "system.slice/{$unit}" meta l4proto tcp redirect to :{$redirPort}); fi'
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now {$unit}
+systemctl restart {$unit}
+systemctl --no-pager --full status {$unit} | head -n 10 || true
+echo "Done! {$unit} listening on \${LISTEN_HOST}:{$port}."
+BASH;
+    }
+
+    public static function renderNodeClientInstallScript(object $server, object $node, string $panelUrl): string
+    {
+        $eff = self::effectiveNodeServer($server, $node);
+        $nid = (int) $node->id;
+        $localPort = max(1, min(65535, (int) $node->port));
+        $displayName = trim((string) $node->name);
+        $socksLink = 'socks://Og@127.0.0.1:' . $localPort . '#' . rawurlencode($displayName);
+
+        if ((string) $node->channel !== 'kcp') {
+            $url = rtrim($panelUrl, '/')
+                . '/api/onenew/yamabiko/server/' . (int) $server->id
+                . '/install.sh?token=' . rawurlencode((string) $server->sync_token);
+            return "Write-Host 'Yamabiko 节点客户端请使用「用户管理 -> 复制订阅URL -> Yamabiko 订阅链接」获取带用户鉴权的一键安装命令。' -ForegroundColor Yellow\nWrite-Host '当前节点 SOCKS 地址: {$socksLink}' -ForegroundColor Cyan\nWrite-Host '服务端安装: curl -fsSL \"{$url}\" | bash' -ForegroundColor Gray";
+        }
+
+        $zipUrl = self::DEFAULT_KCP_WINDOWS_ZIP_URL;
+        $yamlUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/node/' . $nid
+            . '/kcp-client.yaml?token=' . rawurlencode((string) $server->sync_token);
+
+        return <<<PS
+\$ErrorActionPreference = 'Stop'
+\$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not \$isAdmin) {
+  Write-Host "请以管理员身份打开 PowerShell 后再运行此命令 (Npcap 抓包与防火墙规则需要管理员权限)。" -ForegroundColor Red
+  exit 1
+}
+
+\$dir = Join-Path \$env:LOCALAPPDATA "kcp-over-tcp\\node-{$nid}"
+New-Item -ItemType Directory -Force -Path \$dir | Out-Null
+\$exe = Join-Path \$dir "kcp-over-tcp.exe"
+\$cfg = Join-Path \$dir "client.yaml"
+
+if (-not (Test-Path \$exe)) {
+  Write-Host "[1/4] 正在下载 kcp-over-tcp Windows 客户端..." -ForegroundColor Cyan
+  \$zip = Join-Path \$dir "kcp.zip"
+  Invoke-WebRequest -Uri "{$zipUrl}" -OutFile \$zip -UseBasicParsing
+  Expand-Archive -Path \$zip -DestinationPath \$dir -Force
+  Remove-Item \$zip -Force -ErrorAction SilentlyContinue
+  \$found = Get-ChildItem -Path \$dir -Recurse -Filter "kcp-over-tcp.exe" | Select-Object -First 1
+  if (-not \$found) { throw "压缩包中未找到 kcp-over-tcp.exe" }
+  if (\$found.FullName -ne \$exe) { Copy-Item \$found.FullName \$exe -Force }
+} else {
+  Write-Host "[1/4] 已检测到 kcp-over-tcp.exe，跳过下载。" -ForegroundColor Green
+}
+
+Write-Host "[2/4] 正在写入 client.yaml (端口 {$localPort})..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri "{$yamlUrl}" -OutFile \$cfg -UseBasicParsing
+
+Write-Host "[3/4] 正在注册开机自启任务 (无黑框后台运行 / 最高权限)..." -ForegroundColor Cyan
+\$vbs = Join-Path \$dir "run-hidden.vbs"
+\$vbsContent = "CreateObject(""WScript.Shell"").Run """"""\$exe"""" client -c """"\$cfg"""" --auto-firewall"", 0, False"
+Set-Content -Path \$vbs -Value \$vbsContent -Encoding ASCII
+\$autoTask = "KcpOverTcpAutoStart_node{$nid}"
+\$action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ('//B //NoLogo "{0}"' -f \$vbs) -WorkingDirectory \$dir
+\$trigger = New-ScheduledTaskTrigger -AtLogOn
+\$principal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
+\$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+Register-ScheduledTask -TaskName \$autoTask -Action \$action -Trigger \$trigger -Principal \$principal -Settings \$settings -Force | Out-Null
+
+Write-Host "[4/4] 正在启动 kcp-over-tcp (node-{$nid})..." -ForegroundColor Cyan
+Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName \$autoTask
+Write-Host "启动完成！SOCKS5 入站: 127.0.0.1:{$localPort}" -ForegroundColor Green
+Write-Host "v2rayN 导入链接: {$socksLink}" -ForegroundColor Cyan
+
+\$npcapSvc = Get-Service -Name npcap -ErrorAction SilentlyContinue
+\$npcapDll = (Test-Path "\$env:SystemRoot\\System32\\Npcap\\wpcap.dll") -or (Test-Path "\$env:SystemRoot\\System32\\wpcap.dll")
+if (\$npcapSvc -and \$npcapSvc.Status -eq 'Running' -and \$npcapDll) {
+  Write-Host "Npcap 检测: 已安装并运行中 ✓" -ForegroundColor Green
+} elseif (\$npcapSvc -and \$npcapDll) {
+  Write-Host "Npcap 检测: 已安装但未运行，正在尝试启动..." -ForegroundColor Yellow
+  try { Start-Service -Name npcap -ErrorAction Stop; Write-Host "Npcap 已启动 ✓" -ForegroundColor Green } catch { Write-Host "Npcap 启动失败，请手动检查服务或重装 Npcap。" -ForegroundColor Red }
+} else {
+  Write-Host "Npcap 检测: 未安装！kcp-over-tcp 无法抓包，请前往 https://npcap.com/ 安装 (勾选 WinPcap API-compatible Mode)。" -ForegroundColor Red
+}
+PS;
+    }
 }
