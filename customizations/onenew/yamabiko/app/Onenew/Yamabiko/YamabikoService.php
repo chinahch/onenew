@@ -243,11 +243,11 @@ cat > /usr/local/bin/tsubasa-sync.sh <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 source /etc/tsubasa/sync.env
-TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
-curl -fsSL -H "Authorization: Bearer ${SYNC_TOKEN}" "$SYNC_URL" -o "$TMP"
-if [ ! -f /etc/tsubasa/peers.toml ] || ! cmp -s "$TMP" /etc/tsubasa/peers.toml; then
-  install -m 600 "$TMP" /etc/tsubasa/peers.toml
+TMP="\$(mktemp)"
+trap 'rm -f "\$TMP"' EXIT
+curl -fsSL -H "Authorization: Bearer \${SYNC_TOKEN}" "\$SYNC_URL" -o "\$TMP"
+if [ ! -f /etc/tsubasa/peers.toml ] || ! cmp -s "\$TMP" /etc/tsubasa/peers.toml; then
+  install -m 600 "\$TMP" /etc/tsubasa/peers.toml
   if systemctl is-active --quiet tsubasa; then
     systemctl restart tsubasa
   fi
