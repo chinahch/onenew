@@ -13,6 +13,11 @@ test('parseDateTimeInput and formatDateTimeInput handle full dates, slashes, dat
   assert.equal(parseDateTimeInput('2027-01-15  23：59：59'), ts);
   assert.equal(parseDateTimeInput('2027年01月15日 23:59:59'), ts);
   assert.equal(parseDateTimeInput('2027-01-15'), ts);
+  const pastTs = parseDateTimeInput('2024-01-20 13:59:59');
+  assert.equal(typeof pastTs, 'number');
+  assert.equal(formatDateTimeInput(pastTs), '2024-01-20 13:59:59');
+  assert.equal(parseDateTimeInput('\u200b2024\u201101\u221220\u300013\u223659\ufe5559\ufeff'), pastTs);
+  assert.equal(parseDateTimeInput('2024\u201301\u201420 13:59:59'), pastTs);
   assert.equal(parseDateTimeInput('0002-12-10 23:59:59'), null);
   assert.equal(parseDateTimeInput('2027-02-30 12:00:00'), null);
   assert.equal(parseDateTimeInput('202'), null);
