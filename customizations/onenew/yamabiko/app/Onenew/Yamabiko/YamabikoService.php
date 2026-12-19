@@ -363,7 +363,7 @@ BASH;
 if (\$expireUtc -gt (Get-Date)) {
   \$taskName = "YamabikoCleanup_{$safeName}"
   \$cleanCmd = "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_{$safeName}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like '\$dir*' } | Stop-Process -Force; Remove-Item -Recurse -Force '\$dir' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '\$taskName' -Confirm:\$false -ErrorAction SilentlyContinue"
-  \$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command \`"\$cleanCmd\`""
+  \$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ('-NoProfile -WindowStyle Hidden -Command "{0}"' -f \$cleanCmd)
   \$trigger = New-ScheduledTaskTrigger -Once -At \$expireUtc
   Register-ScheduledTask -TaskName \$taskName -Action \$action -Trigger \$trigger -Force | Out-Null
   Write-Host "已设置本地到期自动清理时间: \$expireUtc" -ForegroundColor Yellow
@@ -397,7 +397,7 @@ Invoke-WebRequest -Uri "{$tomlUrl}" -OutFile \$cfg -UseBasicParsing
 Write-Host "[3/4] 正在注册开机自启任务..." -ForegroundColor Cyan
 \$autoTask = "YamabikoAutoStart_{$safeName}"
 \$startCmd = "Start-Process -FilePath '\$exe' -ArgumentList '-config','\$cfg' -WorkingDirectory '\$dir' -WindowStyle Hidden"
-\$autoAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command \`"\$startCmd\`""
+\$autoAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ('-NoProfile -WindowStyle Hidden -Command "{0}"' -f \$startCmd)
 \$autoTrigger = New-ScheduledTaskTrigger -AtLogOn
 \$autoSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 Register-ScheduledTask -TaskName \$autoTask -Action \$autoAction -Trigger \$autoTrigger -Settings \$autoSettings -Force | Out-Null
@@ -669,7 +669,7 @@ Invoke-WebRequest -Uri "{$yamlUrl}" -OutFile \$cfg -UseBasicParsing
 
 Write-Host "[3/4] 正在注册开机自启计划任务 (最高权限)..." -ForegroundColor Cyan
 \$autoTask = "KcpOverTcpAutoStart_{$safeName}"
-\$action = New-ScheduledTaskAction -Execute \$exe -Argument "client -c \`"\$cfg\`" --auto-firewall" -WorkingDirectory \$dir
+\$action = New-ScheduledTaskAction -Execute \$exe -Argument ('client -c "{0}" --auto-firewall' -f \$cfg) -WorkingDirectory \$dir
 \$trigger = New-ScheduledTaskTrigger -AtLogOn
 \$principal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
 \$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
