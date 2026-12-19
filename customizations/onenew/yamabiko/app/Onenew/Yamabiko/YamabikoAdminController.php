@@ -268,35 +268,6 @@ class YamabikoAdminController extends Controller
         ])->header('Cache-Control', 'no-store');
     }
 
-    public function kcpExport(Request $request, int $id): JsonResponse
-    {
-        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $id)->first();
-        if (!$server) {
-            return response()->json(['message' => '节点不存在'], 404);
-        }
-        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
-        $host = YamabikoService::kcpListenHost($server);
-        $port = YamabikoService::kcpPort($server);
-        $localPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
-        $displayName = trim((string) $server->name) . '-KCP';
-        $socksLink = 'socks://Og@127.0.0.1:' . $localPort . '#' . rawurlencode($displayName);
-        $yamlName = str_replace(['"', "\r", "\n"], ['\\"', '', ''], $displayName);
-        $clashYaml = "- name: \"{$yamlName}\"\n  type: socks5\n  server: 127.0.0.1\n  port: {$localPort}";
-
-        return response()->json([
-            'name' => (string) $server->name,
-            'kcp_listen' => "{$host}:{$port}",
-            'server_command' => YamabikoService::renderKcpServerInstallCommand($server, $panelUrl),
-            'server_uninstall_command' => YamabikoService::renderKcpServerUninstallCommand(),
-            'client_command' => YamabikoService::renderKcpClientInstallCommand($server, $panelUrl),
-            'client_uninstall_command' => YamabikoService::renderKcpClientUninstallCommand($server),
-            'client_yaml' => YamabikoService::renderKcpClientYaml($server),
-            'socks_link' => $socksLink,
-            'clash_yaml' => $clashYaml,
-            'is_ipv6_host' => str_contains($host, ':'),
-        ])->header('Cache-Control', 'no-store');
-    }
-
     public function savePeer(Request $request): JsonResponse
     {
         $data = $request->validate([
