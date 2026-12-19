@@ -440,7 +440,7 @@ YAML . "\n";
                 [
                     'type' => 'redirect',
                     'tag' => 'ymbk-redirect',
-                    'listen' => '127.0.0.1',
+                    'listen' => '0.0.0.0',
                     'listen_port' => self::LANDING_REDIRECT_PORT,
                 ],
             ],
@@ -523,7 +523,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/sing-box-ymbk run -c /etc/tsubasa/landing.json
-ExecStartPost=/bin/sh -c 'nft delete table inet tsubasa_landing 2>/dev/null || true; nft add table inet tsubasa_landing; nft add chain inet tsubasa_landing prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet tsubasa_landing prerouting iifname "tsub0" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet tsubasa_landing prerouting iifname "tsub0" meta l4proto tcp redirect to :{$redirPort}'
+ExecStartPost=/bin/sh -c 'nft delete table inet tsubasa_landing 2>/dev/null || true; nft add table inet tsubasa_landing; nft add chain inet tsubasa_landing prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet tsubasa_landing prerouting iifname "tsub0" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet tsubasa_landing prerouting iifname "tsub0" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet tsubasa_landing input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet tsubasa_landing input iifname != { "lo", "tsub0" } tcp dport {$redirPort} drop'
 ExecStopPost=/bin/sh -c 'nft delete table inet tsubasa_landing 2>/dev/null || true'
 Restart=always
 RestartSec=3
