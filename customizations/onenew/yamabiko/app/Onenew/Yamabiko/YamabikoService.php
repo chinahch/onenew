@@ -334,7 +334,7 @@ BASH;
 \$expireUtc = [DateTimeOffset]::Parse("{$iso}").ToLocalTime().DateTime
 if (\$expireUtc -gt (Get-Date)) {
   \$taskName = "YamabikoCleanup_{$safeName}"
-  \$cleanCmd = "Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like '\$dir*' } | Stop-Process -Force; Remove-Item -Recurse -Force '\$dir' -ErrorAction SilentlyContinue"
+  \$cleanCmd = "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_{$safeName}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like '\$dir*' } | Stop-Process -Force; Remove-Item -Recurse -Force '\$dir' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '\$taskName' -Confirm:\$false -ErrorAction SilentlyContinue"
   \$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command \`"\$cleanCmd\`""
   \$trigger = New-ScheduledTaskTrigger -Once -At \$expireUtc
   Register-ScheduledTask -TaskName \$taskName -Action \$action -Trigger \$trigger -Force | Out-Null
@@ -351,7 +351,7 @@ New-Item -ItemType Directory -Force -Path \$dir | Out-Null
 \$cfg = Join-Path \$dir "yamabiko.toml"
 
 if (-not (Test-Path \$exe)) {
-  Write-Host "[1/3] 正在下载 yamabiko 客户端..." -ForegroundColor Cyan
+  Write-Host "[1/4] 正在下载 yamabiko 客户端..." -ForegroundColor Cyan
   \$zip = Join-Path \$dir "yamabiko.zip"
   Invoke-WebRequest -Uri "{$zipUrl}" -OutFile \$zip -UseBasicParsing
   Expand-Archive -Path \$zip -DestinationPath \$dir -Force
@@ -360,17 +360,25 @@ if (-not (Test-Path \$exe)) {
   if (-not \$found) { throw "压缩包中未找到 yamabiko.exe" }
   if (\$found.FullName -ne \$exe) { Copy-Item \$found.FullName \$exe -Force }
 } else {
-  Write-Host "[1/3] 已检测到 yamabiko.exe，跳过下载。" -ForegroundColor Green
+  Write-Host "[1/4] 已检测到 yamabiko.exe，跳过下载。" -ForegroundColor Green
 }
 
-Write-Host "[2/3] 正在写入配置文件..." -ForegroundColor Cyan
+Write-Host "[2/4] 正在写入配置文件..." -ForegroundColor Cyan
 Invoke-WebRequest -Uri "{$tomlUrl}" -OutFile \$cfg -UseBasicParsing
+
+Write-Host "[3/4] 正在注册开机自启任务..." -ForegroundColor Cyan
+\$autoTask = "YamabikoAutoStart_{$safeName}"
+\$startCmd = "Start-Process -FilePath '\$exe' -ArgumentList '-config','\$cfg' -WorkingDirectory '\$dir' -WindowStyle Hidden"
+\$autoAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -Command \`"\$startCmd\`""
+\$autoTrigger = New-ScheduledTaskTrigger -AtLogOn
+\$autoSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+Register-ScheduledTask -TaskName \$autoTask -Action \$autoAction -Trigger \$autoTrigger -Settings \$autoSettings -Force | Out-Null
 {$cleanupBlock}
-Write-Host "[3/3] 正在启动 yamabiko..." -ForegroundColor Cyan
+Write-Host "[4/4] 正在启动 yamabiko..." -ForegroundColor Cyan
 Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath \$exe -ArgumentList "-config", \$cfg -WorkingDirectory \$dir -WindowStyle Hidden
 Write-Host "启动完成！SOCKS5/HTTP: 127.0.0.1:{$socksPort} | 控制面板: http://127.0.0.1:{$ctrlPort}/" -ForegroundColor Green
-Write-Host "安装目录: \$dir"
+Write-Host "已开启开机自启 (计划任务: \$autoTask) | 安装目录: \$dir" -ForegroundColor Green
 PS;
     }
 
