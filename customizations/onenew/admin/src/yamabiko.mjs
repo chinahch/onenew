@@ -190,6 +190,8 @@ const emptyNode = (serverId, channel = 'yamabiko') => ({
   hop_interval: '3m',
   paths: 4,
   streams_tcp: false,
+  landing_enabled: false,
+  landing_id: '',
   sort: 0,
   enabled: true,
   remarks: '',
@@ -370,6 +372,8 @@ export function YamabikoPage({ react: React, get, post }) {
         group_ids: nodeModal.group_ids || [],
         host: nodeModal.host,
         port: Number(nodeModal.port),
+        landing_enabled: !!(nodeModal.landing_enabled && nodeModal.landing_id),
+        landing_id: (nodeModal.landing_enabled && nodeModal.landing_id) ? Number(nodeModal.landing_id) : null,
         sort: Number(nodeModal.sort || 0),
         enabled: !!nodeModal.enabled,
         remarks: nodeModal.remarks || '',
@@ -630,6 +634,7 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('th', null, '权限组'),
                   h('th', null, 'SOCKS 地址'),
                   h('th', null, '绑定服务器'),
+                  h('th', null, '落地出口'),
                   h('th', null, '状态'),
                   h('th', null, '操作')
                 )
@@ -642,6 +647,10 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('td', { className: 'onenew-ymbk-note' }, (n.group_ids || []).length ? n.group_ids.map(id => groupNameMap[id] || `#${id}`).join('、') : '未选择'),
                     h('td', { className: 'onenew-ymbk-meta' }, `${n.host}:${n.port}`),
                     h('td', { className: 'onenew-ymbk-note' }, serverNameMap[n.server_id] || `#${n.server_id}`),
+                    h('td', null,
+                      n.landing_enabled && n.landing_id
+                        ? h('span', { className: 'onenew-ymbk-badge warn' }, (allLandings.find(l => l.id === n.landing_id)?.name) || `#${n.landing_id}`)
+                        : h('span', { className: 'onenew-ymbk-badge muted' }, '直连')),
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.enabled ? 'ok' : 'muted'}` }, n.enabled ? '启用' : '停用')),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
@@ -711,7 +720,17 @@ export function YamabikoPage({ react: React, get, post }) {
             h('select', { required: true, value: nodeModal.server_id, onChange: e => setNodeModal({ ...nodeModal, server_id: Number(e.target.value) }) },
               (data.servers || []).map(s => h('option', { key: s.id, value: s.id }, `${s.name} (${s.host})`)))),
           h('label', { className: 'onenew-ymbk-field' }, '排序',
-            h('input', { type: 'number', value: nodeModal.sort ?? 0, onChange: e => setNodeModal({ ...nodeModal, sort: e.target.value }) }))
+            h('input', { type: 'number', value: nodeModal.sort ?? 0, onChange: e => setNodeModal({ ...nodeModal, sort: e.target.value }) })),
+          h('label', { className: 'onenew-ymbk-field' }, '独立落地出口',
+            h('select', {
+              value: nodeModal.landing_enabled && nodeModal.landing_id ? String(nodeModal.landing_id) : '',
+              onChange: e => {
+                const v = e.target.value;
+                setNodeModal({ ...nodeModal, landing_enabled: !!v, landing_id: v ? Number(v) : null });
+              },
+            },
+              h('option', { value: '' }, '直连（不启用落地）'),
+              allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))))
         ),
         nodeModal.channel === 'kcp'
           ? h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },

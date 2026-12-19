@@ -1120,16 +1120,69 @@ PS;
     public static function renderNodeUninstallCommands(object $node): array
     {
         $nid = (int) $node->id;
+        $landingUnit = "tsubasa-landing-node-{$nid}.service";
         if ((string) $node->channel === 'kcp') {
             $unit = "kcp-over-tcp-node-{$nid}.service";
+            $nftTable = "kcp_landing_node_{$nid}";
             return [
-                'vps' => "systemctl disable --now {$unit} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/kcp-over-tcp/node-{$nid}.yaml; systemctl daemon-reload; echo \"{$unit} uninstalled.\"",
+                'vps' => "systemctl disable --now {$unit} {$landingUnit} 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/systemd/system/{$landingUnit} /etc/kcp-over-tcp/node-{$nid}.yaml /etc/tsubasa/landing-node-{$nid}.json; systemctl daemon-reload; echo \"{$unit} uninstalled.\"",
                 'windows' => "Unregister-ScheduledTask -TaskName 'KcpOverTcpAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\kcp-over-tcp\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\kcp-over-tcp\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"kcp-over-tcp node-{$nid} uninstalled.\"",
             ];
         }
+        $nftTable = "tsubasa_landing_node_{$nid}";
         return [
-            'vps' => self::renderServerUninstallCommand(),
+            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/tsubasa/landing-node-{$nid}.json; systemctl daemon-reload; echo \"tsubasa-node-{$nid} uninstalled.\"",
             'windows' => "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\Yamabiko\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\Yamabiko\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"Yamabiko node-{$nid} uninstalled.\"",
+        ];
+    }
+
+    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort): ?array
+    {
+        if (!((bool) ($node->landing_enabled ?? false))) {
+            return null;
+        }
+        $landingId = (int) ($node->landing_id ?? 0);
+        if ($landingId <= 0) {
+            return null;
+        }
+        $row = DB::table(\App\Onenew\LandingLibrary\Library::TABLE)
+            ->where('id', $landingId)
+            ->where('enabled', true)
+            ->first();
+        if (!$row) {
+            return null;
+        }
+        $payload = \App\Onenew\LandingLibrary\Library::payload($row);
+        $variant = $payload['variants']['singbox'] ?? null;
+        if (!is_array($variant) || empty($variant['settings']) || !is_array($variant['settings'])) {
+            return null;
+        }
+        $outbound = $variant['settings'];
+        if (empty($outbound['type']) && !empty($variant['protocol'])) {
+            $outbound['type'] = (string) $variant['protocol'];
+        }
+        $outbound['tag'] = 'landing';
+
+        return [
+            'log' => ['level' => 'warn', 'timestamp' => true],
+            'inbounds' => [
+                [
+                    'type' => 'redirect',
+                    'tag' => 'ymbk-node-redirect',
+                    'listen' => '::',
+                    'listen_port' => $redirPort,
+                ],
+            ],
+            'outbounds' => [
+                $outbound,
+                ['type' => 'direct', 'tag' => 'direct'],
+            ],
+            'route' => [
+                'rules' => [
+                    ['ip_is_private' => true, 'outbound' => 'direct'],
+                ],
+                'final' => 'landing',
+            ],
         ];
     }
 
@@ -1142,14 +1195,126 @@ PS;
     public static function renderNodeServerInstallScript(object $server, object $node, string $panelUrl): string
     {
         $eff = self::effectiveNodeServer($server, $node);
+        $nid = (int) $node->id;
+        $redirPort = 12350 + ($nid % 20000);
+        $landingUnit = "tsubasa-landing-node-{$nid}.service";
+        $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
+        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort);
+        $sbVer = ltrim(self::DEFAULT_SINGBOX_VERSION, 'v');
+
         if ((string) $node->channel !== 'kcp') {
-            return self::renderServerInstallScript($eff, $panelUrl);
+            $tunName = "tsub{$nid}";
+            $octet = 9 + ($nid % 200);
+            $tunAddr = "10.{$octet}.0.1/24";
+            $udpStart = max(1, min(65535, (int) ($eff->udp_port_start ?? 15300)));
+            $udpEnd = max($udpStart, min(65535, (int) ($eff->udp_port_end ?? 15331)));
+            $listenSpec = $udpStart === $udpEnd ? ":{$udpStart}" : ":{$udpStart}-{$udpEnd}";
+            $lookMode = (string) ($eff->look_mode ?? 'quic');
+            $lookFlags = '';
+            if ($lookMode === 'quic') {
+                $lookSite = trim((string) ($eff->look_site ?? '')) ?: 'www.cloudflare.com:443';
+                $lookFlags = " -look quic -look-site \"{$lookSite}\"";
+            } elseif ($lookMode === 'obfs') {
+                $lookFlags = ' -obfs';
+            }
+            $streamsFlag = ((bool) ($eff->streams_tcp ?? false)) ? ' -streams=tcp' : '';
+            $tcpFlag = !empty($eff->tcp_listen_port) ? (' -tcp :' . (int) $eff->tcp_listen_port) : '';
+            $hopFlag = trim((string) ($eff->hop_interval ?? ''));
+            $nftTable = "tsubasa_landing_node_{$nid}";
+            $nodeUnit = "tsubasa-node-{$nid}.service";
+
+            $landingBlock = '';
+            if ($landingCfg !== null) {
+                $landingJson = json_encode($landingCfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+                $landingBlock = <<<LBLK
+if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
+  echo "[landing] Downloading sing-box v{$sbVer}..."
+  ARCH=\$(uname -m)
+  case "\$ARCH" in
+    x86_64|amd64) SB_ARCH=amd64 ;;
+    aarch64|arm64) SB_ARCH=arm64 ;;
+    *) echo "ERROR: Unsupported arch for sing-box: \$ARCH" >&2; exit 1 ;;
+  esac
+  TMP_SB=\$(mktemp -d)
+  curl -fSL "https://github.com/SagerNet/sing-box/releases/download/v{$sbVer}/sing-box-{$sbVer}-linux-\${SB_ARCH}.tar.gz" -o "\$TMP_SB/sb.tar.gz"
+  tar -xzf "\$TMP_SB/sb.tar.gz" -C "\$TMP_SB"
+  install -m 0755 "\$TMP_SB/sing-box-{$sbVer}-linux-\${SB_ARCH}/sing-box" /usr/local/bin/sing-box-ymbk
+  rm -rf "\$TMP_SB"
+fi
+mkdir -p /etc/tsubasa
+cat > {$landingJsonPath} <<'EOF_L'
+{$landingJson}
+EOF_L
+chmod 600 {$landingJsonPath}
+cat > /etc/systemd/system/{$landingUnit} <<'EOF_U'
+[Unit]
+Description=Onenew Yamabiko Node {$nid} Landing Forwarder (sing-box)
+After=network-online.target {$nodeUnit}
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box-ymbk run -c {$landingJsonPath}
+ExecStartPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
+ExecStopPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF_U
+systemctl daemon-reload
+systemctl enable --now {$landingUnit}
+systemctl restart {$landingUnit}
+echo "[landing] {$landingUnit} active on :{$redirPort} for {$tunName}."
+LBLK;
+            } else {
+                $landingBlock = <<<LBLK
+systemctl disable --now {$landingUnit} 2>/dev/null || true
+nft delete table inet {$nftTable} 2>/dev/null || true
+rm -f /etc/systemd/system/{$landingUnit} {$landingJsonPath}
+systemctl daemon-reload
+echo "[landing] Node {$nid} set to DIRECT ({$tunName})."
+LBLK;
+            }
+
+            $baseInstall = self::renderServerInstallCommand($eff, $panelUrl);
+            return <<<BASH
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\$(id -u)" -ne 0 ]; then echo "ERROR: Please run as root." >&2; exit 1; fi
+if [ ! -x /usr/local/bin/tsubasa-tun ] || [ ! -f /etc/tsubasa/peers.toml ]; then
+  echo "[1/2] Installing base tsubasa-tun..."
+  {$baseInstall}
+fi
+echo "[2/2] Configuring isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr})..."
+cat > /etc/systemd/system/{$nodeUnit} <<'EOF_N'
+[Unit]
+Description=Tsubasa VPN Node {$nid} ({$tunName})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tsubasa-tun -mode server -listen "{$listenSpec}" -tun "{$tunName}" -tun-addr "{$tunAddr}" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF_N
+systemctl daemon-reload
+systemctl enable --now {$nodeUnit}
+systemctl restart {$nodeUnit}
+{$landingBlock}
+echo "Done! {$nodeUnit} ({$tunName}, {$tunAddr}) ready."
+BASH;
         }
 
-        $nid = (int) $node->id;
         $port = max(1, min(65535, (int) $node->port));
         $unit = "kcp-over-tcp-node-{$nid}.service";
         $cfgFile = "/etc/kcp-over-tcp/node-{$nid}.yaml";
+        $nftTable = "kcp_landing_node_{$nid}";
         $baseHost = trim((string) ($eff->kcp_ipv4 ?? ''));
         $psk = self::escapeTomlString(self::kcpPsk($eff));
         $sni = self::escapeTomlString(trim((string) ($eff->kcp_sni ?? '')) ?: 'www.microsoft.com');
@@ -1157,7 +1322,60 @@ PS;
         $autoFec = ((bool) ($eff->kcp_auto_fec ?? false)) ? 'true' : 'false';
         $kcpAmd64Url = self::DEFAULT_KCP_LINUX_AMD64_URL;
         $kcpArm64Url = self::DEFAULT_KCP_LINUX_ARM64_URL;
-        $redirPort = self::LANDING_REDIRECT_PORT;
+
+        if ($landingCfg !== null) {
+            $landingJson = json_encode($landingCfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $kcpLandingBlock = <<<KBLK
+if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
+  echo "[landing] Downloading sing-box v{$sbVer}..."
+  ARCH=\$(uname -m)
+  case "\$ARCH" in
+    x86_64|amd64) SB_ARCH=amd64 ;;
+    aarch64|arm64) SB_ARCH=arm64 ;;
+    *) echo "ERROR: Unsupported arch for sing-box: \$ARCH" >&2; exit 1 ;;
+  esac
+  TMP_SB=\$(mktemp -d)
+  curl -fSL "https://github.com/SagerNet/sing-box/releases/download/v{$sbVer}/sing-box-{$sbVer}-linux-\${SB_ARCH}.tar.gz" -o "\$TMP_SB/sb.tar.gz"
+  tar -xzf "\$TMP_SB/sb.tar.gz" -C "\$TMP_SB"
+  install -m 0755 "\$TMP_SB/sing-box-{$sbVer}-linux-\${SB_ARCH}/sing-box" /usr/local/bin/sing-box-ymbk
+  rm -rf "\$TMP_SB"
+fi
+mkdir -p /etc/tsubasa
+cat > {$landingJsonPath} <<'EOF_KL'
+{$landingJson}
+EOF_KL
+chmod 600 {$landingJsonPath}
+cat > /etc/systemd/system/{$landingUnit} <<'EOF_KU'
+[Unit]
+Description=Onenew KCP Node {$nid} Landing Forwarder (sing-box)
+After=network-online.target {$unit}
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box-ymbk run -c {$landingJsonPath}
+ExecStartPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$unit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$unit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$unit}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != "lo" tcp dport {$redirPort} drop'
+ExecStopPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF_KU
+systemctl daemon-reload
+systemctl enable --now {$landingUnit}
+systemctl restart {$landingUnit}
+echo "[landing] {$landingUnit} active on :{$redirPort} for {$unit}."
+KBLK;
+        } else {
+            $kcpLandingBlock = <<<KBLK
+systemctl disable --now {$landingUnit} 2>/dev/null || true
+nft delete table inet {$nftTable} 2>/dev/null || true
+rm -f /etc/systemd/system/{$landingUnit} {$landingJsonPath}
+systemctl daemon-reload
+echo "[landing] Node {$nid} set to DIRECT."
+KBLK;
+        }
 
         return <<<BASH
 #!/usr/bin/env bash
@@ -1238,7 +1456,6 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/kcp-over-tcp server -c {$cfgFile} --auto-firewall --firewall-backend nftables --stats-interval 60s
-ExecStartPost=/bin/sh -c 'if nft list table inet tsubasa_landing >/dev/null 2>&1; then nft list chain inet tsubasa_landing output >/dev/null 2>&1 || nft add chain inet tsubasa_landing output "{ type nat hook output priority -100; policy accept; }"; nft list chain inet tsubasa_landing output | grep -q "system.slice/{$unit}" || (nft add rule inet tsubasa_landing output socket cgroupv2 level 2 "system.slice/{$unit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet tsubasa_landing output socket cgroupv2 level 2 "system.slice/{$unit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet tsubasa_landing output socket cgroupv2 level 2 "system.slice/{$unit}" meta l4proto tcp redirect to :{$redirPort}); fi'
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
@@ -1250,6 +1467,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now {$unit}
 systemctl restart {$unit}
+{$kcpLandingBlock}
 systemctl --no-pager --full status {$unit} | head -n 10 || true
 echo "Done! {$unit} listening on \${LISTEN_HOST}:{$port}."
 BASH;
