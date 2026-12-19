@@ -604,10 +604,11 @@ export function YamabikoPage({ react: React, get, post }) {
       loading && !(data.servers || []).length
         ? h('div', { className: 'onenew-ymbk-note' }, '加载中...')
         : !(data.servers || []).length
-          ? h('div', { className: 'onenew-ymbk-note' }, '还没有 Yamabiko 节点。点击右上角「新建节点」添加一台 VPS，首次复制接入命令执行后即可全自动同步。')
+          ? h('div', { className: 'onenew-ymbk-note' }, '还没有服务器。点击右上角「新建节点」登记一台 VPS，再在下方「新建 SOCKS 节点」按通道单独安装。')
           : h('div', { className: 'onenew-ymbk-servers' },
-              (data.servers || []).map(server =>
-                h('div', {
+              (data.servers || []).map(server => {
+                const boundCount = allNodes.filter(n => n.server_id === server.id).length;
+                return h('div', {
                   key: server.id,
                   className: `onenew-ymbk-server${server.id === selectedServerId ? ' is-active' : ''}`,
                   onClick: () => setSelectedServerId(server.id),
@@ -616,17 +617,15 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('span', { className: 'onenew-ymbk-server-name' }, server.name),
                     h('span', { className: `onenew-ymbk-badge ${server.enabled ? 'ok' : 'muted'}` }, server.enabled ? '启用中' : '已停用')
                   ),
-                  h('div', { className: 'onenew-ymbk-meta' }, `${server.host} · UDP ${server.udp_port_start}-${server.udp_port_end}${server.tcp_listen_port ? ` · TCP :${server.tcp_listen_port}` : ''}`),
-                  h('div', { className: 'onenew-ymbk-meta' }, `伪装: ${server.look_mode}${server.hop_interval ? ` · hop=${server.hop_interval}` : ''} · 同步: ${formatRelativeOrTime(server.last_sync_at)} (${server.last_peer_count} 有效)`),
-                  server.landing_enabled && server.landing_id && h('div', null, h('span', { className: 'onenew-ymbk-badge warn' }, `落地: ${landingNameMap[server.landing_id] || `#${server.landing_id}`}`)),
+                  h('div', { className: 'onenew-ymbk-meta' }, server.host),
+                  h('div', { className: 'onenew-ymbk-note' }, `已绑定 ${boundCount} 个 SOCKS 节点`),
                   h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
-                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '接入命令'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setServerModal({ ...server, tcp_listen_port: server.tcp_listen_port ?? '' }) }, '编辑'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => rotateServerToken(server) }, '轮换 Token'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteServer(server) }, '删除')
                   )
-                )
-              )
+                );
+              })
             )
     ),
 
