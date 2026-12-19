@@ -9,6 +9,8 @@ final class YamabikoService
     public const DEFAULT_TSUBASA_VERSION = 'v1.0.0-rc.3';
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko-1.0.0-rc.3-windows-amd64.zip';
     public const DEFAULT_KCP_VERSION = 'v1.4.0';
+    public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-amd64.tar.gz';
+    public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
     public const LANDING_REDIRECT_PORT = 12345;
