@@ -208,7 +208,6 @@ export function YamabikoPage({ react: React, get, post }) {
   const [nodeLinkModal, setNodeLinkModal] = React.useState(null);
   const [peerModal, setPeerModal] = React.useState(null);
   const [cmdModal, setCmdModal] = React.useState(null);
-  const [kcpModal, setKcpModal] = React.useState(null);
   const [exportModal, setExportModal] = React.useState(null);
   const [showSettings, setShowSettings] = React.useState(false);
   const [clientUrlDraft, setClientUrlDraft] = React.useState('');
@@ -336,15 +335,6 @@ export function YamabikoPage({ react: React, get, post }) {
       setCmdModal({ name: server.name, command: res.command, uninstallCommand: res.uninstall_command, syncUrl: res.sync_url });
     } catch (err) {
       setError(err?.message || '获取接入命令失败');
-    }
-  };
-
-  const openKcpExport = async server => {
-    try {
-      const res = await get(`${API}/servers/${server.id}/kcp-export`, { baseURL: '/' });
-      setKcpModal(res);
-    } catch (err) {
-      setError(err?.message || '获取 KCP-TCP 安装信息失败');
     }
   };
 
@@ -554,7 +544,6 @@ export function YamabikoPage({ react: React, get, post }) {
                   server.landing_enabled && server.landing_id && h('div', null, h('span', { className: 'onenew-ymbk-badge warn' }, `落地: ${landingNameMap[server.landing_id] || `#${server.landing_id}`}`)),
                   h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '接入命令'),
-                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => openKcpExport(server) }, 'KCP-TCP'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setServerModal({ ...server, tcp_listen_port: server.tcp_listen_port ?? '' }) }, '编辑'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => rotateServerToken(server) }, '轮换 Token'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteServer(server) }, '删除')
@@ -807,67 +796,6 @@ export function YamabikoPage({ react: React, get, post }) {
         ),
         h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
           h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setCmdModal(null) }, '关闭')
-        )
-      )
-    ),
-
-    kcpModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setKcpModal(null) },
-      h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
-        h('h3', null, `kcp-over-tcp 安装与配置 · ${kcpModal.name}`),
-        h('p', { className: 'onenew-ymbk-note' }, `Fake-TCP + TLS 1.3（监听：${kcpModal.kcp_listen}）。单 PSK 模式，不依赖内核 LISTEN 端口；Windows 端需管理员权限 + Npcap（勾选 WinPcap API-compatible Mode）。`),
-        kcpModal.is_ipv6_host && h('p', { className: 'onenew-ymbk-err' }, '提示：kcp-over-tcp v1.4.0 仅支持 IPv4。服务端安装脚本会自动检测本机 IPv4；建议在「编辑节点」里填写「KCP-TCP IPv4」以便客户端配置直接使用。'),
-        h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'v2rayN 导入链接（Ctrl+V 导入）'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.socks_link || ''),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.socks_link || '', 'v2rayN 链接') }, '复制 SOCKS 链接')
-          )
-        ),
-        h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'Clash / Mihomo 节点片段'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.clash_yaml || ''),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(kcpModal.clash_yaml || '', 'Clash 片段') }, '复制 Clash 片段')
-          )
-        ),
-        h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'VPS 服务端一键安装命令（含 nftables RST 抑制）'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.server_command || ''),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.server_command || '', 'VPS 安装命令') }, '复制 VPS 安装命令')
-          )
-        ),
-        kcpModal.server_uninstall_command && h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'VPS 服务端卸载命令（不影响 tsubasa / Yamabiko）'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.server_uninstall_command),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(kcpModal.server_uninstall_command, 'VPS 卸载命令') }, '复制 VPS 卸载命令')
-          )
-        ),
-        h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'Windows 客户端一键安装命令（需管理员 PowerShell + 开机自启）'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.client_command || ''),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(kcpModal.client_command || '', 'Windows 安装命令') }, '复制 Windows 安装命令')
-          )
-        ),
-        kcpModal.client_uninstall_command && h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'Windows 客户端卸载命令（需管理员 PowerShell）'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.client_uninstall_command),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => handleCopy(kcpModal.client_uninstall_command, 'Windows 卸载命令') }, '复制 Windows 卸载命令')
-          )
-        ),
-        h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, 'client.yaml 配置内容'),
-          h('pre', { className: 'onenew-ymbk-code' }, kcpModal.client_yaml || ''),
-          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(kcpModal.client_yaml || '', 'client.yaml') }, '复制配置'),
-            h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => downloadText(`kcp-client-${kcpModal.name}.yaml`, kcpModal.client_yaml || '') }, '下载 .yaml')
-          )
-        ),
-        h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
-          h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setKcpModal(null) }, '关闭')
         )
       )
     ),

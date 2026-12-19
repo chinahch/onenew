@@ -12,7 +12,6 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/yamabiko')->group
     Route::post('/servers/delete', [YamabikoAdminController::class, 'deleteServer']);
     Route::post('/servers/rotate-token', [YamabikoAdminController::class, 'rotateServerToken']);
     Route::get('/servers/{id}/install-command', [YamabikoAdminController::class, 'installCommand'])->whereNumber('id');
-    Route::get('/servers/{id}/kcp-export', [YamabikoAdminController::class, 'kcpExport'])->whereNumber('id');
 
     Route::post('/nodes/save', [YamabikoAdminController::class, 'saveNode']);
     Route::post('/nodes/delete', [YamabikoAdminController::class, 'deleteNode']);
