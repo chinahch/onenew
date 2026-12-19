@@ -66,6 +66,7 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
 
   const formalUrl = target.subscribe_url || info?.user?.subscribe_url || '';
   const ymbkSubUrl = info?.user?.yamabiko_sub_url || '';
+  const kcpSyncCmd = info?.user?.kcp_sync_command || '';
   const nodes = info?.nodes || [];
   const uStatus = info?.user ? userBadge(info.user) : null;
 
@@ -92,6 +93,14 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
                 h('pre', { className: 'onenew-ymbk-code' }, ymbkSubUrl || '暂无'),
                 h('div', { className: 'onenew-ymbk-actions' },
                   h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko/KCP 订阅链接') }, '复制 Yamabiko/KCP 订阅链接')
+                ),
+                kcpSyncCmd && h('div', { className: 'onenew-ymbk-card', style: { padding: '10px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+                  h('strong', { style: { fontSize: '13px' } }, '一键安装全部 KCP 节点（开机 + 每 12 小时自动同步）'),
+                  h('div', { className: 'onenew-ymbk-note' }, '管理员 PowerShell 只需执行一次；后续新增、修改或下线 KCP 节点会自动静默同步，无需重新执行。'),
+                  h('pre', { className: 'onenew-ymbk-code' }, kcpSyncCmd),
+                  h('div', { className: 'onenew-ymbk-actions' },
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => copy(kcpSyncCmd, 'KCP 全节点自动同步命令') }, '复制一键同步命令')
+                  )
                 ),
                 !nodes.length
                   ? h('div', { className: 'onenew-ymbk-note' }, '该用户权限组暂无启用的 SOCKS 节点，请前往左侧「Yamabiko」→ 新建 SOCKS 节点并勾选该权限组。')

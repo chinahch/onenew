@@ -618,10 +618,10 @@ class YamabikoAdminController extends Controller
                 'socks_link' => YamabikoService::nodeSocksLink($n),
                 'clash_yaml' => YamabikoService::nodeClashSnippet($n),
                 'install_command' => $isKcp
-                    ? YamabikoService::renderKcpClientInstallCommand($srv, $panelUrl)
+                    ? YamabikoService::renderNodeClientInstallCommand($srv, $n, $panelUrl)
                     : YamabikoService::renderBoundUserInstallCommand($srv, $user, $panelUrl),
                 'config_content' => $isKcp
-                    ? YamabikoService::renderKcpClientYaml($srv)
+                    ? YamabikoService::renderNodeKcpClientYaml($srv, $n)
                     : YamabikoService::renderClientToml($srv, $peer),
             ];
         }
@@ -635,6 +635,7 @@ class YamabikoAdminController extends Controller
                 'expires_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
                 'subscribe_url' => $formalSubUrl,
                 'yamabiko_sub_url' => $yamabikoSubUrl,
+                'kcp_sync_command' => YamabikoService::renderUserKcpSyncCommand($user, $panelUrl),
             ],
             'nodes' => $nodeItems,
         ])->header('Cache-Control', 'no-store');

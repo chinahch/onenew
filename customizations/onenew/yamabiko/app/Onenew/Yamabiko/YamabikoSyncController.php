@@ -203,6 +203,50 @@ class YamabikoSyncController extends Controller
         ]);
     }
 
+    public function userKcpManifest(string $token): Response
+    {
+        if (!preg_match('/^[a-f0-9]{16,64}$/i', $token)) {
+            return response(json_encode(['ok' => false, 'status' => 'unauthorized', 'nodes' => []]), 403, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $user = DB::table('v2_user')->where('token', $token)->first();
+        if (!$user) {
+            return response(json_encode(['ok' => false, 'status' => 'not_found', 'nodes' => []]), 404, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $manifest = YamabikoService::buildUserKcpManifest($user);
+        return response(json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 200, [
+            'Content-Type' => 'application/json; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function userKcpSyncScript(Request $request, string $token): Response
+    {
+        if (!preg_match('/^[a-f0-9]{16,64}$/i', $token)) {
+            return response('Write-Error "Unauthorized"', 403, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $user = DB::table('v2_user')->where('token', $token)->first();
+        if (!$user) {
+            return response('Write-Error "Not found"', 404, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        return response(YamabikoService::renderUserKcpSyncScript($user, $panelUrl), 200, [
+            'Content-Type' => 'text/plain; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
     public function boundUserInstallScript(Request $request, int $serverId, int $userId, string $sig): Response
     {
         $resolved = $this->resolveBoundUser($serverId, $userId, $sig);
