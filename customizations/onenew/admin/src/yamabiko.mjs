@@ -70,7 +70,7 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
   const nodes = info?.nodes || [];
   const uStatus = info?.user ? userBadge(info.user) : null;
 
-  return h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setTarget(null) },
+  return h('div', backdropClose(() => setTarget(null)),
     h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
       h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
         h('h3', null, `复制订阅链接 · ${target.email}`),
@@ -126,6 +126,17 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
     )
   );
 }
+
+const backdropClose = close => ({
+  className: 'onenew-ymbk-modal-mask',
+  onMouseDown: e => {
+    e.currentTarget.dataset.ymbkBackdropDown = e.target === e.currentTarget ? '1' : '';
+  },
+  onClick: e => {
+    if (e.target === e.currentTarget && e.currentTarget.dataset.ymbkBackdropDown === '1') close();
+    e.currentTarget.dataset.ymbkBackdropDown = '';
+  },
+});
 
 async function copyText(text) {
   if (navigator?.clipboard?.writeText) {
@@ -677,7 +688,7 @@ export function YamabikoPage({ react: React, get, post }) {
           )
     ),
 
-    serverModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setServerModal(null) },
+    serverModal && h('div', backdropClose(() => setServerModal(null)),
       h('form', { className: 'onenew-ymbk-modal', onSubmit: submitServer, onClick: e => e.stopPropagation() },
         h('h3', null, serverModal.id ? '编辑 Yamabiko 节点' : '新建 Yamabiko 节点'),
         h('div', { className: 'onenew-ymbk-grid' },
@@ -698,7 +709,7 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
-    nodeModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setNodeModal(null) },
+    nodeModal && h('div', backdropClose(() => setNodeModal(null)),
       h('form', { className: 'onenew-ymbk-modal', onSubmit: submitNode, onClick: e => e.stopPropagation() },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
           h('h3', null, nodeModal.id ? '编辑 SOCKS 节点' : '新建 SOCKS 节点'),
@@ -809,7 +820,7 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
-    nodeCmdModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setNodeCmdModal(null) },
+    nodeCmdModal && h('div', backdropClose(() => setNodeCmdModal(null)),
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `安装命令 · ${nodeCmdModal.name} (${nodeCmdModal.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko'} :${nodeCmdModal.port})`),
         h('div', { className: 'onenew-ymbk-field' },
@@ -847,7 +858,7 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
-    nodeLinkModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setNodeLinkModal(null) },
+    nodeLinkModal && h('div', backdropClose(() => setNodeLinkModal(null)),
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `SOCKS 节点链接 · ${nodeLinkModal.name}`),
         h('div', { className: 'onenew-ymbk-field' },
@@ -870,7 +881,7 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
-    peerModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setPeerModal(null) },
+    peerModal && h('div', backdropClose(() => setPeerModal(null)),
       h('form', { className: 'onenew-ymbk-modal', onSubmit: submitPeer, onClick: e => e.stopPropagation() },
         h('h3', null, peerModal.id ? '编辑子账号' : '新增子账号'),
         h('div', { className: 'onenew-ymbk-grid' },
@@ -895,7 +906,7 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
-    cmdModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setCmdModal(null) },
+    cmdModal && h('div', backdropClose(() => setCmdModal(null)),
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `VPS 接入命令 · ${cmdModal.name}`),
         h('p', { className: 'onenew-ymbk-note' }, '在对应 VPS 上以 root 执行一次，将同时安装 tsubasa-tun（Yamabiko，每 5 分钟自动同步名单）和 kcp-over-tcp 两个服务端。命令前自带 unset HISTFILE，不会写入历史记录。'),
@@ -919,7 +930,7 @@ export function YamabikoPage({ react: React, get, post }) {
       )
     ),
 
-    exportModal && h('div', { className: 'onenew-ymbk-modal-mask', onClick: () => setExportModal(null) },
+    exportModal && h('div', backdropClose(() => setExportModal(null)),
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `客户端配置与安装命令 · ${exportModal.name} (${exportModal.server_name})`),
         !exportModal.is_active && h('p', { className: 'onenew-ymbk-err' }, '提示：该账号当前已禁用或已过期，安装命令与服务端连接均会被拒绝。'),
