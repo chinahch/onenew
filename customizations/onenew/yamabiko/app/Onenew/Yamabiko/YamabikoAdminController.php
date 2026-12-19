@@ -34,6 +34,12 @@ class YamabikoAdminController extends Controller
                     'streams_tcp' => (bool) $s->streams_tcp,
                     'last_sync_at' => $s->last_sync_at !== null ? (int) $s->last_sync_at : null,
                     'last_peer_count' => (int) $s->last_peer_count,
+                    'kcp_port' => $s->kcp_port !== null ? (int) $s->kcp_port : 40443,
+                    'kcp_ipv4' => (string) ($s->kcp_ipv4 ?? ''),
+                    'kcp_sni' => (string) ($s->kcp_sni ?? 'www.microsoft.com'),
+                    'kcp_local_port' => (int) ($s->kcp_local_port ?? 1083),
+                    'kcp_bandwidth_mbps' => (int) ($s->kcp_bandwidth_mbps ?? 250),
+                    'kcp_auto_fec' => (bool) ($s->kcp_auto_fec ?? false),
                     'enabled' => (bool) $s->enabled,
                     'remarks' => (string) ($s->remarks ?? ''),
                     'install_command' => YamabikoService::renderServerInstallCommand($s, $panelUrl),
@@ -104,6 +110,12 @@ class YamabikoAdminController extends Controller
             'hop_interval' => 'nullable|string|max:16',
             'paths' => 'nullable|integer|min:1|max:8',
             'streams_tcp' => 'nullable|boolean',
+            'kcp_port' => 'nullable|integer|min:1|max:65535',
+            'kcp_ipv4' => 'nullable|string|max:64',
+            'kcp_sni' => 'nullable|string|max:255',
+            'kcp_local_port' => 'nullable|integer|min:1|max:65535',
+            'kcp_bandwidth_mbps' => 'nullable|integer|min:1|max:10000',
+            'kcp_auto_fec' => 'nullable|boolean',
             'enabled' => 'nullable|boolean',
             'remarks' => 'nullable|string|max:1000',
         ]);
@@ -127,6 +139,12 @@ class YamabikoAdminController extends Controller
             'hop_interval' => trim((string) ($data['hop_interval'] ?? '10m')),
             'paths' => max(1, min(8, (int) ($data['paths'] ?? 4))),
             'streams_tcp' => array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : true,
+            'kcp_port' => isset($data['kcp_port']) && (int) $data['kcp_port'] > 0 ? (int) $data['kcp_port'] : 40443,
+            'kcp_ipv4' => trim((string) ($data['kcp_ipv4'] ?? '')) ?: null,
+            'kcp_sni' => trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com',
+            'kcp_local_port' => isset($data['kcp_local_port']) && (int) $data['kcp_local_port'] > 0 ? (int) $data['kcp_local_port'] : 1083,
+            'kcp_bandwidth_mbps' => isset($data['kcp_bandwidth_mbps']) && (int) $data['kcp_bandwidth_mbps'] > 0 ? (int) $data['kcp_bandwidth_mbps'] : 250,
+            'kcp_auto_fec' => array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : false,
             'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
             'remarks' => trim((string) ($data['remarks'] ?? '')),
             'updated_at' => now(),
@@ -141,6 +159,7 @@ class YamabikoAdminController extends Controller
             DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $id)->update($payload);
         } else {
             $payload['sync_token'] = bin2hex(random_bytes(24));
+            $payload['kcp_psk'] = bin2hex(random_bytes(24));
             $payload['created_at'] = now();
             $id = DB::table('v2_onenew_yamabiko_servers')->insertGetId($payload);
         }
@@ -181,6 +200,33 @@ class YamabikoAdminController extends Controller
         return response()->json([
             'command' => YamabikoService::renderServerInstallCommand($server, $panelUrl),
             'sync_url' => $panelUrl . '/api/onenew/yamabiko/server/' . (int) $server->id . '/peers.toml',
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function kcpExport(Request $request, int $id): JsonResponse
+    {
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $id)->first();
+        if (!$server) {
+            return response()->json(['message' => '节点不存在'], 404);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        $host = YamabikoService::kcpListenHost($server);
+        $port = YamabikoService::kcpPort($server);
+        $localPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
+        $displayName = trim((string) $server->name) . '-KCP';
+        $socksLink = 'socks://Og@127.0.0.1:' . $localPort . '#' . rawurlencode($displayName);
+        $yamlName = str_replace(['"', "\r", "\n"], ['\\"', '', ''], $displayName);
+        $clashYaml = "- name: \"{$yamlName}\"\n  type: socks5\n  server: 127.0.0.1\n  port: {$localPort}";
+
+        return response()->json([
+            'name' => (string) $server->name,
+            'kcp_listen' => "{$host}:{$port}",
+            'server_command' => YamabikoService::renderKcpServerInstallCommand($server, $panelUrl),
+            'client_command' => YamabikoService::renderKcpClientInstallCommand($server, $panelUrl),
+            'client_yaml' => YamabikoService::renderKcpClientYaml($server),
+            'socks_link' => $socksLink,
+            'clash_yaml' => $clashYaml,
+            'is_ipv6_host' => str_contains($host, ':'),
         ])->header('Cache-Control', 'no-store');
     }
 

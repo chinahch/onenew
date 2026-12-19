@@ -44,6 +44,49 @@ class YamabikoSyncController extends Controller
         ]);
     }
 
+    public function kcpServerInstallScript(Request $request, int $id): Response
+    {
+        $server = $this->authenticateServer($request, $id);
+        if (!$server) {
+            return response('Unauthorized', 403);
+        }
+
+        return response(YamabikoService::renderKcpServerInstallScript($server), 200, [
+            'Content-Type' => 'text/x-shellscript; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function kcpClientInstallScript(Request $request, int $id): Response
+    {
+        $server = $this->authenticateServer($request, $id);
+        if (!$server) {
+            return response('Write-Error "Unauthorized"', 403, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        return response(YamabikoService::renderKcpClientInstallScript($server, $panelUrl), 200, [
+            'Content-Type' => 'text/plain; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function kcpClientYaml(Request $request, int $id): Response
+    {
+        $server = $this->authenticateServer($request, $id);
+        if (!$server) {
+            return response('Unauthorized', 403);
+        }
+
+        return response(YamabikoService::renderKcpClientYaml($server), 200, [
+            'Content-Type' => 'text/plain; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
     public function clientInstallScript(Request $request, string $installToken): Response
     {
         $resolved = $this->resolveActivePeer($installToken);
