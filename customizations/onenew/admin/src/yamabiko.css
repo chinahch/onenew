@@ -33,10 +33,17 @@
 }
 
 .onenew-ymbk-card {
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.32);
   border-radius: 12px;
   padding: 16px;
-  background: var(--background, #fff);
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.dark .onenew-ymbk-card {
+  background: #111827;
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.24);
 }
 
 .onenew-ymbk-servers {
@@ -142,7 +149,8 @@
   position: fixed;
   inset: 0;
   z-index: 90;
-  background: rgba(15, 23, 42, 0.52);
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -155,12 +163,20 @@
   max-height: 90vh;
   overflow-y: auto;
   border-radius: 14px;
-  background: var(--background, #fff);
-  border: 1px solid rgba(128, 128, 128, 0.24);
-  padding: 18px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.dark .onenew-ymbk-modal {
+  background: #111827;
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.28);
 }
 
 .onenew-ymbk-modal h3 {
@@ -194,9 +210,18 @@
   width: 100%;
   padding: 7px 9px;
   border-radius: 8px;
-  border: 1px solid rgba(128, 128, 128, 0.32);
-  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: #f8fafc;
+  color: #0f172a;
   font-size: 13px;
+}
+
+.dark .onenew-ymbk-field input,
+.dark .onenew-ymbk-field select,
+.dark .onenew-ymbk-field textarea {
+  background: #1f2937;
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.35);
 }
 
 .onenew-ymbk-code {
