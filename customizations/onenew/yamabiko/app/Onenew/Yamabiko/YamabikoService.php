@@ -1788,12 +1788,17 @@ PS;
     public static function buildUserKcpManifest(object $user): array
     {
         $status = self::userPeerStatus($user);
+        $account = [
+            'expired_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
+            'used_bytes' => max(0, (int) ($user->u ?? 0) + (int) ($user->d ?? 0)),
+            'total_bytes' => max(0, (int) ($user->transfer_enable ?? 0)),
+        ];
         if ($status !== 'active') {
-            return ['ok' => false, 'status' => $status, 'nodes' => [], 'yamabiko_nodes' => []];
+            return ['ok' => false, 'status' => $status, 'account' => $account, 'nodes' => [], 'yamabiko_nodes' => []];
         }
         $nodes = self::nodesForUser($user);
         if (empty($nodes)) {
-            return ['ok' => true, 'status' => $status, 'nodes' => [], 'yamabiko_nodes' => []];
+            return ['ok' => true, 'status' => $status, 'account' => $account, 'nodes' => [], 'yamabiko_nodes' => []];
         }
         $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
         $serverMap = DB::table('v2_onenew_yamabiko_servers')
@@ -1837,7 +1842,7 @@ PS;
                 ];
             }
         }
-        return ['ok' => true, 'status' => $status, 'nodes' => $kcpItems, 'yamabiko_nodes' => $ymbkItems];
+        return ['ok' => true, 'status' => $status, 'account' => $account, 'nodes' => $kcpItems, 'yamabiko_nodes' => $ymbkItems];
     }
 
     public static function renderUserKcpSyncScript(object $user, string $panelUrl): string
