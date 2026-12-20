@@ -330,6 +330,79 @@ class YamabikoSyncController extends Controller
         return ['server' => $server, 'user' => $user, 'error' => null, 'status' => 200];
     }
 
+    public function nodeMeterUsers(Request $request, int $id): Response
+    {
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
+        if (!$node || !((bool) $node->enabled)) {
+            return response(json_encode(['ok' => false, 'users' => []]), 404, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $server = $this->authenticateServer($request, (int) $node->server_id);
+        if (!$server) {
+            return response(json_encode(['ok' => false, 'users' => []]), 403, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $users = YamabikoService::buildNodeMeterUsers($node);
+        return response(json_encode(['ok' => true, 'users' => $users], JSON_UNESCAPED_SLASHES), 200, [
+            'Content-Type' => 'application/json; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function nodeTrafficReport(Request $request, int $id): Response
+    {
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
+        if (!$node) {
+            return response(json_encode(['ok' => false, 'message' => 'node not found']), 404, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+            ]);
+        }
+        $server = $this->authenticateServer($request, (int) $node->server_id);
+        if (!$server) {
+            return response(json_encode(['ok' => false, 'message' => 'unauthorized']), 403, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+            ]);
+        }
+        $items = $request->input('users', []);
+        if (!is_array($items)) {
+            return response(json_encode(['ok' => false, 'message' => 'invalid payload']), 422, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+            ]);
+        }
+        $updated = 0;
+        $maxChunk = 100 * 1024 * 1024 * 1024; // 100 GB sanity cap per single 60s report
+        DB::transaction(function () use ($items, $maxChunk, &$updated) {
+            foreach ($items as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $uid = (int) ($item['user_id'] ?? 0);
+                $u = max(0, min($maxChunk, (int) ($item['u'] ?? 0)));
+                $d = max(0, min($maxChunk, (int) ($item['d'] ?? 0)));
+                if ($uid <= 0 || ($u === 0 && $d === 0)) {
+                    continue;
+                }
+                $affected = DB::table('v2_user')
+                    ->where('id', $uid)
+                    ->update([
+                        'u' => DB::raw('COALESCE(u, 0) + ' . $u),
+                        'd' => DB::raw('COALESCE(d, 0) + ' . $d),
+                        't' => time(),
+                    ]);
+                if ($affected > 0) {
+                    $updated++;
+                }
+            }
+        });
+        return response(json_encode(['ok' => true, 'updated' => $updated]), 200, [
+            'Content-Type' => 'application/json; charset=UTF-8',
+        ]);
+    }
+
     private function authenticateServer(Request $request, int $id): ?object
     {
         $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $id)->first();

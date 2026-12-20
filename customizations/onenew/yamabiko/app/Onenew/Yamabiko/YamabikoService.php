@@ -13,7 +13,144 @@ final class YamabikoService
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.0/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.0/ymbk-meter-linux-arm64';
     public const LANDING_REDIRECT_PORT = 12345;
+
+    public static function meterPortForNode(int $nodeId): int
+    {
+        return 18000 + ($nodeId % 1000);
+    }
+
+    public static function meterPasswordForUser(object $node, object $user): string
+    {
+        $secret = (string) ($user->token ?? '') . '|' . (string) ($user->uuid ?? '');
+        return substr(hash_hmac('sha256', 'ymbk-meter:' . (int) $node->id . ':' . (int) $user->id, $secret), 0, 24);
+    }
+
+    /**
+     * @return array<int, array{user_id: int, username: string, password: string}>
+     */
+    public static function buildNodeMeterUsers(object $node): array
+    {
+        $groupIds = self::parseGroupIds($node->group_ids ?? null);
+        if (empty($groupIds)) {
+            return [];
+        }
+        $rows = DB::table('v2_user')
+            ->whereIn('group_id', $groupIds)
+            ->get(['id', 'token', 'uuid', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
+        $out = [];
+        foreach ($rows as $u) {
+            if (self::userPeerStatus($u) !== 'active') {
+                continue;
+            }
+            $out[] = [
+                'user_id' => (int) $u->id,
+                'username' => 'u' . (int) $u->id,
+                'password' => self::meterPasswordForUser($node, $u),
+            ];
+        }
+        return $out;
+    }
+
+    public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl): string
+    {
+        $nid = (int) $node->id;
+        $meterPort = self::meterPortForNode($nid);
+        $meterUnit = "ymbk-meter-node-{$nid}.service";
+        $rcMeterUnit = "ymbk-meter-node-{$nid}";
+        $usersPath = "/etc/ymbk-meter/node-{$nid}-users.json";
+        $usersUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/meter-users.json?token=" . rawurlencode((string) $server->sync_token);
+        $reportUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/traffic?token=" . rawurlencode((string) $server->sync_token);
+        $amd64Url = self::DEFAULT_METER_AMD64_URL;
+        $arm64Url = self::DEFAULT_METER_ARM64_URL;
+
+        return <<<MBLK
+if [ ! -x /usr/local/bin/ymbk-meter ]; then
+  echo "[meter] Downloading ymbk-meter..."
+  M_ARCH=\$(uname -m)
+  case "\$M_ARCH" in
+    x86_64|amd64) M_URL="{$amd64Url}" ;;
+    aarch64|arm64) M_URL="{$arm64Url}" ;;
+    *) echo "[meter] WARN: unsupported arch \$M_ARCH" >&2; M_URL="" ;;
+  esac
+  if [ -n "\$M_URL" ]; then
+    curl -fsSL "\$M_URL" -o /usr/local/bin/ymbk-meter.tmp && chmod 0755 /usr/local/bin/ymbk-meter.tmp && mv /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
+  fi
+fi
+if [ -x /usr/local/bin/ymbk-meter ]; then
+  mkdir -p /etc/ymbk-meter
+  chmod 700 /etc/ymbk-meter
+  curl -fsSL --max-time 20 "{$usersUrl}" -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath} || true
+  cat > /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh <<'EOF_MU'
+#!/usr/bin/env bash
+set -euo pipefail
+curl -fsSL --max-time 15 "{$usersUrl}" -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath}
+EOF_MU
+  chmod 0700 /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
+  if [ "\$INIT_SYS" = "systemd" ]; then
+    cat > /etc/systemd/system/{$meterUnit} <<'EOF_MS'
+[Unit]
+Description=Onenew Traffic Meter Node {$nid} (127.0.0.1:{$meterPort})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ymbk-meter -listen 127.0.0.1:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF_MS
+    systemctl daemon-reload
+    systemctl enable --now {$meterUnit}
+    systemctl restart {$meterUnit}
+    cat > /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer <<'EOF_MT'
+[Unit]
+Description=Refresh ymbk-meter users for Node {$nid}
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+EOF_MT
+    cat > /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service <<'EOF_MTS'
+[Unit]
+Description=Sync ymbk-meter users for Node {$nid}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
+EOF_MTS
+    systemctl daemon-reload
+    systemctl enable --now ymbk-meter-node-{$nid}-sync.timer
+  else
+    cat > /etc/init.d/{$rcMeterUnit} <<'EOF_MR'
+#!/sbin/openrc-run
+name="{$rcMeterUnit}"
+description="Onenew Traffic Meter Node {$nid} (127.0.0.1:{$meterPort})"
+command="/usr/local/bin/ymbk-meter"
+command_args='-listen 127.0.0.1:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60'
+command_background="yes"
+pidfile="/run/\${RC_SVCNAME}.pid"
+output_log="/var/log/{$rcMeterUnit}.log"
+error_log="/var/log/{$rcMeterUnit}.log"
+depend() { need net; }
+EOF_MR
+    chmod +x /etc/init.d/{$rcMeterUnit}
+    rc-update add {$rcMeterUnit} default >/dev/null 2>&1 || true
+    rc-service {$rcMeterUnit} restart
+    (crontab -l 2>/dev/null | grep -v "ymbk-meter-node-{$nid}-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh >/dev/null 2>&1") | crontab -
+  fi
+  echo "[meter] {$rcMeterUnit} active on 127.0.0.1:{$meterPort} (60s traffic report enabled)."
+fi
+MBLK;
+    }
 
     public static function panelUrl(string $fallback): string
     {
@@ -1224,6 +1361,7 @@ PS;
         $landingUnit = "tsubasa-landing-node-{$nid}.service";
         $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
         $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort);
+        $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl);
         $sbVer = ltrim(self::DEFAULT_SINGBOX_VERSION, 'v');
         $syncUnit = "yamabiko-node-{$nid}-sync";
         $nodeSyncUrl = rtrim($panelUrl, '/')
@@ -1475,6 +1613,7 @@ EOF_RC_N
   rc-service {$rcNodeUnit} restart
 fi
 {$landingBlock}
+{$meterBlock}
 {$vpsSyncBlock}
 echo "Done! {$rcNodeUnit} ({$tunName}, {$tunAddr}) ready on \$INIT_SYS (auto-sync every 1m)."
 BASH;
@@ -1692,6 +1831,7 @@ EOF_RC_K
   rc-service {$rcUnit} restart
 fi
 {$kcpLandingBlock}
+{$meterBlock}
 {$vpsSyncBlock}
 echo "Done! {$rcUnit} listening on \${LISTEN_ADDR} via \$INIT_SYS (auto-sync every 1m)."
 BASH;
@@ -1816,6 +1956,11 @@ PS;
                 continue;
             }
             $port = max(1, min(65535, (int) $n->port));
+            $meterInfo = [
+                'vps_port' => self::meterPortForNode((int) $n->id),
+                'username' => 'u' . (int) $user->id,
+                'password' => self::meterPasswordForUser($n, $user),
+            ];
             if ((string) $n->channel === 'kcp') {
                 $yaml = self::renderNodeKcpClientYaml($srv, $n);
                 $kcpItems[] = [
@@ -1825,6 +1970,7 @@ PS;
                     'sha256' => hash('sha256', $yaml),
                     'socks_link' => self::nodeSocksLink($n),
                     'yaml' => $yaml,
+                    'meter' => $meterInfo,
                 ];
             } else {
                 $eff = self::effectiveNodeServer($srv, $n);
@@ -1839,6 +1985,7 @@ PS;
                     'sha256' => hash('sha256', $toml),
                     'socks_link' => self::nodeSocksLink($n),
                     'toml' => $toml,
+                    'meter' => $meterInfo,
                 ];
             }
         }
