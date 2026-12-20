@@ -1668,7 +1668,7 @@ PS;
                 $eff = self::effectiveNodeServer($srv, $n);
                 $peer = self::buildBoundPeerObject($eff, $user, $n);
                 $peer->local_socks_port = $port;
-                $peer->local_control_port = 9300 + (((int) $n->id) % 500);
+                $peer->local_control_port = 19300 + (((int) $n->id) % 500);
                 $toml = self::renderClientToml($eff, $peer);
                 $ymbkItems[] = [
                     'id' => (int) $n->id,
