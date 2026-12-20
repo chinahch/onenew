@@ -95,8 +95,8 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
                   h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko/KCP 订阅链接') }, '复制 Yamabiko/KCP 订阅链接')
                 ),
                 kcpSyncCmd && h('div', { className: 'onenew-ymbk-card', style: { padding: '10px', display: 'flex', flexDirection: 'column', gap: '6px' } },
-                  h('strong', { style: { fontSize: '13px' } }, '一键安装全部 KCP 节点（开机 + 每 1 分钟自动同步）'),
-                  h('div', { className: 'onenew-ymbk-note' }, '管理员 PowerShell 只需执行一次；后续新增、修改或下线 KCP 节点约 1 分钟内自动静默同步，无需重新执行。'),
+                  h('strong', { style: { fontSize: '13px' } }, '一键安装全部 KCP / Yamabiko 节点（开机 + 每 1 分钟自动同步）'),
+                  h('div', { className: 'onenew-ymbk-note' }, '管理员 PowerShell 只需执行一次；后续新增、修改或下线 KCP / Yamabiko 节点约 1 分钟内自动静默同步，无需重新执行。'),
                   h('pre', { className: 'onenew-ymbk-code' }, kcpSyncCmd),
                   h('div', { className: 'onenew-ymbk-actions' },
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => copy(kcpSyncCmd, 'KCP 全节点自动同步命令') }, '复制一键同步命令')

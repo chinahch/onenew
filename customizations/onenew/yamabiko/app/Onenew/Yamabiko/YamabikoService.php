@@ -1626,20 +1626,19 @@ PS;
     }
 
     /**
-     * @return array{ok: bool, status: string, nodes: array<int, array<string, mixed>>}
+     * @return array{ok: bool, status: string, nodes: array<int, array<string, mixed>>, yamabiko_nodes: array<int, array<string, mixed>>}
      */
     public static function buildUserKcpManifest(object $user): array
     {
         $status = self::userPeerStatus($user);
         if ($status !== 'active') {
-            return ['ok' => false, 'status' => $status, 'nodes' => []];
+            return ['ok' => false, 'status' => $status, 'nodes' => [], 'yamabiko_nodes' => []];
         }
         $nodes = self::nodesForUser($user);
-        $kcpNodes = array_values(array_filter($nodes, fn ($n) => (string) $n->channel === 'kcp'));
-        if (empty($kcpNodes)) {
-            return ['ok' => true, 'status' => $status, 'nodes' => []];
+        if (empty($nodes)) {
+            return ['ok' => true, 'status' => $status, 'nodes' => [], 'yamabiko_nodes' => []];
         }
-        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $kcpNodes)));
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
         $serverMap = DB::table('v2_onenew_yamabiko_servers')
             ->whereIn('id', $serverIds)
             ->where('enabled', true)
@@ -1647,23 +1646,41 @@ PS;
             ->keyBy('id')
             ->all();
 
-        $items = [];
-        foreach ($kcpNodes as $n) {
+        $kcpItems = [];
+        $ymbkItems = [];
+        foreach ($nodes as $n) {
             $srv = $serverMap[(int) $n->server_id] ?? null;
             if (!$srv) {
                 continue;
             }
-            $yaml = self::renderNodeKcpClientYaml($srv, $n);
-            $items[] = [
-                'id' => (int) $n->id,
-                'name' => (string) $n->name,
-                'port' => max(1, min(65535, (int) $n->port)),
-                'sha256' => hash('sha256', $yaml),
-                'socks_link' => self::nodeSocksLink($n),
-                'yaml' => $yaml,
-            ];
+            $port = max(1, min(65535, (int) $n->port));
+            if ((string) $n->channel === 'kcp') {
+                $yaml = self::renderNodeKcpClientYaml($srv, $n);
+                $kcpItems[] = [
+                    'id' => (int) $n->id,
+                    'name' => (string) $n->name,
+                    'port' => $port,
+                    'sha256' => hash('sha256', $yaml),
+                    'socks_link' => self::nodeSocksLink($n),
+                    'yaml' => $yaml,
+                ];
+            } else {
+                $eff = self::effectiveNodeServer($srv, $n);
+                $peer = self::buildBoundPeerObject($eff, $user, $n);
+                $peer->local_socks_port = $port;
+                $peer->local_control_port = 9300 + (((int) $n->id) % 500);
+                $toml = self::renderClientToml($eff, $peer);
+                $ymbkItems[] = [
+                    'id' => (int) $n->id,
+                    'name' => (string) $n->name,
+                    'port' => $port,
+                    'sha256' => hash('sha256', $toml),
+                    'socks_link' => self::nodeSocksLink($n),
+                    'toml' => $toml,
+                ];
+            }
         }
-        return ['ok' => true, 'status' => $status, 'nodes' => $items];
+        return ['ok' => true, 'status' => $status, 'nodes' => $kcpItems, 'yamabiko_nodes' => $ymbkItems];
     }
 
     public static function renderUserKcpSyncScript(object $user, string $panelUrl): string
@@ -1671,6 +1688,7 @@ PS;
         $token = rawurlencode((string) $user->token);
         $manifestUrl = rtrim($panelUrl, '/') . '/api/onenew/yamabiko/sub/' . $token . '/kcp-manifest.json';
         $zipUrl = self::DEFAULT_KCP_WINDOWS_ZIP_URL;
+        $ymbkZipUrl = trim((string) admin_setting('onenew_yamabiko_client_url', '')) ?: self::DEFAULT_CLIENT_ZIP_URL;
 
         return <<<PS
 \$ErrorActionPreference = 'Stop'
@@ -1693,6 +1711,9 @@ New-Item -ItemType Directory -Force -Path \$rootDir | Out-Null
 \$logFile = Join-Path \$rootDir "sync.log"
 \$manifestUrl = "{$manifestUrl}"
 \$zipUrl = "{$zipUrl}"
+\$ymbkZipUrl = "{$ymbkZipUrl}"
+\$ymbkRoot = Join-Path \$env:LOCALAPPDATA "Yamabiko"
+\$ymbkSharedExe = Join-Path \$ymbkRoot "yamabiko.exe"
 
 function Log-Msg([string]\$msg) {
   \$line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), \$msg
@@ -1711,6 +1732,9 @@ try {
 \$nodes = @()
 if (\$resp -and \$resp.nodes) { \$nodes = @(\$resp.nodes) }
 \$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
+\$ymbkNodes = @()
+if (\$resp -and \$resp.yamabiko_nodes) { \$ymbkNodes = @(\$resp.yamabiko_nodes) }
+\$activeYmbkIds = @(\$ymbkNodes | ForEach-Object { [int]\$_.id })
 
 if (\$nodes.Count -gt 0 -and -not (Test-Path \$sharedExe)) {
   Log-Msg "[1/3] 正在下载 kcp-over-tcp Windows 客户端..."
@@ -1739,8 +1763,8 @@ Get-ChildItem -Path \$rootDir -Directory -Filter "node-*" -ErrorAction SilentlyC
   }
 }
 
-if (\$nodes.Count -eq 0) {
-  Log-Msg "[INFO] 当前账号无可用 KCP 节点 (status=\$(\$resp.status))。"
+if (\$nodes.Count -eq 0 -and \$ymbkNodes.Count -eq 0) {
+  Log-Msg "[INFO] 当前账号无可用 KCP/Yamabiko 节点 (status=\$(\$resp.status))。"
   exit 0
 }
 
@@ -1785,6 +1809,83 @@ foreach (\$n in \$nodes) {
     Log-Msg "[✓] 已安装/更新: \$(\$n.name) (127.0.0.1:\$port) -> \$(\$n.socks_link)"
   } else {
     Log-Msg "[=] 配置未变化，保持运行: \$(\$n.name) (127.0.0.1:\$port)"
+  }
+}
+
+# --- Sync Yamabiko nodes ---
+if (\$ymbkNodes.Count -gt 0) {
+  New-Item -ItemType Directory -Force -Path \$ymbkRoot | Out-Null
+  if (-not (Test-Path \$ymbkSharedExe)) {
+    Log-Msg "[Yamabiko] 正在下载 yamabiko Windows 客户端..."
+    \$yZip = Join-Path \$ymbkRoot "yamabiko.zip"
+    Invoke-WebRequest -Uri \$ymbkZipUrl -OutFile \$yZip -UseBasicParsing
+    \$yTmp = Join-Path \$ymbkRoot "_extract"
+    Remove-Item -Recurse -Force \$yTmp -ErrorAction SilentlyContinue
+    Expand-Archive -Path \$yZip -DestinationPath \$yTmp -Force
+    \$yFound = Get-ChildItem -Path \$yTmp -Recurse -Filter "yamabiko.exe" | Select-Object -First 1
+    if (-not \$yFound) { Log-Msg "[ERR] 压缩包中未找到 yamabiko.exe" } else {
+      Copy-Item \$yFound.FullName \$ymbkSharedExe -Force
+    }
+    Remove-Item -Recurse -Force \$yTmp, \$yZip -ErrorAction SilentlyContinue
+  }
+}
+
+if (Test-Path \$ymbkRoot) {
+  Get-ChildItem -Path \$ymbkRoot -Directory -Filter "node-*" -ErrorAction SilentlyContinue | ForEach-Object {
+    if (\$_.Name -match '^node-(\\d+)\$') {
+      \$oldId = [int]\$Matches[1]
+      if (\$activeYmbkIds -notcontains \$oldId) {
+        Log-Msg "[-] 移除已下线/无权限 Yamabiko node-\$oldId..."
+        Unregister-ScheduledTask -TaskName "YamabikoAutoStart_node\$oldId" -Confirm:\$false -ErrorAction SilentlyContinue
+        \$oldDir = \$_.FullName
+        Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$oldDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force \$oldDir -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+
+foreach (\$n in \$ymbkNodes) {
+  \$nid = [int]\$n.id
+  \$port = [int]\$n.port
+  \$dir = Join-Path \$ymbkRoot "node-\$nid"
+  New-Item -ItemType Directory -Force -Path \$dir | Out-Null
+  \$exe = Join-Path \$dir "yamabiko.exe"
+  \$cfg = Join-Path \$dir "yamabiko.toml"
+  \$hashFile = Join-Path \$dir "config.sha256"
+  \$vbs = Join-Path \$dir "run-hidden.vbs"
+  \$taskName = "YamabikoAutoStart_node\$nid"
+
+  if (-not (Test-Path \$exe) -and (Test-Path \$ymbkSharedExe)) {
+    Copy-Item \$ymbkSharedExe \$exe -Force
+  }
+
+  \$newHash = [string]\$n.sha256
+  \$oldHash = if (Test-Path \$hashFile) { (Get-Content -Path \$hashFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+  \$cfgChanged = (\$newHash -ne \$oldHash) -or (-not (Test-Path \$cfg))
+
+  if (\$cfgChanged) {
+    [System.IO.File]::WriteAllText(\$cfg, [string]\$n.toml, (New-Object System.Text.UTF8Encoding(\$false)))
+    Set-Content -Path \$hashFile -Value \$newHash -Encoding ASCII -NoNewline
+  }
+
+  \$vbsContent = "CreateObject(""WScript.Shell"").Run """"""\$exe"""" -config """"\$cfg"""""", 0, False"
+  Set-Content -Path \$vbs -Value \$vbsContent -Encoding ASCII
+
+  \$action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ('//B //NoLogo "{0}"' -f \$vbs) -WorkingDirectory \$dir
+  \$trigger = New-ScheduledTaskTrigger -AtLogOn
+  \$principal = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Highest
+  \$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+  Register-ScheduledTask -TaskName \$taskName -Action \$action -Trigger \$trigger -Principal \$principal -Settings \$settings -Force | Out-Null
+
+  \$running = Get-CimInstance Win32_Process -Filter "Name='yamabiko.exe'" -ErrorAction SilentlyContinue | Where-Object { \$_.CommandLine -like "*Yamabiko\\node-\$nid*" }
+  if (\$cfgChanged -or -not \$running) {
+    Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    Start-ScheduledTask -TaskName \$taskName
+    Log-Msg "[✓] Yamabiko 已安装/更新: \$(\$n.name) (127.0.0.1:\$port) -> \$(\$n.socks_link)"
+  } else {
+    Log-Msg "[=] Yamabiko 配置未变化，保持运行: \$(\$n.name) (127.0.0.1:\$port)"
   }
 }
 
