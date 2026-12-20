@@ -1136,15 +1136,16 @@ PS;
         $syncUnit = "yamabiko-node-{$nid}-sync";
         if ((string) $node->channel === 'kcp') {
             $unit = "kcp-over-tcp-node-{$nid}.service";
+            $rcUnit = "kcp-over-tcp-node-{$nid}";
             $nftTable = "kcp_landing_node_{$nid}";
             return [
-                'vps' => "systemctl disable --now {$unit} {$landingUnit} {$syncUnit}.timer {$syncUnit}.service 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /usr/local/bin/{$syncUnit}.sh /etc/kcp-over-tcp/node-{$nid}.yaml /etc/kcp-over-tcp/node-{$nid}.sha256 /etc/tsubasa/landing-node-{$nid}.json; systemctl daemon-reload; echo \"{$unit} uninstalled.\"",
+                'vps' => "systemctl disable --now {$unit} {$landingUnit} {$syncUnit}.timer {$syncUnit}.service 2>/dev/null || true; rc-service {$rcUnit} stop 2>/dev/null || true; rc-service tsubasa-landing-node-{$nid} stop 2>/dev/null || true; rc-update del {$rcUnit} default 2>/dev/null || true; rc-update del tsubasa-landing-node-{$nid} default 2>/dev/null || true; [ -f /etc/crontabs/root ] && sed -i '/{$syncUnit}.sh/d' /etc/crontabs/root || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/{$unit} /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /etc/init.d/{$rcUnit} /etc/init.d/tsubasa-landing-node-{$nid} /usr/local/bin/{$syncUnit}.sh /etc/kcp-over-tcp/node-{$nid}.yaml /etc/kcp-over-tcp/node-{$nid}.sha256 /etc/tsubasa/landing-node-{$nid}.json; command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true; echo \"{$rcUnit} uninstalled.\"",
                 'windows' => "Unregister-ScheduledTask -TaskName 'KcpOverTcpAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\kcp-over-tcp\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\kcp-over-tcp\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"kcp-over-tcp node-{$nid} uninstalled.\"",
             ];
         }
         $nftTable = "tsubasa_landing_node_{$nid}";
         return [
-            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /usr/local/bin/{$syncUnit}.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256; systemctl daemon-reload; echo \"tsubasa-node-{$nid} uninstalled.\"",
+            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service 2>/dev/null || true; rc-service tsubasa-node-{$nid} stop 2>/dev/null || true; rc-service tsubasa-landing-node-{$nid} stop 2>/dev/null || true; rc-update del tsubasa-node-{$nid} default 2>/dev/null || true; rc-update del tsubasa-landing-node-{$nid} default 2>/dev/null || true; [ -f /etc/crontabs/root ] && sed -i '/{$syncUnit}.sh/d' /etc/crontabs/root || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /etc/init.d/tsubasa-node-{$nid} /etc/init.d/tsubasa-landing-node-{$nid} /usr/local/bin/{$syncUnit}.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256; command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true; echo \"tsubasa-node-{$nid} uninstalled.\"",
             'windows' => "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\Yamabiko\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\Yamabiko\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"Yamabiko node-{$nid} uninstalled.\"",
         ];
     }
@@ -1238,7 +1239,9 @@ echo "\$NEW_HASH" > "{$hashFile}"
 YMBK_FROM_SYNC=1 bash "\$TMP"
 EOF_SY
   chmod 0700 /usr/local/bin/{$syncUnit}.sh
-  cat > /etc/systemd/system/{$syncUnit}.service <<'EOF_SS'
+  curl -fsSL --max-time 20 "{$nodeSyncUrl}" | sha256sum | awk '{print \$1}' > "{$hashFile}" || true
+  if [ "\$INIT_SYS" = "systemd" ]; then
+    cat > /etc/systemd/system/{$syncUnit}.service <<'EOF_SS'
 [Unit]
 Description=Onenew Node {$nid} Auto-Sync
 After=network-online.target
@@ -1247,7 +1250,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=/usr/local/bin/{$syncUnit}.sh
 EOF_SS
-  cat > /etc/systemd/system/{$syncUnit}.timer <<'EOF_ST'
+    cat > /etc/systemd/system/{$syncUnit}.timer <<'EOF_ST'
 [Unit]
 Description=Onenew Node {$nid} 1-minute Auto-Sync Timer
 
@@ -1259,9 +1262,16 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 EOF_ST
-  curl -fsSL --max-time 20 "{$nodeSyncUrl}" | sha256sum | awk '{print \$1}' > "{$hashFile}" || true
-  systemctl daemon-reload
-  systemctl enable --now {$syncUnit}.timer
+    systemctl daemon-reload
+    systemctl enable --now {$syncUnit}.timer
+  else
+    mkdir -p /etc/crontabs
+    touch /etc/crontabs/root
+    sed -i '/{$syncUnit}.sh/d' /etc/crontabs/root
+    echo "* * * * * /usr/local/bin/{$syncUnit}.sh >/dev/null 2>&1" >> /etc/crontabs/root
+    rc-update add crond default >/dev/null 2>&1 || true
+    rc-service crond restart >/dev/null 2>&1 || rc-service crond start >/dev/null 2>&1 || true
+  fi
 fi
 SBLK;
 
@@ -1285,6 +1295,13 @@ SBLK;
             $hopFlag = trim((string) ($eff->hop_interval ?? ''));
             $nftTable = "tsubasa_landing_node_{$nid}";
             $nodeUnit = "tsubasa-node-{$nid}.service";
+            $rcNodeUnit = "tsubasa-node-{$nid}";
+            $rcLandingUnit = "tsubasa-landing-node-{$nid}";
+            $tsVer = self::DEFAULT_TSUBASA_VERSION;
+            $peersUrl = rtrim($panelUrl, '/')
+                . '/api/onenew/yamabiko/server/' . (int) $server->id
+                . '/peers.toml?token=' . rawurlencode((string) $server->sync_token);
+            $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml";
 
             $landingBlock = '';
             if ($landingCfg !== null) {
@@ -1309,7 +1326,9 @@ cat > {$landingJsonPath} <<'EOF_L'
 {$landingJson}
 EOF_L
 chmod 600 {$landingJsonPath}
-cat > /etc/systemd/system/{$landingUnit} <<'EOF_U'
+NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
+if [ "\$INIT_SYS" = "systemd" ]; then
+  cat > /etc/systemd/system/{$landingUnit} <<EOF_U
 [Unit]
 Description=Onenew Yamabiko Node {$nid} Landing Forwarder (sing-box)
 After=network-online.target {$nodeUnit}
@@ -1318,7 +1337,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/sing-box-ymbk run -c {$landingJsonPath}
-ExecStartPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
+ExecStartPost=/bin/sh -c '\${NFT_APPLY}'
 ExecStopPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true'
 Restart=always
 RestartSec=3
@@ -1326,32 +1345,84 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF_U
-systemctl daemon-reload
-systemctl enable --now {$landingUnit}
-systemctl restart {$landingUnit}
-echo "[landing] {$landingUnit} active on :{$redirPort} for {$tunName}."
+  systemctl daemon-reload
+  systemctl enable --now {$landingUnit}
+  systemctl restart {$landingUnit}
+else
+  cat > /etc/init.d/{$rcLandingUnit} <<EOF_RC_L
+#!/sbin/openrc-run
+name="{$rcLandingUnit}"
+command="/usr/local/bin/sing-box-ymbk"
+command_args="run -c {$landingJsonPath}"
+command_background="yes"
+pidfile="/run/\${RC_SVCNAME}.pid"
+output_log="/var/log/{$rcLandingUnit}.log"
+error_log="/var/log/{$rcLandingUnit}.log"
+depend() { need net; after {$rcNodeUnit}; }
+start_post() { /bin/sh -c '\${NFT_APPLY}'; }
+stop_post() { nft delete table inet {$nftTable} 2>/dev/null || true; }
+EOF_RC_L
+  chmod +x /etc/init.d/{$rcLandingUnit}
+  rc-update add {$rcLandingUnit} default >/dev/null 2>&1 || true
+  rc-service {$rcLandingUnit} restart
+fi
+echo "[landing] {$rcLandingUnit} active on :{$redirPort} for {$tunName}."
 LBLK;
             } else {
                 $landingBlock = <<<LBLK
-systemctl disable --now {$landingUnit} 2>/dev/null || true
+if [ "\$INIT_SYS" = "systemd" ]; then
+  systemctl disable --now {$landingUnit} 2>/dev/null || true
+  rm -f /etc/systemd/system/{$landingUnit}
+  systemctl daemon-reload
+else
+  rc-service {$rcLandingUnit} stop 2>/dev/null || true
+  rc-update del {$rcLandingUnit} default 2>/dev/null || true
+  rm -f /etc/init.d/{$rcLandingUnit}
+fi
 nft delete table inet {$nftTable} 2>/dev/null || true
-rm -f /etc/systemd/system/{$landingUnit} {$landingJsonPath}
-systemctl daemon-reload
+rm -f {$landingJsonPath}
 echo "[landing] Node {$nid} set to DIRECT ({$tunName})."
 LBLK;
             }
 
-            $baseInstall = self::renderServerInstallCommand($eff, $panelUrl);
             return <<<BASH
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "\$(id -u)" -ne 0 ]; then echo "ERROR: Please run as root." >&2; exit 1; fi
-if [ ! -x /usr/local/bin/tsubasa-tun ] || [ ! -f /etc/tsubasa/peers.toml ]; then
-  echo "[1/2] Installing base tsubasa-tun..."
-  {$baseInstall}
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  INIT_SYS=systemd
+elif command -v rc-service >/dev/null 2>&1 && [ -d /etc/init.d ]; then
+  INIT_SYS=openrc
+else
+  echo "ERROR: Unsupported init system (need systemd or OpenRC)." >&2
+  exit 1
 fi
-echo "[2/2] Configuring isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr})..."
-cat > /etc/systemd/system/{$nodeUnit} <<'EOF_N'
+echo "Detected init system: \$INIT_SYS"
+if [ ! -x /usr/local/bin/tsubasa-tun ]; then
+  echo "[1/3] Downloading tsubasa-tun {$tsVer}..."
+  ARCH=\$(uname -m)
+  case "\$ARCH" in
+    x86_64|amd64) T_ARCH=amd64 ;;
+    aarch64|arm64) T_ARCH=arm64 ;;
+    *) echo "ERROR: Unsupported arch: \$ARCH" >&2; exit 1 ;;
+  esac
+  TS_VER=\$(echo "{$tsVer}" | sed 's/^v//')
+  TMP_TS=\$(mktemp -d)
+  curl -fSL "https://github.com/AFK-in-RL/yamabiko/releases/download/{$tsVer}/tsubasa-\${TS_VER}-linux-\${T_ARCH}.tar.gz" -o "\$TMP_TS/ts.tar.gz"
+  tar -xzf "\$TMP_TS/ts.tar.gz" -C "\$TMP_TS"
+  BIN_TS=\$(find "\$TMP_TS" -type f -name 'tsubasa-tun*' | head -n1 || true)
+  [ -n "\$BIN_TS" ] || { echo "ERROR: tsubasa-tun binary not found" >&2; exit 1; }
+  install -m 0755 "\$BIN_TS" /usr/local/bin/tsubasa-tun
+  rm -rf "\$TMP_TS"
+fi
+mkdir -p /etc/tsubasa
+chmod 700 /etc/tsubasa
+echo "[2/3] Syncing /etc/tsubasa/peers.toml..."
+curl -fsSL --max-time 20 "{$peersUrl}" -o /etc/tsubasa/peers.toml
+chmod 600 /etc/tsubasa/peers.toml
+echo "[3/3] Starting isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr})..."
+if [ "\$INIT_SYS" = "systemd" ]; then
+  cat > /etc/systemd/system/{$nodeUnit} <<'EOF_N'
 [Unit]
 Description=Tsubasa VPN Node {$nid} ({$tunName})
 After=network-online.target
@@ -1359,24 +1430,43 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/tsubasa-tun -mode server -listen "{$listenSpec}" -tun "{$tunName}" -tun-addr "{$tunAddr}" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml
+ExecStart=/usr/local/bin/tsubasa-tun {$nodeArgs}
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 EOF_N
-systemctl daemon-reload
-systemctl enable --now {$nodeUnit}
-systemctl restart {$nodeUnit}
+  systemctl daemon-reload
+  systemctl enable --now {$nodeUnit}
+  systemctl restart {$nodeUnit}
+else
+  cat > /etc/init.d/{$rcNodeUnit} <<'EOF_RC_N'
+#!/sbin/openrc-run
+name="{$rcNodeUnit}"
+description="Tsubasa VPN Node {$nid} ({$tunName})"
+command="/usr/local/bin/tsubasa-tun"
+command_args='{$nodeArgs}'
+command_background="yes"
+pidfile="/run/\${RC_SVCNAME}.pid"
+output_log="/var/log/{$rcNodeUnit}.log"
+error_log="/var/log/{$rcNodeUnit}.log"
+depend() { need net; after firewall; }
+EOF_RC_N
+  chmod +x /etc/init.d/{$rcNodeUnit}
+  rc-update add {$rcNodeUnit} default >/dev/null 2>&1 || true
+  rc-service {$rcNodeUnit} restart
+fi
 {$landingBlock}
 {$vpsSyncBlock}
-echo "Done! {$nodeUnit} ({$tunName}, {$tunAddr}) ready (auto-sync every 1m)."
+echo "Done! {$rcNodeUnit} ({$tunName}, {$tunAddr}) ready on \$INIT_SYS (auto-sync every 1m)."
 BASH;
         }
 
         $port = max(1, min(65535, (int) $node->port));
         $unit = "kcp-over-tcp-node-{$nid}.service";
+        $rcUnit = "kcp-over-tcp-node-{$nid}";
+        $rcLandingUnit = "tsubasa-landing-node-{$nid}";
         $cfgFile = "/etc/kcp-over-tcp/node-{$nid}.yaml";
         $nftTable = "kcp_landing_node_{$nid}";
         $baseHost = trim((string) ($eff->kcp_ipv4 ?? ''));
@@ -1452,6 +1542,23 @@ if [ "\$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  INIT_SYS=systemd
+elif command -v rc-service >/dev/null 2>&1 && [ -d /etc/init.d ]; then
+  INIT_SYS=openrc
+else
+  echo "ERROR: Unsupported init system (need systemd or OpenRC)." >&2
+  exit 1
+fi
+echo "Detected init system: \$INIT_SYS"
+
+if command -v apk >/dev/null 2>&1; then
+  apk add --no-cache gcompat libpcap >/dev/null 2>&1 || true
+  if [ ! -e /usr/lib/libpcap.so.0.8 ] && [ -e /usr/lib/libpcap.so.1 ]; then
+    ln -sf /usr/lib/libpcap.so.1 /usr/lib/libpcap.so.0.8
+  fi
+fi
+
 ARCH=\$(uname -m)
 case "\$ARCH" in
   x86_64|amd64) KCP_URL="{$kcpAmd64Url}" ;;
@@ -1480,14 +1587,22 @@ if [ -z "\$LISTEN_HOST" ]; then
   LISTEN_HOST=\$(curl -4 -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo "0.0.0.0")
 fi
 
-echo "[2/3] Writing {$cfgFile} (port {$port})..."
+LISTEN_ADDR="\${LISTEN_HOST}:{$port}"
+case "\$LISTEN_HOST" in
+  *:*)
+    LISTEN_ADDR="[\${LISTEN_HOST}]:{$port}"
+    echo "WARN: kcp-over-tcp v1 requires an IPv4 listen_addr (NAT IPv4 port forward); IPv6 '\$LISTEN_HOST' is not supported by v1." >&2
+    ;;
+esac
+
+echo "[2/3] Writing {$cfgFile} (listen \$LISTEN_ADDR)..."
 mkdir -p /etc/kcp-over-tcp
 chmod 700 /etc/kcp-over-tcp
 cat > {$cfgFile} <<EOF
 mode: server
 psk: "{$psk}"
 cipher: aes-256-gcm
-listen_addr: "\${LISTEN_HOST}:{$port}"
+listen_addr: "\${LISTEN_ADDR}"
 verify_checksum: true
 keepalive_interval: 20s
 conn_num: 3
@@ -1512,8 +1627,9 @@ kcp:
 EOF
 chmod 600 {$cfgFile}
 
-echo "[3/3] Starting {$unit}..."
-cat > /etc/systemd/system/{$unit} <<'EOF'
+echo "[3/3] Starting {$rcUnit} on \$INIT_SYS..."
+if [ "\$INIT_SYS" = "systemd" ]; then
+  cat > /etc/systemd/system/{$unit} <<'EOF'
 [Unit]
 Description=KCP-over-FakeTCP Server (Node {$nid} / Port {$port})
 After=network-online.target
@@ -1529,14 +1645,29 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
-
-systemctl daemon-reload
-systemctl enable --now {$unit}
-systemctl restart {$unit}
+  systemctl daemon-reload
+  systemctl enable --now {$unit}
+  systemctl restart {$unit}
+else
+  cat > /etc/init.d/{$rcUnit} <<'EOF_RC_K'
+#!/sbin/openrc-run
+name="{$rcUnit}"
+description="KCP-over-FakeTCP Server (Node {$nid} / Port {$port})"
+command="/usr/local/bin/kcp-over-tcp"
+command_args="server -c {$cfgFile} --auto-firewall --firewall-backend nftables --stats-interval 60s"
+command_background="yes"
+pidfile="/run/\${RC_SVCNAME}.pid"
+output_log="/var/log/{$rcUnit}.log"
+error_log="/var/log/{$rcUnit}.log"
+depend() { need net; after firewall; }
+EOF_RC_K
+  chmod +x /etc/init.d/{$rcUnit}
+  rc-update add {$rcUnit} default >/dev/null 2>&1 || true
+  rc-service {$rcUnit} restart
+fi
 {$kcpLandingBlock}
 {$vpsSyncBlock}
-systemctl --no-pager --full status {$unit} | head -n 10 || true
-echo "Done! {$unit} listening on \${LISTEN_HOST}:{$port} (auto-sync every 1m)."
+echo "Done! {$rcUnit} listening on \${LISTEN_ADDR} via \$INIT_SYS (auto-sync every 1m)."
 BASH;
     }
 
