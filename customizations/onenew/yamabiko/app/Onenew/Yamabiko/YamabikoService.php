@@ -1937,9 +1937,29 @@ foreach (\$n in \$nodes) {
     Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300
     Start-ScheduledTask -TaskName \$taskName
+    Set-Content -Path (Join-Path \$dir "fail.count") -Value "0" -Encoding ASCII -NoNewline
     Log-Msg "[✓] 已安装/更新: \$(\$n.name) (127.0.0.1:\$port) -> \$(\$n.socks_link)"
   } else {
-    Log-Msg "[=] 配置未变化，保持运行: \$(\$n.name) (127.0.0.1:\$port)"
+    \$failFile = Join-Path \$dir "fail.count"
+    \$code = (& curl.exe -s -o NUL --proxy "socks5h://127.0.0.1:\$port" --max-time 4 -w "%{http_code}" "http://www.gstatic.com/generate_204" 2>\$null)
+    if (\$code -eq "204" -or \$code -eq "200") {
+      if (Test-Path \$failFile) { Set-Content -Path \$failFile -Value "0" -Encoding ASCII -NoNewline }
+      Log-Msg "[=] 配置未变化，保持运行: \$(\$n.name) (127.0.0.1:\$port)"
+    } else {
+      \$fails = 0
+      if (Test-Path \$failFile) { [int]::TryParse((Get-Content -Path \$failFile -Raw -ErrorAction SilentlyContinue).Trim(), [ref]\$fails) | Out-Null }
+      \$fails++
+      if (\$fails -ge 2) {
+        Get-Process kcp-over-tcp -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+        Start-ScheduledTask -TaskName \$taskName
+        Set-Content -Path \$failFile -Value "0" -Encoding ASCII -NoNewline
+        Log-Msg "[HEAL] 连续 \$fails 次探活失败 (HTTP=\$code)，已自动重启: \$(\$n.name) (127.0.0.1:\$port)"
+      } else {
+        Set-Content -Path \$failFile -Value ([string]\$fails) -Encoding ASCII -NoNewline
+        Log-Msg "[WARN] 探活失败 (\$fails/2, HTTP=\$code): \$(\$n.name) (127.0.0.1:\$port)"
+      }
+    }
   }
 }
 
