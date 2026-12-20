@@ -1280,8 +1280,8 @@ SBLK;
             } elseif ($lookMode === 'obfs') {
                 $lookFlags = ' -obfs';
             }
-            $streamsFlag = ((bool) ($eff->streams_tcp ?? false)) ? ' -streams=tcp' : '';
-            $tcpFlag = !empty($eff->tcp_listen_port) ? (' -tcp :' . (int) $eff->tcp_listen_port) : '';
+            $streamsFlag = ((bool) ($eff->streams_tcp ?? false)) ? ' -streams' : '';
+            $tcpFlag = !empty($eff->tcp_listen_port) ? (' -tcp-listen :' . (int) $eff->tcp_listen_port) : '';
             $hopFlag = trim((string) ($eff->hop_interval ?? ''));
             $nftTable = "tsubasa_landing_node_{$nid}";
             $nodeUnit = "tsubasa-node-{$nid}.service";
