@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v1.0.0-rc.3';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v1.0.0-rc.3/yamabiko-1.0.0-rc.3-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v300.07';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v300.07/yamabiko-300.07-windows-amd64.zip';
     public const DEFAULT_KCP_VERSION = 'v1.4.0';
     public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-amd64.tar.gz';
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
@@ -814,6 +814,12 @@ PS;
     public static function renderKcpClientYaml(object $server): string
     {
         $host = self::kcpListenHost($server);
+        if (!filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $host !== '') {
+            $resolved = @gethostbyname($host);
+            if ($resolved !== $host && filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                $host = $resolved;
+            }
+        }
         $port = self::kcpPort($server);
         $psk = self::escapeTomlString(self::kcpPsk($server));
         $sni = self::escapeTomlString(trim((string) ($server->kcp_sni ?? '')) ?: 'www.microsoft.com');
@@ -1058,7 +1064,11 @@ PS;
         $eff = clone $server;
         $port = max(1, min(65535, (int) ($node->port ?? 1083)));
         if ((string) $node->channel === 'kcp') {
-            $eff->kcp_port = $port;
+            $publicPort = (property_exists($node, 'kcp_public_port') && !empty($node->kcp_public_port))
+                ? max(1, min(65535, (int) $node->kcp_public_port))
+                : $port;
+            $eff->kcp_port = $publicPort;
+            $eff->kcp_listen_port = $publicPort;
             $eff->kcp_local_port = $port;
             if (!empty($node->kcp_ipv4)) {
                 $eff->kcp_ipv4 = (string) $node->kcp_ipv4;
@@ -1398,7 +1408,12 @@ else
   exit 1
 fi
 echo "Detected init system: \$INIT_SYS"
-if [ ! -x /usr/local/bin/tsubasa-tun ]; then
+if [ ! -e /dev/net/tun ]; then
+  echo "ERROR: /dev/net/tun not found! This VPS/LXC container does not have TUN/TAP enabled. Yamabiko (tsubasa-tun) requires /dev/net/tun — please enable TUN/TAP in your provider panel or switch this node to kcp-over-tcp." >&2
+  exit 1
+fi
+CUR_TS_VER=\$(cat /etc/tsubasa/.version 2>/dev/null || echo "")
+if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
   echo "[1/3] Downloading tsubasa-tun {$tsVer}..."
   ARCH=\$(uname -m)
   case "\$ARCH" in
@@ -1408,11 +1423,13 @@ if [ ! -x /usr/local/bin/tsubasa-tun ]; then
   esac
   TS_VER=\$(echo "{$tsVer}" | sed 's/^v//')
   TMP_TS=\$(mktemp -d)
-  curl -fSL "https://github.com/AFK-in-RL/yamabiko/releases/download/{$tsVer}/tsubasa-\${TS_VER}-linux-\${T_ARCH}.tar.gz" -o "\$TMP_TS/ts.tar.gz"
+  curl -fSL "https://github.com/AFK-in-RL/tsubasa/releases/download/{$tsVer}/tsubasa-\${TS_VER}-linux-\${T_ARCH}.tar.gz" -o "\$TMP_TS/ts.tar.gz"
   tar -xzf "\$TMP_TS/ts.tar.gz" -C "\$TMP_TS"
-  BIN_TS=\$(find "\$TMP_TS" -type f -name 'tsubasa-tun*' | head -n1 || true)
+  BIN_TS=\$(find "\$TMP_TS" -type f -name 'tsubasa-tun' | head -n1 || true)
   [ -n "\$BIN_TS" ] || { echo "ERROR: tsubasa-tun binary not found" >&2; exit 1; }
   install -m 0755 "\$BIN_TS" /usr/local/bin/tsubasa-tun
+  mkdir -p /etc/tsubasa
+  echo "{$tsVer}" > /etc/tsubasa/.version
   rm -rf "\$TMP_TS"
 fi
 mkdir -p /etc/tsubasa
@@ -1463,7 +1480,7 @@ echo "Done! {$rcNodeUnit} ({$tunName}, {$tunAddr}) ready on \$INIT_SYS (auto-syn
 BASH;
         }
 
-        $port = max(1, min(65535, (int) $node->port));
+        $port = max(1, min(65535, (int) ($eff->kcp_listen_port ?? $eff->kcp_port ?? $node->port)));
         $unit = "kcp-over-tcp-node-{$nid}.service";
         $rcUnit = "kcp-over-tcp-node-{$nid}";
         $rcLandingUnit = "tsubasa-landing-node-{$nid}";
@@ -1501,7 +1518,8 @@ cat > {$landingJsonPath} <<'EOF_KL'
 {$landingJson}
 EOF_KL
 chmod 600 {$landingJsonPath}
-cat > /etc/systemd/system/{$landingUnit} <<'EOF_KU'
+if [ "\$INIT_SYS" = "systemd" ]; then
+  cat > /etc/systemd/system/{$landingUnit} <<'EOF_KU'
 [Unit]
 Description=Onenew KCP Node {$nid} Landing Forwarder (sing-box)
 After=network-online.target {$unit}
@@ -1518,17 +1536,27 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF_KU
-systemctl daemon-reload
-systemctl enable --now {$landingUnit}
-systemctl restart {$landingUnit}
-echo "[landing] {$landingUnit} active on :{$redirPort} for {$unit}."
+  systemctl daemon-reload
+  systemctl enable --now {$landingUnit}
+  systemctl restart {$landingUnit}
+  echo "[landing] {$landingUnit} active on :{$redirPort} for {$unit}."
+else
+  echo "[landing] WARN: KCP-TCP per-node landing forwarder requires systemd cgroupv2; skipping on \$INIT_SYS." >&2
+fi
 KBLK;
         } else {
             $kcpLandingBlock = <<<KBLK
-systemctl disable --now {$landingUnit} 2>/dev/null || true
+if [ "\$INIT_SYS" = "systemd" ]; then
+  systemctl disable --now {$landingUnit} 2>/dev/null || true
+  rm -f /etc/systemd/system/{$landingUnit}
+  systemctl daemon-reload
+else
+  rc-service {$rcLandingUnit} stop 2>/dev/null || true
+  rc-update del {$rcLandingUnit} default 2>/dev/null || true
+  rm -f /etc/init.d/{$rcLandingUnit}
+fi
 nft delete table inet {$nftTable} 2>/dev/null || true
-rm -f /etc/systemd/system/{$landingUnit} {$landingJsonPath}
-systemctl daemon-reload
+rm -f {$landingJsonPath}
 echo "[landing] Node {$nid} set to DIRECT."
 KBLK;
         }
@@ -1553,7 +1581,7 @@ fi
 echo "Detected init system: \$INIT_SYS"
 
 if command -v apk >/dev/null 2>&1; then
-  apk add --no-cache gcompat libpcap >/dev/null 2>&1 || true
+  apk add --no-cache gcompat libpcap nftables >/dev/null 2>&1 || true
   if [ ! -e /usr/lib/libpcap.so.0.8 ] && [ -e /usr/lib/libpcap.so.1 ]; then
     ln -sf /usr/lib/libpcap.so.1 /usr/lib/libpcap.so.0.8
   fi
@@ -1580,7 +1608,11 @@ else
 fi
 
 LISTEN_HOST="{$baseHost}"
-if [ -z "\$LISTEN_HOST" ]; then
+# kcp-over-tcp v1 requires a literal IPv4 address in listen_addr; domains/IPv6 must fall back to local IPv4.
+if ! printf '%s' "\$LISTEN_HOST" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+  if [ -n "\$LISTEN_HOST" ]; then
+    echo "[info] listen_host '\$LISTEN_HOST' is not an IPv4 literal; auto-detecting local IPv4..."
+  fi
   LISTEN_HOST=\$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(\$i=="src") print \$(i+1)}' | head -n1 || true)
 fi
 if [ -z "\$LISTEN_HOST" ]; then
@@ -1588,12 +1620,6 @@ if [ -z "\$LISTEN_HOST" ]; then
 fi
 
 LISTEN_ADDR="\${LISTEN_HOST}:{$port}"
-case "\$LISTEN_HOST" in
-  *:*)
-    LISTEN_ADDR="[\${LISTEN_HOST}]:{$port}"
-    echo "WARN: kcp-over-tcp v1 requires an IPv4 listen_addr (NAT IPv4 port forward); IPv6 '\$LISTEN_HOST' is not supported by v1." >&2
-    ;;
-esac
 
 echo "[2/3] Writing {$cfgFile} (listen \$LISTEN_ADDR)..."
 mkdir -p /etc/kcp-over-tcp

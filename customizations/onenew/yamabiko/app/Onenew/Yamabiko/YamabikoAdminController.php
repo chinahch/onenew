@@ -94,6 +94,7 @@ class YamabikoAdminController extends Controller
                     'group_ids' => YamabikoService::parseGroupIds($n->group_ids ?? null),
                     'host' => (string) $n->host,
                     'port' => (int) $n->port,
+                    'kcp_public_port' => isset($n->kcp_public_port) && $n->kcp_public_port !== null ? (int) $n->kcp_public_port : null,
                     'kcp_ipv4' => (string) ($n->kcp_ipv4 ?? ($srv['kcp_ipv4'] ?? '')),
                     'kcp_sni' => (string) ($n->kcp_sni ?? ($srv['kcp_sni'] ?? 'www.microsoft.com')),
                     'kcp_bandwidth_mbps' => (int) ($n->kcp_bandwidth_mbps ?? ($srv['kcp_bandwidth_mbps'] ?? 250)),
@@ -229,8 +230,8 @@ class YamabikoAdminController extends Controller
             'kcp_ipv4' => trim((string) ($data['kcp_ipv4'] ?? '')) ?: null,
             'kcp_sni' => trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com',
             'kcp_local_port' => isset($data['kcp_local_port']) && (int) $data['kcp_local_port'] > 0 ? (int) $data['kcp_local_port'] : 1083,
-            'kcp_bandwidth_mbps' => isset($data['kcp_bandwidth_mbps']) && (int) $data['kcp_bandwidth_mbps'] > 0 ? (int) $data['kcp_bandwidth_mbps'] : 250,
-            'kcp_auto_fec' => array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : false,
+            'kcp_bandwidth_mbps' => isset($data['kcp_bandwidth_mbps']) && (int) $data['kcp_bandwidth_mbps'] > 0 ? (int) $data['kcp_bandwidth_mbps'] : 60,
+            'kcp_auto_fec' => array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : true,
             'landing_enabled' => !empty($data['landing_enabled']) && !empty($data['landing_id']),
             'landing_id' => (!empty($data['landing_enabled']) && !empty($data['landing_id'])) ? (int) $data['landing_id'] : null,
             'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
@@ -458,6 +459,7 @@ class YamabikoAdminController extends Controller
             'group_ids.*' => 'integer|min:1',
             'host' => 'required|string|max:255',
             'port' => 'required|integer|min:1|max:65535',
+            'kcp_public_port' => 'nullable|integer|min:1|max:65535',
             'kcp_ipv4' => 'nullable|string|max:64',
             'kcp_sni' => 'nullable|string|max:255',
             'kcp_bandwidth_mbps' => 'nullable|integer|min:1|max:10000',
@@ -502,10 +504,13 @@ class YamabikoAdminController extends Controller
         ];
 
         if ($channel === 'kcp') {
+            $pubPort = !empty($data['kcp_public_port']) ? (int) $data['kcp_public_port'] : null;
+            $payload['kcp_public_port'] = $pubPort;
+            $payload['kcp_listen_port'] = null;
             $payload['kcp_ipv4'] = trim((string) ($data['kcp_ipv4'] ?? '')) ?: null;
             $payload['kcp_sni'] = trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com';
-            $payload['kcp_bandwidth_mbps'] = !empty($data['kcp_bandwidth_mbps']) ? (int) $data['kcp_bandwidth_mbps'] : 250;
-            $payload['kcp_auto_fec'] = array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : false;
+            $payload['kcp_bandwidth_mbps'] = !empty($data['kcp_bandwidth_mbps']) ? (int) $data['kcp_bandwidth_mbps'] : 60;
+            $payload['kcp_auto_fec'] = array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : true;
             $payload['kcp_auto_tune'] = array_key_exists('kcp_auto_tune', $data) ? (bool) $data['kcp_auto_tune'] : false;
             $payload['kcp_brutal_max_loss'] = isset($data['kcp_brutal_max_loss']) ? round((float) $data['kcp_brutal_max_loss'], 2) : 0.25;
         } else {

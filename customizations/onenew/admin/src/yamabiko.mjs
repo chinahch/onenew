@@ -181,8 +181,8 @@ const emptyServer = () => ({
   kcp_ipv4: '',
   kcp_sni: 'www.microsoft.com',
   kcp_local_port: 1083,
-  kcp_bandwidth_mbps: 250,
-  kcp_auto_fec: false,
+  kcp_bandwidth_mbps: 60,
+  kcp_auto_fec: true,
   kcp_auto_tune: false,
   kcp_brutal_max_loss: 0.25,
   landing_enabled: false,
@@ -191,18 +191,26 @@ const emptyServer = () => ({
   remarks: '',
 });
 
-const emptyNode = (serverId, channel = 'yamabiko') => ({
+const nextAvailablePort = (nodes) => {
+  const used = new Set((nodes || []).map(n => Number(n.port)).filter(p => p > 0 && p < 65536));
+  let p = 1083;
+  while (used.has(p) && p < 65535) p += 1;
+  return p;
+};
+
+const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   id: null,
   name: '',
   channel,
   server_id: serverId || '',
   group_ids: [],
   host: '127.0.0.1',
-  port: channel === 'kcp' ? 1083 : 1084,
+  port: port || 1083,
+  kcp_public_port: '',
   kcp_ipv4: '',
   kcp_sni: 'www.microsoft.com',
-  kcp_bandwidth_mbps: 250,
-  kcp_auto_fec: false,
+  kcp_bandwidth_mbps: 60,
+  kcp_auto_fec: true,
   kcp_auto_tune: false,
   kcp_brutal_max_loss: 0.25,
   udp_port_start: 15300,
@@ -405,6 +413,7 @@ export function YamabikoPage({ react: React, get, post }) {
       const payload = nodeModal.channel === 'kcp'
         ? {
             ...base,
+            kcp_public_port: nodeModal.kcp_public_port ? Number(nodeModal.kcp_public_port) : null,
             kcp_ipv4: (nodeModal.kcp_ipv4 || '').trim(),
             kcp_sni: (nodeModal.kcp_sni || '').trim() || 'www.microsoft.com',
             kcp_bandwidth_mbps: Number(nodeModal.kcp_bandwidth_mbps || 250),
@@ -582,6 +591,13 @@ export function YamabikoPage({ react: React, get, post }) {
         h('p', { className: 'onenew-ymbk-sub' }, '自用 Tsubasa / Yamabiko 多用户到期同步管理，独立于普通机场订阅。')
       ),
       h('div', { className: 'onenew-ymbk-actions' },
+        h('a', {
+          href: 'https://github.com/chinahch/onenew/releases/download/yamabiko-client-v1.0.0/YamabikoClient.exe',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          className: 'onenew-ymbk-btn',
+          style: { textDecoration: 'none' },
+        }, '下载客户端'),
         h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setShowSettings(v => !v) }, '客户端直链设置'),
         h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: load, disabled: loading }, '刷新'),
         h('button', { type: 'button', className: 'onenew-ymbk-btn primary', onClick: () => setServerModal(emptyServer()) }, '新建节点')
@@ -645,7 +661,7 @@ export function YamabikoPage({ react: React, get, post }) {
           type: 'button',
           className: 'onenew-ymbk-btn primary',
           disabled: !(data.servers || []).length,
-          onClick: () => setNodeModal(emptyNode(selectedServerId || data.servers?.[0]?.id || '', 'yamabiko')),
+          onClick: () => setNodeModal(emptyNode(selectedServerId || data.servers?.[0]?.id || '', 'yamabiko', nextAvailablePort(allNodes))),
         }, '新建 SOCKS 节点')
       ),
       !allNodes.length
@@ -724,12 +740,12 @@ export function YamabikoPage({ react: React, get, post }) {
           h('label', { className: 'onenew-ymbk-field' }, '节点名称',
             h('input', { required: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '家人云 / 家人云-KCP' })),
           h('label', { className: 'onenew-ymbk-field' }, '通道类型',
-            h('select', { value: nodeModal.channel, onChange: e => setNodeModal({ ...nodeModal, channel: e.target.value, port: nodeModal.id ? nodeModal.port : (e.target.value === 'kcp' ? 1083 : 1084) }) },
+            h('select', { value: nodeModal.channel, onChange: e => setNodeModal({ ...nodeModal, channel: e.target.value }) },
               h('option', { value: 'yamabiko' }, 'Yamabiko (UDP 多路径)'),
               h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP)'))),
           h('label', { className: 'onenew-ymbk-field' }, '节点地址',
             h('input', { required: true, value: nodeModal.host, onChange: e => setNodeModal({ ...nodeModal, host: e.target.value }), placeholder: '127.0.0.1' })),
-          h('label', { className: 'onenew-ymbk-field' }, nodeModal.channel === 'kcp' ? '端口（服务端监听 = 本地 SOCKS）' : '本地 SOCKS 端口',
+          h('label', { className: 'onenew-ymbk-field' }, '本地 SOCKS 端口',
             h('input', { required: true, type: 'number', min: 1, max: 65535, value: nodeModal.port, onChange: e => setNodeModal({ ...nodeModal, port: e.target.value }) })),
           h('label', { className: 'onenew-ymbk-field' }, '绑定服务器（已安装 Yamabiko + kcp-over-tcp）',
             h('select', { required: true, value: nodeModal.server_id, onChange: e => setNodeModal({ ...nodeModal, server_id: Number(e.target.value) }) },
@@ -749,8 +765,10 @@ export function YamabikoPage({ react: React, get, post }) {
         ),
         nodeModal.channel === 'kcp'
           ? h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
-              h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端与 SOCKS 统一端口 :${nodeModal.port || 1083}）`),
+              h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端 :${nodeModal.kcp_public_port || nodeModal.port || 1083} / 本地 SOCKS :${nodeModal.port || 1083}）`),
               h('div', { className: 'onenew-ymbk-grid' },
+                h('label', { className: 'onenew-ymbk-field' }, '服务端监听端口（公网 / NAT 端口）',
+                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.kcp_public_port ?? '', onChange: e => setNodeModal({ ...nodeModal, kcp_public_port: e.target.value }), placeholder: `留空同本地 SOCKS (${nodeModal.port || 1083})` })),
                 h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 伪装 SNI',
                   h('input', { value: nodeModal.kcp_sni || '', onChange: e => setNodeModal({ ...nodeModal, kcp_sni: e.target.value }), placeholder: 'www.microsoft.com' })),
                 h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 带宽上限 (Mbps)',
