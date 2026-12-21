@@ -755,8 +755,8 @@ export function YamabikoPage({ react: React, get, post }) {
             h('input', { required: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '家人云 / 家人云-KCP' })),
           h('label', { className: 'onenew-ymbk-field' }, '通道类型',
             h('select', { value: nodeModal.channel, onChange: e => setNodeModal({ ...nodeModal, channel: e.target.value }) },
-              h('option', { value: 'yamabiko' }, 'Yamabiko (UDP 多路径)'),
-              h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP)'))),
+              h('option', { value: 'yamabiko' }, 'Yamabiko (UDP 多路径 · 支持 IPv4/IPv6)'),
+              h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP · 仅支持 IPv4)'))),
           h('label', { className: 'onenew-ymbk-field' }, '节点地址',
             h('input', { required: true, value: nodeModal.host, onChange: e => setNodeModal({ ...nodeModal, host: e.target.value }), placeholder: '127.0.0.1' })),
           h('label', { className: 'onenew-ymbk-field' }, '本地 SOCKS 端口',
@@ -779,6 +779,13 @@ export function YamabikoPage({ react: React, get, post }) {
         ),
         nodeModal.channel === 'kcp'
           ? h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+              (() => {
+                const srv = (data.servers || []).find(s => Number(s.id) === Number(nodeModal.server_id));
+                const effHost = (nodeModal.kcp_ipv4 || srv?.host || '').trim();
+                const isV6 = effHost.includes(':') && !effHost.includes('.');
+                return isV6 ? h('div', { style: { background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', borderRadius: '6px', padding: '8px 10px', fontSize: '12px', marginBottom: '8px' } },
+                  `⚠️ kcp-over-tcp 仅支持 IPv4，不支持纯 IPv6（${effHost}）。请改选「Yamabiko」，或在下方「KCP-TCP IPv4」填写该服务器的公网 IPv4。`) : null;
+              })(),
               h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端 :${nodeModal.kcp_public_port || nodeModal.port || 1083} / 本地 SOCKS :${nodeModal.port || 1083}）`),
               h('div', { className: 'onenew-ymbk-grid' },
                 h('label', { className: 'onenew-ymbk-field' }, '服务端监听端口（公网 / NAT 端口）',
