@@ -1053,7 +1053,7 @@ PS;
             return <<<KCP
 kcp:
   mode: fast3
-  mtu: 1350
+  mtu: 1280
   sndwnd: 4096
   rcvwnd: 4096
   data_shards: 10
@@ -1067,7 +1067,7 @@ KCP;
         return <<<KCP
 kcp:
   mode: brutal
-  mtu: 1350
+  mtu: 1280
   sndwnd: 4096
   rcvwnd: 4096
   data_shards: 10
