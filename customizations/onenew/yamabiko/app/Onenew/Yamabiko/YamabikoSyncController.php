@@ -355,6 +355,7 @@ class YamabikoSyncController extends Controller
                 'Cache-Control' => 'no-store',
             ]);
         }
+        DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update(['last_sync_at' => time()]);
         $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
         $nodes = YamabikoService::buildServerSyncManifest($server, $panelUrl);
         if ((string) $request->query('format', '') === 'txt') {
@@ -389,6 +390,7 @@ class YamabikoSyncController extends Controller
                 'Cache-Control' => 'no-store',
             ]);
         }
+        DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update(['last_sync_at' => time()]);
         $users = YamabikoService::buildNodeMeterUsers($node);
         return response(json_encode(['ok' => true, 'users' => $users], JSON_UNESCAPED_SLASHES), 200, [
             'Content-Type' => 'application/json; charset=UTF-8',
@@ -410,6 +412,7 @@ class YamabikoSyncController extends Controller
                 'Content-Type' => 'application/json; charset=UTF-8',
             ]);
         }
+        DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update(['last_sync_at' => time()]);
         $items = $request->input('users', []);
         if (!is_array($items)) {
             return response(json_encode(['ok' => false, 'message' => 'invalid payload']), 422, [

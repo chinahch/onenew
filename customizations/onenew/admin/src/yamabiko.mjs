@@ -637,10 +637,24 @@ export function YamabikoPage({ react: React, get, post }) {
                 },
                   h('div', { className: 'onenew-ymbk-server-top' },
                     h('span', { className: 'onenew-ymbk-server-name' }, server.name),
-                    h('span', { className: `onenew-ymbk-badge ${server.enabled ? 'ok' : 'muted'}` }, server.enabled ? '启用中' : '已停用')
+                    (() => {
+                      if (!server.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '已停用');
+                      const ts = Number(server.last_sync_at || 0);
+                      if (!ts) return h('span', { className: 'onenew-ymbk-badge muted' }, '未对接');
+                      const age = Math.floor(Date.now() / 1000) - ts;
+                      return age <= 180
+                        ? h('span', { className: 'onenew-ymbk-badge ok' }, '在线')
+                        : h('span', { className: 'onenew-ymbk-badge warn' }, '离线');
+                    })()
                   ),
                   h('div', { className: 'onenew-ymbk-meta' }, server.host),
-                  h('div', { className: 'onenew-ymbk-note' }, `已绑定 ${boundCount} 个 SOCKS 节点`),
+                  h('div', { className: 'onenew-ymbk-note' }, (() => {
+                    const ts = Number(server.last_sync_at || 0);
+                    if (!ts) return `已绑定 ${boundCount} 个 SOCKS 节点 · 尚未收到心跳`;
+                    const age = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+                    const ago = age < 60 ? `${age} 秒前` : age < 3600 ? `${Math.floor(age / 60)} 分钟前` : `${Math.floor(age / 3600)} 小时前`;
+                    return `已绑定 ${boundCount} 个 SOCKS 节点 · 心跳 ${ago}`;
+                  })()),
                   h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '安装命令'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setServerModal({ ...server, tcp_listen_port: server.tcp_listen_port ?? '' }) }, '编辑'),
