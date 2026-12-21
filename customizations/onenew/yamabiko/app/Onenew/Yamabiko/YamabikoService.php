@@ -1828,6 +1828,18 @@ fi
 {$landingBlock}
 {$meterBlock}
 {$vpsSyncBlock}
+# Auto-clean old kcp-over-tcp service if this node was switched from kcp to yamabiko
+if [ "\$INIT_SYS" = "systemd" ]; then
+  systemctl disable --now kcp-over-tcp-node-{$nid}.service 2>/dev/null || true
+  rm -f /etc/systemd/system/kcp-over-tcp-node-{$nid}.service
+  systemctl daemon-reload
+else
+  rc-service kcp-over-tcp-node-{$nid} stop 2>/dev/null || true
+  rc-update del kcp-over-tcp-node-{$nid} default 2>/dev/null || true
+  rm -f /etc/init.d/kcp-over-tcp-node-{$nid}
+fi
+nft delete table inet kcp_landing_node_{$nid} 2>/dev/null || true
+rm -f /etc/kcp-over-tcp/node-{$nid}.yaml /etc/kcp-over-tcp/node-{$nid}.sha256
 echo "Done! {$rcNodeUnit} ({$tunName}, {$tunAddr}) ready on \$INIT_SYS (auto-sync every 1m)."
 BASH;
         }
@@ -2046,6 +2058,18 @@ fi
 {$kcpLandingBlock}
 {$meterBlock}
 {$vpsSyncBlock}
+# Auto-clean old tsubasa-tun service if this node was switched from yamabiko to kcp
+if [ "\$INIT_SYS" = "systemd" ]; then
+  systemctl disable --now tsubasa-node-{$nid}.service 2>/dev/null || true
+  rm -f /etc/systemd/system/tsubasa-node-{$nid}.service
+  systemctl daemon-reload
+else
+  rc-service tsubasa-node-{$nid} stop 2>/dev/null || true
+  rc-update del tsubasa-node-{$nid} default 2>/dev/null || true
+  rm -f /etc/init.d/tsubasa-node-{$nid}
+fi
+nft delete table inet tsubasa_landing_node_{$nid} 2>/dev/null || true
+rm -f /etc/tsubasa/node-{$nid}.sha256
 echo "Done! {$rcUnit} listening on \${LISTEN_ADDR} via \$INIT_SYS (auto-sync every 1m)."
 BASH;
     }
