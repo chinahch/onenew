@@ -1727,6 +1727,11 @@ SBLK;
             $udpStart = max(1, min(65535, (int) ($eff->udp_port_start ?? 15300)));
             $udpEnd = max($udpStart, min(65535, (int) ($eff->udp_port_end ?? 15331)));
             $listenSpec = $udpStart === $udpEnd ? ":{$udpStart}" : ":{$udpStart}-{$udpEnd}";
+            $hostLiteral = trim((string) ($server->host ?? ''));
+            $isIpv4Host = filter_var($hostLiteral, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+            $bindIpCheck = $isIpv4Host
+                ? "if ip -4 -o addr show 2>/dev/null | grep -qF 'inet {$hostLiteral}/'; then BIND_LISTEN=\"{$hostLiteral}{$listenSpec}\"; else BIND_LISTEN=\"{$listenSpec}\"; fi"
+                : "BIND_LISTEN=\"{$listenSpec}\"";
             $lookMode = (string) ($eff->look_mode ?? 'quic');
             $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
             $lookFlags = '';
@@ -1897,6 +1902,7 @@ echo "[2/3] Syncing /etc/tsubasa/peers.toml..."
 curl -fsSL --max-time 20 "{$peersUrl}" -o /etc/tsubasa/peers.toml
 chmod 600 /etc/tsubasa/peers.toml
 echo "[3/3] Starting isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr})..."
+{$bindIpCheck}
 if [ "\$INIT_SYS" = "systemd" ]; then
   cat > /etc/systemd/system/{$nodeUnit} <<'EOF_N'
 [Unit]
@@ -1913,6 +1919,7 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF_N
+  sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" /etc/systemd/system/{$nodeUnit}
   systemctl daemon-reload
   systemctl enable --now {$nodeUnit}
   systemctl restart {$nodeUnit}
@@ -1929,6 +1936,7 @@ output_log="/var/log/{$rcNodeUnit}.log"
 error_log="/var/log/{$rcNodeUnit}.log"
 depend() { need net; after firewall; }
 EOF_RC_N
+  sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" /etc/init.d/{$rcNodeUnit}
   chmod +x /etc/init.d/{$rcNodeUnit}
   rc-update add {$rcNodeUnit} default >/dev/null 2>&1 || true
   rc-service {$rcNodeUnit} restart
