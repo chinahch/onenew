@@ -546,6 +546,10 @@ YAML . "\n";
         if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true)) {
             $ymbkTransport = 'udp';
         }
+        // yamabiko rejects paths > 1 on non-UDP transports (faketcp / faketcp-auto).
+        if (in_array($ymbkTransport, ['faketcp', 'faketcp-auto'], true)) {
+            $paths = 1;
+        }
         $ymbkMaxRateRaw = trim((string) ($server->ymbk_max_rate ?? ''));
         if ($ymbkMaxRateRaw !== '' && ctype_digit($ymbkMaxRateRaw)) {
             $ymbkMaxRateRaw .= 'M';
@@ -575,7 +579,9 @@ YAML . "\n";
             $lines[] = "hop = \"{$hop}\"";
         }
         if ($lookMode === 'quic') {
-            $lines[] = 'look = "quic"';
+            // faketcp requires look = "tls"; udp / faketcp-auto / auto require look = "quic".
+            $effectiveLook = ($ymbkTransport === 'faketcp') ? 'tls' : 'quic';
+            $lines[] = "look = \"{$effectiveLook}\"";
             $lines[] = "look-name = \"{$lookName}\"";
         }
         $lines[] = '';
