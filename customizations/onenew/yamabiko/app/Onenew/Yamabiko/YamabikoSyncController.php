@@ -330,6 +330,49 @@ class YamabikoSyncController extends Controller
         return ['server' => $server, 'user' => $user, 'error' => null, 'status' => 200];
     }
 
+    public function serverMasterSyncScript(Request $request, int $id): Response
+    {
+        $server = $this->authenticateServer($request, $id);
+        if (!$server) {
+            return response("echo 'ERROR: Unauthorized' >&2\nexit 1\n", 403, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        return response(YamabikoService::renderServerMasterSyncScript($server, $panelUrl), 200, [
+            'Content-Type' => 'text/plain; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function serverSyncManifest(Request $request, int $id): Response
+    {
+        $server = $this->authenticateServer($request, $id);
+        if (!$server) {
+            return response(json_encode(['ok' => false, 'nodes' => []]), 403, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        $nodes = YamabikoService::buildServerSyncManifest($server, $panelUrl);
+        if ((string) $request->query('format', '') === 'txt') {
+            $lines = [];
+            foreach ($nodes as $n) {
+                $lines[] = $n['id'] . ' ' . $n['channel'] . ' ' . $n['sha256'];
+            }
+            return response(implode("\n", $lines) . ($lines ? "\n" : ''), 200, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        return response(json_encode(['ok' => true, 'nodes' => $nodes], JSON_UNESCAPED_SLASHES), 200, [
+            'Content-Type' => 'application/json; charset=UTF-8',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
     public function nodeMeterUsers(Request $request, int $id): Response
     {
         $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();

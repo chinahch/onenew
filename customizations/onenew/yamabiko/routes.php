@@ -30,6 +30,8 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/yamabiko')->group
 Route::middleware(['api'])->prefix('/api/onenew/yamabiko')->group(function () {
     Route::get('/server/{id}/peers.toml', [YamabikoSyncController::class, 'peersToml'])->whereNumber('id');
     Route::get('/server/{id}/install.sh', [YamabikoSyncController::class, 'serverInstallScript'])->whereNumber('id');
+    Route::get('/server/{id}/master-sync.sh', [YamabikoSyncController::class, 'serverMasterSyncScript'])->whereNumber('id');
+    Route::get('/server/{id}/sync-manifest.json', [YamabikoSyncController::class, 'serverSyncManifest'])->whereNumber('id');
     Route::get('/server/{id}/kcp-install.sh', [YamabikoSyncController::class, 'kcpServerInstallScript'])->whereNumber('id');
     Route::get('/server/{id}/kcp-install.ps1', [YamabikoSyncController::class, 'kcpClientInstallScript'])->whereNumber('id');
     Route::get('/server/{id}/kcp-client.yaml', [YamabikoSyncController::class, 'kcpClientYaml'])->whereNumber('id');

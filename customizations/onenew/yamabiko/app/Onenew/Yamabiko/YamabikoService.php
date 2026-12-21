@@ -1390,6 +1390,164 @@ PS;
         ];
     }
 
+    /**
+     * @return array<int, array{id: int, channel: string, sha256: string, install_url: string}>
+     */
+    public static function buildServerSyncManifest(object $server, string $panelUrl): array
+    {
+        $rows = DB::table('v2_onenew_yamabiko_nodes')
+            ->where('server_id', (int) $server->id)
+            ->where('enabled', true)
+            ->orderBy('sort')
+            ->orderBy('id')
+            ->get();
+        $out = [];
+        foreach ($rows as $n) {
+            $nid = (int) $n->id;
+            $script = self::renderNodeServerInstallScript($server, $n, $panelUrl);
+            $out[] = [
+                'id' => $nid,
+                'channel' => (string) $n->channel,
+                'sha256' => hash('sha256', $script),
+                'install_url' => rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node/' . $nid . '/install.sh?token=' . rawurlencode((string) $server->sync_token),
+            ];
+        }
+        return $out;
+    }
+
+    public static function renderServerMasterSyncScript(object $server, string $panelUrl): string
+    {
+        $sid = (int) $server->id;
+        $base = rtrim($panelUrl, '/');
+        $tok = (string) $server->sync_token;
+        $manifestUrl = "{$base}/api/onenew/yamabiko/server/{$sid}/sync-manifest.json?format=txt";
+        $nodeBaseUrl = "{$base}/api/onenew/yamabiko/node";
+
+        return <<<BASH
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\$(id -u)" -ne 0 ]; then echo "ERROR: Please run as root." >&2; exit 1; fi
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  INIT_SYS=systemd
+elif command -v rc-service >/dev/null 2>&1 && [ -d /etc/init.d ]; then
+  INIT_SYS=openrc
+else
+  echo "ERROR: Unsupported init system (need systemd or OpenRC)." >&2
+  exit 1
+fi
+echo "Detected init system: \$INIT_SYS"
+
+umask 0077
+DIR="/etc/ymbk-server"
+mkdir -p "\$DIR"
+chmod 700 "\$DIR"
+CURL_CFG="\$DIR/server-{$sid}.curl"
+cat > "\$CURL_CFG" <<'EOF_MC'
+url = "{$manifestUrl}"
+header = "Authorization: Bearer {$tok}"
+EOF_MC
+chmod 600 "\$CURL_CFG"
+
+SYNC_BIN="/usr/local/bin/ymbk-server-{$sid}-sync.sh"
+cat > "\$SYNC_BIN" <<'EOF_MS'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 0077
+DIR="/etc/ymbk-server"
+CURL_CFG="\$DIR/server-{$sid}.curl"
+STATE_FILE="\$DIR/server-{$sid}.nodes"
+NEW_STATE=\$(mktemp)
+MANIFEST=\$(mktemp)
+trap 'rm -f "\$NEW_STATE" "\$MANIFEST"' EXIT
+
+curl -fsSL --max-time 20 -K "\$CURL_CFG" -o "\$MANIFEST"
+
+# Apply new or changed nodes
+while read -r NID CH HASH; do
+  [ -n "\${NID:-}" ] || continue
+  printf '%s %s\n' "\$NID" "\$CH" >> "\$NEW_STATE"
+  HASH_FILE="\$DIR/node-\${NID}.sha256"
+  OLD_HASH=\$(cat "\$HASH_FILE" 2>/dev/null || echo "")
+  if [ "\$HASH" = "\$OLD_HASH" ]; then
+    continue
+  fi
+  NCFG=\$(mktemp)
+  NSCR=\$(mktemp)
+  cat > "\$NCFG" <<EOF_NC
+url = "{$nodeBaseUrl}/\${NID}/install.sh"
+header = "Authorization: Bearer {$tok}"
+EOF_NC
+  chmod 600 "\$NCFG"
+  if curl -fsSL --max-time 25 -K "\$NCFG" -o "\$NSCR"; then
+    YMBK_FROM_SYNC=1 bash "\$NSCR" >/dev/null 2>&1 || true
+    echo "\$HASH" > "\$HASH_FILE"
+  fi
+  rm -f "\$NCFG" "\$NSCR"
+done < "\$MANIFEST"
+
+# Remove nodes that were deleted or disabled in the panel
+if [ -f "\$STATE_FILE" ]; then
+  while read -r ONID OCH; do
+    [ -n "\${ONID:-}" ] || continue
+    if ! grep -qxE "\${ONID} .+" "\$NEW_STATE"; then
+      for U in "kcp-over-tcp-node-\${ONID}" "tsubasa-node-\${ONID}" "tsubasa-landing-node-\${ONID}" "ymbk-meter-node-\${ONID}"; do
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+          systemctl disable --now "\${U}.service" 2>/dev/null || true
+          rm -f "/etc/systemd/system/\${U}.service"
+        else
+          rc-service "\$U" stop 2>/dev/null || true
+          rc-update del "\$U" default 2>/dev/null || true
+          rm -f "/etc/init.d/\$U"
+        fi
+      done
+      rm -f "\$DIR/node-\${ONID}.sha256" "/etc/kcp-over-tcp/node-\${ONID}.yaml" "/etc/tsubasa/landing-node-\${ONID}.json" "/etc/ymbk-meter/node-\${ONID}-users.json" "/etc/ymbk-meter/node-\${ONID}.curl" "/etc/ymbk-meter/node-\${ONID}.report"
+      nft delete table inet "kcp_landing_node_\${ONID}" 2>/dev/null || true
+      nft delete table inet "tsubasa_landing_node_\${ONID}" 2>/dev/null || true
+      command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
+    fi
+  done < "\$STATE_FILE"
+fi
+mv "\$NEW_STATE" "\$STATE_FILE"
+EOF_MS
+chmod 0700 "\$SYNC_BIN"
+
+if [ "\$INIT_SYS" = "systemd" ]; then
+  cat > /etc/systemd/system/ymbk-server-{$sid}-sync.service <<'EOF_SV'
+[Unit]
+Description=Network tunnel config sync
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/local/bin/ymbk-server-{$sid}-sync.sh
+EOF_SV
+  cat > /etc/systemd/system/ymbk-server-{$sid}-sync.timer <<'EOF_TM'
+[Unit]
+Description=Periodic tunnel config sync
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF_TM
+  systemctl daemon-reload
+  systemctl enable --now ymbk-server-{$sid}-sync.timer
+else
+  (crontab -l 2>/dev/null | grep -v "ymbk-server-{$sid}-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-server-{$sid}-sync.sh >/dev/null 2>&1") | crontab -
+fi
+
+echo "[sync] Running initial full sync for server {$sid}..."
+"\$SYNC_BIN"
+echo "Done! Server {$sid} master auto-sync active (every 1m on \$INIT_SYS). New/edited/deleted nodes apply automatically."
+BASH;
+    }
+
     public static function renderNodeKcpClientYaml(object $server, object $node): string
     {
         $eff = self::effectiveNodeServer($server, $node);
