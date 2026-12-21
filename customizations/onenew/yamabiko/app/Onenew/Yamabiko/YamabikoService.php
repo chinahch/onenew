@@ -472,6 +472,7 @@ YAML . "\n";
         $blocks = [];
         $activeCount = 0;
         $seenNames = [];
+        $seenIps = [];
 
         foreach ($peers as $peer) {
             if (!self::isPeerActive($peer, $now)) {
@@ -482,6 +483,9 @@ YAML . "\n";
             $activeCount++;
             $password = self::escapeTomlString((string) $peer->password);
             $tunnelIp = self::escapeTomlString((string) $peer->tunnel_ip);
+            if ($tunnelIp !== '') {
+                $seenIps[$tunnelIp] = true;
+            }
             $blocks[] = '';
             $blocks[] = "[{$name}]";
             $blocks[] = "password = \"{$password}\"";
@@ -505,6 +509,18 @@ YAML . "\n";
                 ->whereIn('group_id', array_keys($groupIds))
                 ->orderBy('id')
                 ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
+            $tunBase = explode('/', trim((string) ($server->tun_addr ?: '10.9.0.1/24')))[0] ?? '10.9.0.1';
+            $tunSegs = explode('.', $tunBase);
+            $ipA = (count($tunSegs) === 4 && ctype_digit($tunSegs[0])) ? (int) $tunSegs[0] : 10;
+            $ipB = (count($tunSegs) === 4 && ctype_digit($tunSegs[1])) ? (int) $tunSegs[1] : 9;
+            $ipC = (count($tunSegs) === 4 && ctype_digit($tunSegs[2])) ? (int) $tunSegs[2] : 0;
+            $serverHost = (count($tunSegs) === 4 && ctype_digit($tunSegs[3])) ? (int) $tunSegs[3] : 1;
+            if ($serverHost > 0) {
+                $seenIps["{$ipA}.{$ipB}.{$ipC}.{$serverHost}/32"] = true;
+            }
+            $nextOct3 = $ipC;
+            $nextOct4 = 2;
+
             foreach ($users as $user) {
                 if (!self::isV2UserActive($user, $now)) {
                     continue;
@@ -516,7 +532,18 @@ YAML . "\n";
                 $seenNames[$name] = true;
                 $activeCount++;
                 $password = self::escapeTomlString(self::userPeerPassword($server, $user));
-                $tunnelIp = self::escapeTomlString(self::userTunnelIp($server, (int) $user->id));
+                $rawTunnelIp = self::userTunnelIp($server, (int) $user->id);
+                // Ensure unique tunnel_ip per peer: modulo assignment collides when user_id wraps past 150.
+                while (isset($seenIps[$rawTunnelIp])) {
+                    if ($nextOct4 > 254) {
+                        $nextOct4 = 2;
+                        $nextOct3 = ($nextOct3 + 1) % 255;
+                    }
+                    $rawTunnelIp = "{$ipA}.{$ipB}.{$nextOct3}.{$nextOct4}/32";
+                    $nextOct4++;
+                }
+                $seenIps[$rawTunnelIp] = true;
+                $tunnelIp = self::escapeTomlString($rawTunnelIp);
                 $blocks[] = '';
                 $blocks[] = "[{$name}]";
                 $blocks[] = "password = \"{$password}\"";
