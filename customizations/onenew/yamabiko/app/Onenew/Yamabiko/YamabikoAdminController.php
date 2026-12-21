@@ -97,7 +97,7 @@ class YamabikoAdminController extends Controller
                     'kcp_public_port' => isset($n->kcp_public_port) && $n->kcp_public_port !== null ? (int) $n->kcp_public_port : null,
                     'kcp_ipv4' => (string) ($n->kcp_ipv4 ?? ($srv['kcp_ipv4'] ?? '')),
                     'kcp_sni' => (string) ($n->kcp_sni ?? ($srv['kcp_sni'] ?? 'www.microsoft.com')),
-                    'kcp_bandwidth_mbps' => (int) ($n->kcp_bandwidth_mbps ?? ($srv['kcp_bandwidth_mbps'] ?? 250)),
+                    'kcp_bandwidth_mbps' => (!empty($n->kcp_bandwidth_mbps) && (int) $n->kcp_bandwidth_mbps > 0) ? (int) $n->kcp_bandwidth_mbps : null,
                     'kcp_auto_fec' => $n->kcp_auto_fec !== null ? (bool) $n->kcp_auto_fec : (bool) ($srv['kcp_auto_fec'] ?? false),
                     'kcp_auto_tune' => isset($n->kcp_auto_tune) && $n->kcp_auto_tune !== null ? (bool) $n->kcp_auto_tune : false,
                     'kcp_brutal_max_loss' => isset($n->kcp_brutal_max_loss) && $n->kcp_brutal_max_loss !== null ? (float) $n->kcp_brutal_max_loss : 0.25,
@@ -527,7 +527,7 @@ class YamabikoAdminController extends Controller
             $payload['kcp_listen_port'] = null;
             $payload['kcp_ipv4'] = trim((string) ($data['kcp_ipv4'] ?? '')) ?: null;
             $payload['kcp_sni'] = trim((string) ($data['kcp_sni'] ?? '')) ?: 'www.microsoft.com';
-            $payload['kcp_bandwidth_mbps'] = !empty($data['kcp_bandwidth_mbps']) ? (int) $data['kcp_bandwidth_mbps'] : 60;
+            $payload['kcp_bandwidth_mbps'] = (!empty($data['kcp_bandwidth_mbps']) && (int) $data['kcp_bandwidth_mbps'] > 0) ? (int) $data['kcp_bandwidth_mbps'] : null;
             $payload['kcp_auto_fec'] = array_key_exists('kcp_auto_fec', $data) ? (bool) $data['kcp_auto_fec'] : true;
             $payload['kcp_auto_tune'] = array_key_exists('kcp_auto_tune', $data) ? (bool) $data['kcp_auto_tune'] : false;
             $payload['kcp_brutal_max_loss'] = isset($data['kcp_brutal_max_loss']) ? round((float) $data['kcp_brutal_max_loss'], 2) : 0.25;

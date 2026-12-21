@@ -201,7 +201,7 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   kcp_public_port: '',
   kcp_ipv4: '',
   kcp_sni: 'www.microsoft.com',
-  kcp_bandwidth_mbps: 60,
+  kcp_bandwidth_mbps: '',
   kcp_auto_fec: true,
   kcp_auto_tune: false,
   kcp_brutal_max_loss: 0.25,
@@ -415,7 +415,7 @@ export function YamabikoPage({ react: React, get, post }) {
             kcp_public_port: nodeModal.kcp_public_port ? Number(nodeModal.kcp_public_port) : null,
             kcp_ipv4: (nodeModal.kcp_ipv4 || '').trim(),
             kcp_sni: (nodeModal.kcp_sni || '').trim() || 'www.microsoft.com',
-            kcp_bandwidth_mbps: Number(nodeModal.kcp_bandwidth_mbps || 250),
+            kcp_bandwidth_mbps: (nodeModal.kcp_bandwidth_mbps !== '' && nodeModal.kcp_bandwidth_mbps !== null && Number(nodeModal.kcp_bandwidth_mbps) > 0) ? Number(nodeModal.kcp_bandwidth_mbps) : null,
             kcp_auto_fec: !!nodeModal.kcp_auto_fec,
             kcp_auto_tune: !!nodeModal.kcp_auto_tune,
             kcp_brutal_max_loss: Number(nodeModal.kcp_brutal_max_loss ?? 0.25),
@@ -725,7 +725,7 @@ export function YamabikoPage({ react: React, get, post }) {
                       h('div', { className: 'onenew-ymbk-actions' },
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n }) }, '编辑'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n, kcp_bandwidth_mbps: n.kcp_bandwidth_mbps ? String(n.kcp_bandwidth_mbps) : '' }) }, '编辑'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteNode(n) }, '删除')
                       )
                     )
@@ -796,80 +796,93 @@ export function YamabikoPage({ react: React, get, post }) {
               h('option', { value: 'v6' }, 'IPv6 优先')))
         ),
         nodeModal.channel === 'kcp'
-          ? h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
-              (() => {
-                const srv = (data.servers || []).find(s => Number(s.id) === Number(nodeModal.server_id));
-                const effHost = (nodeModal.kcp_ipv4 || srv?.host || '').trim();
-                const isV6 = effHost.includes(':') && !effHost.includes('.');
-                return isV6 ? h('div', { style: { background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', borderRadius: '6px', padding: '8px 10px', fontSize: '12px', marginBottom: '8px' } },
-                  `⚠️ kcp-over-tcp 仅支持 IPv4，不支持纯 IPv6（${effHost}）。请改选「Yamabiko」，或在下方「KCP-TCP IPv4」填写该服务器的公网 IPv4。`) : null;
-              })(),
-              h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端 :${nodeModal.kcp_public_port || nodeModal.port || 1083} / 本地 SOCKS :${nodeModal.port || 1083}）`),
-              h('div', { className: 'onenew-ymbk-grid' },
-                h('label', { className: 'onenew-ymbk-field' }, '服务端监听端口（公网 / NAT 端口）',
-                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.kcp_public_port ?? '', onChange: e => setNodeModal({ ...nodeModal, kcp_public_port: e.target.value }), placeholder: `留空同本地 SOCKS (${nodeModal.port || 1083})` })),
-                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 伪装 SNI',
-                  h('input', { value: nodeModal.kcp_sni || '', onChange: e => setNodeModal({ ...nodeModal, kcp_sni: e.target.value }), placeholder: 'www.microsoft.com' })),
-                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 带宽上限 (Mbps)',
-                  h('input', { type: 'number', min: 1, max: 10000, value: nodeModal.kcp_bandwidth_mbps ?? 250, onChange: e => setNodeModal({ ...nodeModal, kcp_bandwidth_mbps: e.target.value }) })),
-                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP IPv4（入口为 IPv6 时可填）',
-                  h('input', { value: nodeModal.kcp_ipv4 || '', onChange: e => setNodeModal({ ...nodeModal, kcp_ipv4: e.target.value }), placeholder: '留空自动使用入口/本机 IPv4' })),
-                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
-                  h('select', { value: nodeModal.kcp_auto_fec ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_fec: e.target.value === '1' }) },
-                    h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
-                    h('option', { value: '1' }, '开启（自适应纠错）'))),
-                h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_tune（自动调速）',
-                  h('select', { value: nodeModal.kcp_auto_tune ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_tune: e.target.value === '1' }) },
-                    h('option', { value: '0' }, '关闭（严格按带宽上限发包）'),
-                    h('option', { value: '1' }, '开启（自动探测并可能突破上限）'))),
-                h('label', { className: 'onenew-ymbk-field' }, 'brutal_max_loss（0.05–0.90）',
-                  h('input', { type: 'number', step: '0.05', min: '0.05', max: '0.90', value: nodeModal.kcp_brutal_max_loss ?? 0.25, onChange: e => setNodeModal({ ...nodeModal, kcp_brutal_max_loss: e.target.value }) }))
-              )
-            )
-          : h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
-              h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, 'Yamabiko 专属设置'),
-              h('div', { className: 'onenew-ymbk-grid' },
-                h('label', { className: 'onenew-ymbk-field' }, 'UDP 起始端口',
-                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_start ?? '', onChange: e => setNodeModal({ ...nodeModal, udp_port_start: e.target.value }), placeholder: '留空随机分配 10 个端口' })),
-                h('label', { className: 'onenew-ymbk-field' }, 'UDP 结束端口',
-                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_end ?? '', onChange: e => setNodeModal({ ...nodeModal, udp_port_end: e.target.value }), placeholder: '留空自动 +9' })),
-                h('label', { className: 'onenew-ymbk-field' }, 'TCP 回退端口（留空关闭）',
-                  h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.tcp_listen_port ?? '', onChange: e => setNodeModal({ ...nodeModal, tcp_listen_port: e.target.value }) })),
-                h('label', { className: 'onenew-ymbk-field' }, '伪装模式',
-                  h('select', { value: nodeModal.look_mode || 'quic', onChange: e => setNodeModal({ ...nodeModal, look_mode: e.target.value }) },
-                    h('option', { value: 'quic' }, 'QUIC 伪装 (-look quic)'),
-                    h('option', { value: 'obfs' }, '随机混淆 (-obfs)'),
-                    h('option', { value: 'none' }, '关闭'))),
-                h('label', { className: 'onenew-ymbk-field' }, '伪装回源站点 (-look-site)',
-                  h('input', { value: nodeModal.look_site || '', onChange: e => setNodeModal({ ...nodeModal, look_site: e.target.value }), placeholder: 'www.cloudflare.com:443' })),
-                h('label', { className: 'onenew-ymbk-field' }, '客户端 SNI (look-name)',
-                  h('input', { value: nodeModal.look_name || '', onChange: e => setNodeModal({ ...nodeModal, look_name: e.target.value }), placeholder: 'www.cloudflare.com' })),
-                h('label', { className: 'onenew-ymbk-field' }, '主动跳端口周期 (hop)',
-                  h('input', { value: nodeModal.hop_interval || '', onChange: e => setNodeModal({ ...nodeModal, hop_interval: e.target.value }), placeholder: '3m' })),
-                h('label', { className: 'onenew-ymbk-field' }, '多路径数 (paths)',
-                  h('input', { type: 'number', min: 1, max: 8, value: nodeModal.paths ?? 4, onChange: e => setNodeModal({ ...nodeModal, paths: e.target.value }) })),
-                h('label', { className: 'onenew-ymbk-field' }, 'TCP 可靠流 (-streams)',
-                  h('select', { value: nodeModal.streams_tcp ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, streams_tcp: e.target.value === '1' }) },
-                    h('option', { value: '0' }, '关闭（传统隧道模式）'),
-                    h('option', { value: '1' }, '开启（streams=tcp）'))),
-                h('label', { className: 'onenew-ymbk-field' }, '传输协议 (transport)',
-                  h('select', { value: nodeModal.ymbk_transport || 'udp', onChange: e => setNodeModal({ ...nodeModal, ymbk_transport: e.target.value }) },
-                    h('option', { value: 'udp' }, 'UDP（默认，支持 IPv4/IPv6/多路径）'),
-                    h('option', { value: 'faketcp' }, 'FakeTCP（仅 IPv4，需管理员/WinDivert）'),
-                    h('option', { value: 'faketcp-auto' }, 'FakeTCP-Auto（UDP 不通自动切换）'),
-                    h('option', { value: 'auto' }, 'Auto（自动选择）'))),
-                h('label', { className: 'onenew-ymbk-field' }, '最大速率 (-max-rate)',
-                  h('input', { value: nodeModal.ymbk_max_rate || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_max_rate: e.target.value }), placeholder: '留空不限，如 50M / 100M' })),
-                h('label', { className: 'onenew-ymbk-field' }, '包长避让窗口 (-window)',
-                  h('input', { value: nodeModal.ymbk_window || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_window: e.target.value }), placeholder: '留空默认，可填 auto / none' })),
-                h('label', { className: 'onenew-ymbk-field' }, 'FEC 目标残余丢包率 (-fec-target)',
-                  h('input', { type: 'number', step: '0.001', min: '0.0001', max: '0.5', value: nodeModal.ymbk_fec_target ?? '', onChange: e => setNodeModal({ ...nodeModal, ymbk_fec_target: e.target.value }), placeholder: '默认 0.001' })),
-                h('label', { className: 'onenew-ymbk-field' }, '尾包主动纠错 (-tail-repair)',
-                  h('select', { value: nodeModal.ymbk_tail_repair ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, ymbk_tail_repair: e.target.value === '1' }) },
-                    h('option', { value: '0' }, '关闭（默认）'),
-                    h('option', { value: '1' }, '开启（降高丢包尾延迟）')))
-              )
-            ),
+          ? (() => {
+              const srv = (data.servers || []).find(s => Number(s.id) === Number(nodeModal.server_id));
+              const effHost = (nodeModal.kcp_ipv4 || srv?.host || '').trim();
+              const isV6 = effHost.includes(':') && !effHost.includes('.');
+              const kcpUnlimited = nodeModal.kcp_bandwidth_mbps === '' || nodeModal.kcp_bandwidth_mbps === null || nodeModal.kcp_bandwidth_mbps === undefined || Number(nodeModal.kcp_bandwidth_mbps) <= 0;
+              const disStyle = off => off ? { opacity: 0.5, cursor: 'not-allowed' } : undefined;
+              return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+                isV6 ? h('div', { style: { background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', borderRadius: '6px', padding: '8px 10px', fontSize: '12px', marginBottom: '8px' } },
+                  `⚠️ kcp-over-tcp 仅支持 IPv4，不支持纯 IPv6（${effHost}）。请改选「Yamabiko」，或在下方「KCP-TCP IPv4」填写该服务器的公网 IPv4。`) : null,
+                h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端 :${nodeModal.kcp_public_port || nodeModal.port || 1083} / 本地 SOCKS :${nodeModal.port || 1083} · 当前模式: ${kcpUnlimited ? 'fast3 不限速' : 'brutal 定速'}）`),
+                h('div', { className: 'onenew-ymbk-grid' },
+                  h('label', { className: 'onenew-ymbk-field' }, '服务端监听端口（公网 / NAT 端口）',
+                    h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.kcp_public_port ?? '', onChange: e => setNodeModal({ ...nodeModal, kcp_public_port: e.target.value }), placeholder: `留空同本地 SOCKS (${nodeModal.port || 1083})` })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 伪装 SNI',
+                    h('input', { value: nodeModal.kcp_sni || '', onChange: e => setNodeModal({ ...nodeModal, kcp_sni: e.target.value }), placeholder: 'www.microsoft.com' })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 带宽上限 (Mbps)',
+                    h('input', { type: 'number', min: 1, max: 10000, value: nodeModal.kcp_bandwidth_mbps ?? '', onChange: e => setNodeModal({ ...nodeModal, kcp_bandwidth_mbps: e.target.value }), placeholder: '留空 = fast3 不限速（填数字走 brutal）' })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP IPv4（入口为 IPv6 时可填）',
+                    h('input', { value: nodeModal.kcp_ipv4 || '', onChange: e => setNodeModal({ ...nodeModal, kcp_ipv4: e.target.value }), placeholder: '留空自动使用入口/本机 IPv4' })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
+                    h('select', { value: nodeModal.kcp_auto_fec ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_fec: e.target.value === '1' }) },
+                      h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
+                      h('option', { value: '1' }, '开启（自适应纠错）'))),
+                  h('label', { className: 'onenew-ymbk-field', style: disStyle(kcpUnlimited) }, kcpUnlimited ? 'KCP-TCP auto_tune（仅 brutal 生效）' : 'KCP-TCP auto_tune（自动调速）',
+                    h('select', { disabled: kcpUnlimited, value: nodeModal.kcp_auto_tune ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_tune: e.target.value === '1' }) },
+                      h('option', { value: '0' }, '关闭（严格按带宽上限发包）'),
+                      h('option', { value: '1' }, '开启（自动探测并可能突破上限）'))),
+                  h('label', { className: 'onenew-ymbk-field', style: disStyle(kcpUnlimited) }, kcpUnlimited ? 'brutal_max_loss（仅 brutal 生效）' : 'brutal_max_loss（0.05–0.90）',
+                    h('input', { disabled: kcpUnlimited, type: 'number', step: '0.05', min: '0.05', max: '0.90', value: nodeModal.kcp_brutal_max_loss ?? 0.25, onChange: e => setNodeModal({ ...nodeModal, kcp_brutal_max_loss: e.target.value }) }))
+                )
+              );
+            })()
+          : (() => {
+              const tr = nodeModal.ymbk_transport || 'udp';
+              const isFakeTcp = tr === 'faketcp';
+              const isFakeTcpAuto = tr === 'faketcp-auto';
+              const noMultiPath = isFakeTcp || isFakeTcpAuto;
+              const isQuicLook = (nodeModal.look_mode || 'quic') === 'quic';
+              const streamsOn = !!nodeModal.streams_tcp;
+              const tcpDisabled = isFakeTcp || !streamsOn;
+              const tcpLabel = isFakeTcp ? 'TCP 回退端口（FakeTCP 不兼容）' : (!streamsOn ? 'TCP 回退端口（需开启 streams）' : 'TCP 回退端口（留空关闭）');
+              const disStyle = off => off ? { opacity: 0.5, cursor: 'not-allowed' } : undefined;
+              return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+                h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, 'Yamabiko 专属设置'),
+                h('div', { className: 'onenew-ymbk-grid' },
+                  h('label', { className: 'onenew-ymbk-field' }, 'UDP 起始端口',
+                    h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_start ?? '', onChange: e => setNodeModal({ ...nodeModal, udp_port_start: e.target.value }), placeholder: '留空随机分配 10 个端口' })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'UDP 结束端口',
+                    h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_end ?? '', onChange: e => setNodeModal({ ...nodeModal, udp_port_end: e.target.value }), placeholder: '留空自动 +9' })),
+                  h('label', { className: 'onenew-ymbk-field', style: disStyle(tcpDisabled) }, tcpLabel,
+                    h('input', { disabled: tcpDisabled, type: 'number', min: 1, max: 65535, value: nodeModal.tcp_listen_port ?? '', onChange: e => setNodeModal({ ...nodeModal, tcp_listen_port: e.target.value }) })),
+                  h('label', { className: 'onenew-ymbk-field' }, (isFakeTcp && isQuicLook) ? '伪装模式（FakeTCP 自动用 TLS）' : '伪装模式',
+                    h('select', { value: nodeModal.look_mode || 'quic', onChange: e => setNodeModal({ ...nodeModal, look_mode: e.target.value }) },
+                      h('option', { value: 'quic' }, isFakeTcp ? 'TLS 伪装 (-look tls)' : 'QUIC 伪装 (-look quic)'),
+                      h('option', { value: 'obfs' }, '随机混淆 (-obfs)'),
+                      h('option', { value: 'none' }, '关闭'))),
+                  h('label', { className: 'onenew-ymbk-field', style: disStyle(!isQuicLook) }, !isQuicLook ? '伪装回源站点（仅 QUIC/TLS 生效）' : '伪装回源站点 (-look-site)',
+                    h('input', { disabled: !isQuicLook, value: nodeModal.look_site || '', onChange: e => setNodeModal({ ...nodeModal, look_site: e.target.value }), placeholder: 'www.cloudflare.com:443' })),
+                  h('label', { className: 'onenew-ymbk-field', style: disStyle(!isQuicLook) }, !isQuicLook ? '客户端 SNI（仅 QUIC/TLS 生效）' : '客户端 SNI (look-name)',
+                    h('input', { disabled: !isQuicLook, value: nodeModal.look_name || '', onChange: e => setNodeModal({ ...nodeModal, look_name: e.target.value }), placeholder: 'www.cloudflare.com' })),
+                  h('label', { className: 'onenew-ymbk-field' }, '主动跳端口周期 (hop)',
+                    h('input', { value: nodeModal.hop_interval || '', onChange: e => setNodeModal({ ...nodeModal, hop_interval: e.target.value }), placeholder: '3m' })),
+                  h('label', { className: 'onenew-ymbk-field', style: disStyle(noMultiPath) }, noMultiPath ? '多路径数（FakeTCP 固定单路径）' : '多路径数 (paths)',
+                    h('input', { disabled: noMultiPath, type: 'number', min: 1, max: 8, value: noMultiPath ? 1 : (nodeModal.paths ?? 4), onChange: e => setNodeModal({ ...nodeModal, paths: e.target.value }) })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'TCP 可靠流 (-streams)',
+                    h('select', { value: nodeModal.streams_tcp ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, streams_tcp: e.target.value === '1' }) },
+                      h('option', { value: '0' }, '关闭（传统隧道模式）'),
+                      h('option', { value: '1' }, '开启（streams=tcp）'))),
+                  h('label', { className: 'onenew-ymbk-field' }, '传输协议 (transport)',
+                    h('select', { value: tr, onChange: e => setNodeModal({ ...nodeModal, ymbk_transport: e.target.value }) },
+                      h('option', { value: 'udp' }, 'UDP（默认，支持 IPv4/IPv6/多路径）'),
+                      h('option', { value: 'faketcp' }, 'FakeTCP（仅 IPv4，需管理员/WinDivert）'),
+                      h('option', { value: 'faketcp-auto' }, 'FakeTCP-Auto（UDP 不通自动切换）'),
+                      h('option', { value: 'auto' }, 'Auto（自动选择）'))),
+                  h('label', { className: 'onenew-ymbk-field' }, '最大速率 (-max-rate)',
+                    h('input', { value: nodeModal.ymbk_max_rate || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_max_rate: e.target.value }), placeholder: '留空不限，如 50M / 100M' })),
+                  h('label', { className: 'onenew-ymbk-field' }, '包长避让窗口 (-window)',
+                    h('input', { value: nodeModal.ymbk_window || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_window: e.target.value }), placeholder: '留空默认，可填 auto / none' })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'FEC 目标残余丢包率 (-fec-target)',
+                    h('input', { type: 'number', step: '0.001', min: '0.0001', max: '0.5', value: nodeModal.ymbk_fec_target ?? '', onChange: e => setNodeModal({ ...nodeModal, ymbk_fec_target: e.target.value }), placeholder: '默认 0.001' })),
+                  h('label', { className: 'onenew-ymbk-field' }, '尾包主动纠错 (-tail-repair)',
+                    h('select', { value: nodeModal.ymbk_tail_repair ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, ymbk_tail_repair: e.target.value === '1' }) },
+                      h('option', { value: '0' }, '关闭（默认）'),
+                      h('option', { value: '1' }, '开启（降高丢包尾延迟）')))
+                )
+              );
+            })(),
         h('div', { className: 'onenew-ymbk-field' },
           h('strong', null, '权限组'),
           !allGroups.length
