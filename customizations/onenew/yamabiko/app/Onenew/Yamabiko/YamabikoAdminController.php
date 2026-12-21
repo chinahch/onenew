@@ -119,6 +119,8 @@ class YamabikoAdminController extends Controller
                     'landing_id' => $n->landing_id !== null ? (int) $n->landing_id : null,
                     'ip_prefer' => in_array((string) ($n->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $n->ip_prefer : '',
                     'enabled' => (bool) $n->enabled,
+                    'updated_ts' => $n->updated_at ? strtotime((string) $n->updated_at) : null,
+                    'server_last_sync_at' => $srv && $srv['last_sync_at'] !== null ? (int) $srv['last_sync_at'] : null,
                     'sort' => (int) $n->sort,
                     'remarks' => (string) ($n->remarks ?? ''),
                     'socks_link' => YamabikoService::nodeSocksLink($n),

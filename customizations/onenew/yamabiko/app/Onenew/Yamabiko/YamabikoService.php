@@ -1613,9 +1613,9 @@ EOF_SV
 Description=Periodic tunnel config sync
 
 [Timer]
-OnBootSec=30s
-OnUnitActiveSec=60s
-AccuracySec=5s
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=2s
 
 [Install]
 WantedBy=timers.target

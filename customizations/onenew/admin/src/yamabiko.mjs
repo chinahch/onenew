@@ -711,7 +711,16 @@ export function YamabikoPage({ react: React, get, post }) {
                       n.landing_enabled && n.landing_id
                         ? h('span', { className: 'onenew-ymbk-badge warn' }, (allLandings.find(l => l.id === n.landing_id)?.name) || `#${n.landing_id}`)
                         : h('span', { className: 'onenew-ymbk-badge muted' }, '直连')),
-                    h('td', null, h('span', { className: `onenew-ymbk-badge ${n.enabled ? 'ok' : 'muted'}` }, n.enabled ? '启用' : '停用')),
+                    h('td', null, (() => {
+                      if (!n.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '停用');
+                      const last = Number(n.server_last_sync_at || 0);
+                      const upd = Number(n.updated_ts || 0);
+                      if (!last) return h('span', { className: 'onenew-ymbk-badge muted' }, '启用 · 未同步');
+                      const age = Math.floor(Date.now() / 1000) - last;
+                      if (age > 180) return h('span', { className: 'onenew-ymbk-badge warn' }, '启用 · 离线');
+                      if (upd > 0 && last < upd) return h('span', { className: 'onenew-ymbk-badge warn' }, '等待同步…');
+                      return h('span', { className: 'onenew-ymbk-badge ok' }, '启用 · 已同步');
+                    })()),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
