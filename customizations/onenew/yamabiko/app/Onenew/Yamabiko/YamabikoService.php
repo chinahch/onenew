@@ -1966,7 +1966,7 @@ BASH;
         $rcLandingUnit = "tsubasa-landing-node-{$nid}";
         $cfgFile = "/etc/kcp-over-tcp/node-{$nid}.yaml";
         $nftTable = "kcp_landing_node_{$nid}";
-        $baseHost = trim((string) ($eff->kcp_ipv4 ?? ''));
+        $baseHost = trim((string) ($eff->kcp_ipv4 ?? '')) ?: trim((string) ($server->host ?? ''));
         $psk = self::escapeTomlString(self::kcpPsk($eff));
         $sni = self::escapeTomlString(trim((string) ($eff->kcp_sni ?? '')) ?: 'www.microsoft.com');
         $bw = max(1, min(10000, (int) ($eff->kcp_bandwidth_mbps ?? 250)));
