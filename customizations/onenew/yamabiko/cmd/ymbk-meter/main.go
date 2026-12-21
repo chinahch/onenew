@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"flag"
@@ -39,6 +40,7 @@ type Meter struct {
 	reportURL    string
 	reportEvery  time.Duration
 	upstreamAddr string
+	ipPrefer     string // "", "v4", "v6"
 
 	mu    sync.RWMutex
 	users map[string]UserEntry // username -> entry
@@ -159,6 +161,44 @@ func (m *Meter) restore(deltas []trafficDelta) {
 
 func (m *Meter) dialTarget(target string) (net.Conn, error) {
 	if m.upstreamAddr == "" {
+		if m.ipPrefer == "v4" || m.ipPrefer == "v6" {
+			host, portStr, err := net.SplitHostPort(target)
+			if err == nil && net.ParseIP(host) == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ips, rerr := net.DefaultResolver.LookupIPAddr(ctx, host)
+				cancel()
+				if rerr == nil && len(ips) > 0 {
+					var v4, v6 []net.IP
+					for _, ipa := range ips {
+						if ip4 := ipa.IP.To4(); ip4 != nil {
+							v4 = append(v4, ip4)
+						} else {
+							v6 = append(v6, ipa.IP)
+						}
+					}
+					ordered := make([]net.IP, 0, len(v4)+len(v6))
+					if m.ipPrefer == "v4" {
+						ordered = append(ordered, v4...)
+						ordered = append(ordered, v6...)
+					} else {
+						ordered = append(ordered, v6...)
+						ordered = append(ordered, v4...)
+					}
+					var lastErr error
+					for _, ip := range ordered {
+						addr := net.JoinHostPort(ip.String(), portStr)
+						c, derr := net.DialTimeout("tcp", addr, 8*time.Second)
+						if derr == nil {
+							return c, nil
+						}
+						lastErr = derr
+					}
+					if lastErr != nil {
+						return nil, lastErr
+					}
+				}
+			}
+		}
 		return net.DialTimeout("tcp", target, 12*time.Second)
 	}
 	// Dial upstream plain SOCKS5 (e.g. local landing forwarder if any)
@@ -383,7 +423,13 @@ func main() {
 	reportURLFile := flag.String("report-url-file", "", "file containing POST endpoint for traffic delta reporting")
 	reportSec := flag.Int("report-interval", 60, "traffic report interval in seconds")
 	upstream := flag.String("upstream", "", "optional upstream plain SOCKS5 address")
+	ipPrefer := flag.String("ip-prefer", "", "outbound IP preference: v4, v6, or empty for default")
 	flag.Parse()
+
+	pref := strings.ToLower(strings.TrimSpace(*ipPrefer))
+	if pref != "v4" && pref != "v6" {
+		pref = ""
+	}
 
 	resolvedReportURL := strings.TrimSpace(*reportURL)
 	if resolvedReportURL == "" && strings.TrimSpace(*reportURLFile) != "" {
@@ -401,6 +447,7 @@ func main() {
 		reportURL:    resolvedReportURL,
 		reportEvery:  time.Duration(*reportSec) * time.Second,
 		upstreamAddr: *upstream,
+		ipPrefer:     pref,
 		users:        make(map[string]UserEntry),
 		stats:        make(map[int64]*userCounters),
 		client:       &http.Client{Timeout: 15 * time.Second},

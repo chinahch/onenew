@@ -13,8 +13,8 @@ final class YamabikoService
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.1/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.1/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-arm64';
     public const LANDING_REDIRECT_PORT = 12345;
 
     public static function meterHostForNode(object $node): string
@@ -77,11 +77,13 @@ final class YamabikoService
         $reportUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/traffic?token=" . rawurlencode((string) $server->sync_token);
         $syncToken = (string) $server->sync_token;
         $upstreamArg = $upstreamPort > 0 ? " -upstream 127.0.0.1:{$upstreamPort}" : '';
+        $prefVal = strtolower(trim((string) ($node->ip_prefer ?? '')));
+        $ipPreferArg = ($prefVal === 'v4' || $prefVal === 'v6') ? " -ip-prefer {$prefVal}" : '';
         $amd64Url = self::DEFAULT_METER_AMD64_URL;
         $arm64Url = self::DEFAULT_METER_ARM64_URL;
 
         return <<<MBLK
-if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'report-url-file'; then
+if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'ip-prefer'; then
   echo "[meter] Downloading ymbk-meter..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
@@ -129,7 +131,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 UMask=0077
-ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}
+ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}{$ipPreferArg}
 StandardOutput=null
 StandardError=null
 Restart=always
@@ -171,7 +173,7 @@ EOF_MTS
 name="{$rcMeterUnit}"
 description="Local Proxy Service ({$meterHost}:{$meterPort})"
 command="/usr/local/bin/ymbk-meter"
-command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}'
+command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}{$ipPreferArg}'
 command_background="yes"
 pidfile="/run/\\\${RC_SVCNAME}.pid"
 output_log="/dev/null"
@@ -605,6 +607,12 @@ YAML . "\n";
             $outbound['type'] = (string) $variant['protocol'];
         }
         $outbound['tag'] = 'landing';
+        $prefVal = strtolower(trim((string) ($node->ip_prefer ?? '')));
+        if ($prefVal === 'v4') {
+            $outbound['domain_strategy'] = 'prefer_ipv4';
+        } elseif ($prefVal === 'v6') {
+            $outbound['domain_strategy'] = 'prefer_ipv6';
+        }
 
         return [
             'log' => ['level' => 'warn', 'timestamp' => true],
@@ -1356,6 +1364,12 @@ PS;
             $outbound['type'] = (string) $variant['protocol'];
         }
         $outbound['tag'] = 'landing';
+        $prefVal = strtolower(trim((string) ($node->ip_prefer ?? '')));
+        if ($prefVal === 'v4') {
+            $outbound['domain_strategy'] = 'prefer_ipv4';
+        } elseif ($prefVal === 'v6') {
+            $outbound['domain_strategy'] = 'prefer_ipv6';
+        }
 
         $inbounds = [
             [

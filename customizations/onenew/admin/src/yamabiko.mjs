@@ -224,6 +224,7 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   streams_tcp: false,
   landing_enabled: false,
   landing_id: '',
+  ip_prefer: '',
   sort: 0,
   enabled: true,
   remarks: '',
@@ -406,6 +407,7 @@ export function YamabikoPage({ react: React, get, post }) {
         port: Number(nodeModal.port),
         landing_enabled: !!(nodeModal.landing_enabled && nodeModal.landing_id),
         landing_id: (nodeModal.landing_enabled && nodeModal.landing_id) ? Number(nodeModal.landing_id) : null,
+        ip_prefer: nodeModal.ip_prefer || '',
         sort: Number(nodeModal.sort || 0),
         enabled: !!nodeModal.enabled,
         remarks: nodeModal.remarks || '',
@@ -775,7 +777,12 @@ export function YamabikoPage({ react: React, get, post }) {
               },
             },
               h('option', { value: '' }, '直连（不启用落地）'),
-              allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))))
+              allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`)))),
+          h('label', { className: 'onenew-ymbk-field' }, '出口 IP 优先',
+            h('select', { value: nodeModal.ip_prefer || '', onChange: e => setNodeModal({ ...nodeModal, ip_prefer: e.target.value }) },
+              h('option', { value: '' }, '默认（跟随系统）'),
+              h('option', { value: 'v4' }, 'IPv4 优先'),
+              h('option', { value: 'v6' }, 'IPv6 优先')))
         ),
         nodeModal.channel === 'kcp'
           ? h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
