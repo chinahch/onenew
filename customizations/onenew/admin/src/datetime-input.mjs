@@ -46,19 +46,44 @@ export function parseDateTimeInput(raw) {
   if (year < 1970 || year > 2199 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
     return null;
   }
-  const date = new Date(year, month - 1, day, hour, minute, second, 0);
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  const utcCheck = new Date(utcMs);
   if (
-    Number.isNaN(date.getTime()) ||
-    date.getFullYear() !== year ||
-    date.getMonth() !== month - 1 ||
-    date.getDate() !== day ||
-    date.getHours() !== hour ||
-    date.getMinutes() !== minute ||
-    date.getSeconds() !== second
+    Number.isNaN(utcMs) ||
+    utcCheck.getUTCFullYear() !== year ||
+    utcCheck.getUTCMonth() !== month - 1 ||
+    utcCheck.getUTCDate() !== day ||
+    utcCheck.getUTCHours() !== hour ||
+    utcCheck.getUTCMinutes() !== minute ||
+    utcCheck.getUTCSeconds() !== second
   ) {
     return null;
   }
-  return Math.floor(date.getTime() / 1000);
+  const date = new Date(year, month - 1, day, hour, minute, second, 0);
+  if (
+    !Number.isNaN(date.getTime()) &&
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day &&
+    date.getHours() === hour &&
+    date.getMinutes() === minute &&
+    date.getSeconds() === second
+  ) {
+    return Math.floor(date.getTime() / 1000);
+  }
+  // Fallback when browser/extension hooks Date timezone getters differently from local constructor.
+  const shownAsUtc = Date.UTC(
+    utcCheck.getFullYear(),
+    utcCheck.getMonth(),
+    utcCheck.getDate(),
+    utcCheck.getHours(),
+    utcCheck.getMinutes(),
+    utcCheck.getSeconds(),
+    0
+  );
+  const effectiveOffsetMs = shownAsUtc - utcMs;
+  const adjustedMs = utcMs - effectiveOffsetMs;
+  return Number.isFinite(adjustedMs) ? Math.floor(adjustedMs / 1000) : Math.floor(utcMs / 1000);
 }
 
 /**
