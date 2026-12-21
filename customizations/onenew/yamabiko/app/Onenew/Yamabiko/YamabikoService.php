@@ -17,6 +17,15 @@ final class YamabikoService
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.0/ymbk-meter-linux-arm64';
     public const LANDING_REDIRECT_PORT = 12345;
 
+    public static function meterHostForNode(object $node): string
+    {
+        if ((string) $node->channel === 'kcp') {
+            return '127.0.0.1';
+        }
+        $nid = (int) $node->id;
+        return '10.' . (9 + ($nid % 240)) . '.0.1';
+    }
+
     public static function meterPortForNode(int $nodeId): int
     {
         return 18000 + ($nodeId % 1000);
@@ -57,6 +66,7 @@ final class YamabikoService
     public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl): string
     {
         $nid = (int) $node->id;
+        $meterHost = self::meterHostForNode($node);
         $meterPort = self::meterPortForNode($nid);
         $meterUnit = "ymbk-meter-node-{$nid}.service";
         $rcMeterUnit = "ymbk-meter-node-{$nid}";
@@ -92,13 +102,13 @@ EOF_MU
   if [ "\$INIT_SYS" = "systemd" ]; then
     cat > /etc/systemd/system/{$meterUnit} <<'EOF_MS'
 [Unit]
-Description=Onenew Traffic Meter Node {$nid} (127.0.0.1:{$meterPort})
+Description=Onenew Traffic Meter Node {$nid} ({$meterHost}:{$meterPort})
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ymbk-meter -listen 127.0.0.1:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60
+ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60
 Restart=always
 RestartSec=3
 
@@ -133,9 +143,9 @@ EOF_MTS
     cat > /etc/init.d/{$rcMeterUnit} <<'EOF_MR'
 #!/sbin/openrc-run
 name="{$rcMeterUnit}"
-description="Onenew Traffic Meter Node {$nid} (127.0.0.1:{$meterPort})"
+description="Onenew Traffic Meter Node {$nid} ({$meterHost}:{$meterPort})"
 command="/usr/local/bin/ymbk-meter"
-command_args='-listen 127.0.0.1:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60'
+command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60'
 command_background="yes"
 pidfile="/run/\${RC_SVCNAME}.pid"
 output_log="/var/log/{$rcMeterUnit}.log"
@@ -147,7 +157,7 @@ EOF_MR
     rc-service {$rcMeterUnit} restart
     (crontab -l 2>/dev/null | grep -v "ymbk-meter-node-{$nid}-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh >/dev/null 2>&1") | crontab -
   fi
-  echo "[meter] {$rcMeterUnit} active on 127.0.0.1:{$meterPort} (60s traffic report enabled)."
+  echo "[meter] {$rcMeterUnit} active on {$meterHost}:{$meterPort} (60s traffic report enabled)."
 fi
 MBLK;
     }
@@ -1957,6 +1967,7 @@ PS;
             }
             $port = max(1, min(65535, (int) $n->port));
             $meterInfo = [
+                'vps_host' => self::meterHostForNode($n),
                 'vps_port' => self::meterPortForNode((int) $n->id),
                 'username' => 'u' . (int) $user->id,
                 'password' => self::meterPasswordForUser($n, $user),
