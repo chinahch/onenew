@@ -63,7 +63,7 @@ final class YamabikoService
         return $out;
     }
 
-    public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl): string
+    public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl, int $upstreamPort = 0): string
     {
         $nid = (int) $node->id;
         $meterHost = self::meterHostForNode($node);
@@ -73,6 +73,7 @@ final class YamabikoService
         $usersPath = "/etc/ymbk-meter/node-{$nid}-users.json";
         $usersUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/meter-users.json?token=" . rawurlencode((string) $server->sync_token);
         $reportUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/traffic?token=" . rawurlencode((string) $server->sync_token);
+        $upstreamArg = $upstreamPort > 0 ? " -upstream 127.0.0.1:{$upstreamPort}" : '';
         $amd64Url = self::DEFAULT_METER_AMD64_URL;
         $arm64Url = self::DEFAULT_METER_ARM64_URL;
 
@@ -108,7 +109,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60
+ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60{$upstreamArg}
 Restart=always
 RestartSec=3
 
@@ -145,7 +146,7 @@ EOF_MTS
 name="{$rcMeterUnit}"
 description="Onenew Traffic Meter Node {$nid} ({$meterHost}:{$meterPort})"
 command="/usr/local/bin/ymbk-meter"
-command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60'
+command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60{$upstreamArg}'
 command_background="yes"
 pidfile="/run/\${RC_SVCNAME}.pid"
 output_log="/var/log/{$rcMeterUnit}.log"
@@ -154,6 +155,7 @@ depend() { need net; }
 EOF_MR
     chmod +x /etc/init.d/{$rcMeterUnit}
     rc-update add {$rcMeterUnit} default >/dev/null 2>&1 || true
+    sleep 2
     rc-service {$rcMeterUnit} restart
     (crontab -l 2>/dev/null | grep -v "ymbk-meter-node-{$nid}-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh >/dev/null 2>&1") | crontab -
   fi
@@ -1307,7 +1309,7 @@ PS;
         ];
     }
 
-    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort): ?array
+    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0): ?array
     {
         if (!((bool) ($node->landing_enabled ?? false))) {
             return null;
@@ -1334,16 +1336,26 @@ PS;
         }
         $outbound['tag'] = 'landing';
 
+        $inbounds = [
+            [
+                'type' => 'redirect',
+                'tag' => 'ymbk-node-redirect',
+                'listen' => '::',
+                'listen_port' => $redirPort,
+            ],
+        ];
+        if ($meterSocksPort > 0) {
+            $inbounds[] = [
+                'type' => 'socks',
+                'tag' => 'ymbk-meter-socks',
+                'listen' => '127.0.0.1',
+                'listen_port' => $meterSocksPort,
+            ];
+        }
+
         return [
             'log' => ['level' => 'warn', 'timestamp' => true],
-            'inbounds' => [
-                [
-                    'type' => 'redirect',
-                    'tag' => 'ymbk-node-redirect',
-                    'listen' => '::',
-                    'listen_port' => $redirPort,
-                ],
-            ],
+            'inbounds' => $inbounds,
             'outbounds' => [
                 $outbound,
                 ['type' => 'direct', 'tag' => 'direct'],
@@ -1368,10 +1380,11 @@ PS;
         $eff = self::effectiveNodeServer($server, $node);
         $nid = (int) $node->id;
         $redirPort = 12350 + ($nid % 20000);
+        $meterSocksPort = 22350 + ($nid % 10000);
         $landingUnit = "tsubasa-landing-node-{$nid}.service";
         $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
-        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort);
-        $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl);
+        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort);
+        $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl, $landingCfg !== null ? $meterSocksPort : 0);
         $sbVer = ltrim(self::DEFAULT_SINGBOX_VERSION, 'v');
         $syncUnit = "yamabiko-node-{$nid}-sync";
         $nodeSyncUrl = rtrim($panelUrl, '/')
