@@ -517,8 +517,56 @@ class YamabikoAdminController extends Controller
             $payload['kcp_auto_tune'] = array_key_exists('kcp_auto_tune', $data) ? (bool) $data['kcp_auto_tune'] : false;
             $payload['kcp_brutal_max_loss'] = isset($data['kcp_brutal_max_loss']) ? round((float) $data['kcp_brutal_max_loss'], 2) : 0.25;
         } else {
-            $udpStart = !empty($data['udp_port_start']) ? (int) $data['udp_port_start'] : (int) ($server->udp_port_start ?? 15300);
-            $udpEnd = !empty($data['udp_port_end']) ? (int) $data['udp_port_end'] : (int) ($server->udp_port_end ?? 15331);
+            $udpStart = !empty($data['udp_port_start']) ? (int) $data['udp_port_start'] : 0;
+            $udpEnd = !empty($data['udp_port_end']) ? (int) $data['udp_port_end'] : 0;
+            if ($udpStart <= 0 && $udpEnd <= 0) {
+                $existingRanges = [];
+                $otherNodes = DB::table('v2_onenew_yamabiko_nodes')
+                    ->where('server_id', (int) $data['server_id'])
+                    ->when(!empty($data['id']), fn ($q) => $q->where('id', '!=', (int) $data['id']))
+                    ->get(['udp_port_start', 'udp_port_end', 'kcp_public_port', 'port', 'tcp_listen_port']);
+                foreach ($otherNodes as $on) {
+                    if (!empty($on->udp_port_start) && !empty($on->udp_port_end)) {
+                        $existingRanges[] = [(int) $on->udp_port_start, (int) $on->udp_port_end];
+                    }
+                    foreach (['kcp_public_port', 'port', 'tcp_listen_port'] as $pf) {
+                        if (!empty($on->$pf)) {
+                            $existingRanges[] = [(int) $on->$pf, (int) $on->$pf];
+                        }
+                    }
+                }
+                // Pick a random free 10-port contiguous UDP range in 20000..55000
+                $picked = 0;
+                for ($try = 0; $try < 200; $try++) {
+                    $candStart = random_int(20000, 54990);
+                    $candEnd = $candStart + 9;
+                    $conflict = false;
+                    foreach ($existingRanges as [$rs, $re]) {
+                        if ($candStart <= $re && $candEnd >= $rs) {
+                            $conflict = true;
+                            break;
+                        }
+                    }
+                    if (!$conflict) {
+                        $picked = $candStart;
+                        break;
+                    }
+                }
+                if ($picked <= 0) {
+                    $picked = 20000;
+                    foreach ($existingRanges as [, $re]) {
+                        if ($re >= $picked) {
+                            $picked = $re + 1;
+                        }
+                    }
+                }
+                $udpStart = min(65526, $picked);
+                $udpEnd = $udpStart + 9;
+            } elseif ($udpStart > 0 && $udpEnd <= 0) {
+                $udpEnd = min(65535, $udpStart + 9);
+            } elseif ($udpStart <= 0 && $udpEnd > 0) {
+                $udpStart = max(1, $udpEnd - 9);
+            }
             if ($udpEnd < $udpStart) {
                 return response()->json(['message' => 'UDP 结束端口不能小于起始端口'], 422);
             }
