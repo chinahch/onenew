@@ -286,10 +286,13 @@ class YamabikoAdminController extends Controller
             return response()->json(['message' => '节点不存在'], 404);
         }
         $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+        $masterUrl = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/master-sync.sh?token=' . rawurlencode((string) $server->sync_token);
         return response()->json([
-            'command' => YamabikoService::renderServerInstallCommand($server, $panelUrl),
+            'command' => 'unset HISTFILE; curl -fsSL "' . $masterUrl . '" | bash',
             'uninstall_command' => YamabikoService::renderServerUninstallCommand(),
-            'sync_url' => $panelUrl . '/api/onenew/yamabiko/server/' . (int) $server->id . '/peers.toml',
+            'sync_url' => $panelUrl . '/api/onenew/yamabiko/server/' . (int) $server->id . '/sync-manifest.json',
         ])->header('Cache-Control', 'no-store');
     }
 

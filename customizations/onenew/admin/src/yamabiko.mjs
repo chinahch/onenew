@@ -642,6 +642,7 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('div', { className: 'onenew-ymbk-meta' }, server.host),
                   h('div', { className: 'onenew-ymbk-note' }, `已绑定 ${boundCount} 个 SOCKS 节点`),
                   h('div', { className: 'onenew-ymbk-actions', onClick: e => e.stopPropagation() },
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openServerInstall(server) }, '安装命令'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setServerModal({ ...server, tcp_listen_port: server.tcp_listen_port ?? '' }) }, '编辑'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => rotateServerToken(server) }, '轮换 Token'),
                     h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteServer(server) }, '删除')
@@ -695,7 +696,6 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.enabled ? 'ok' : 'muted'}` }, n.enabled ? '启用' : '停用')),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => openNodeCmd(n) }, '安装命令'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n }) }, '编辑'),
@@ -938,9 +938,9 @@ export function YamabikoPage({ react: React, get, post }) {
     cmdModal && h('div', backdropClose(() => setCmdModal(null)),
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `VPS 接入命令 · ${cmdModal.name}`),
-        h('p', { className: 'onenew-ymbk-note' }, '在对应 VPS 上以 root 执行一次，将同时安装 tsubasa-tun（Yamabiko，每 5 分钟自动同步名单）和 kcp-over-tcp 两个服务端。命令前自带 unset HISTFILE，不会写入历史记录。'),
+        h('p', { className: 'onenew-ymbk-note' }, '每台服务器只需以 root 执行 1 次。之后在该服务器上新建、编辑、停用或删除任意 kcp-over-tcp / Yamabiko 节点，都会在 1 分钟内自动同步生效（无需再登录 SSH）。命令前自带 unset HISTFILE，不会写入历史记录。'),
         h('div', { className: 'onenew-ymbk-field' },
-          h('strong', null, '双服务端安装 / 更新命令（Yamabiko + kcp-over-tcp）'),
+          h('strong', null, '服务器总同步安装命令（只需执行 1 次）'),
           h('pre', { className: 'onenew-ymbk-code' }, cmdModal.command),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
             h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(cmdModal.command, '接入命令') }, '复制安装命令')
