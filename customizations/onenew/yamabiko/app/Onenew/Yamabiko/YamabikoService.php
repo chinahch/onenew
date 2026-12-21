@@ -1701,10 +1701,12 @@ SBLK;
             $udpEnd = max($udpStart, min(65535, (int) ($eff->udp_port_end ?? 15331)));
             $listenSpec = $udpStart === $udpEnd ? ":{$udpStart}" : ":{$udpStart}-{$udpEnd}";
             $lookMode = (string) ($eff->look_mode ?? 'quic');
+            $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
             $lookFlags = '';
             if ($lookMode === 'quic') {
                 $lookSite = trim((string) ($eff->look_site ?? '')) ?: 'www.cloudflare.com:443';
-                $lookFlags = " -look quic -look-site \"{$lookSite}\"";
+                $effectiveServerLook = ($ymbkTr === 'faketcp') ? 'tls' : 'quic';
+                $lookFlags = " -look {$effectiveServerLook} -look-site \"{$lookSite}\"";
             } elseif ($lookMode === 'obfs') {
                 $lookFlags = ' -obfs';
             }
@@ -1712,7 +1714,6 @@ SBLK;
             $tcpFlag = !empty($eff->tcp_listen_port) ? (' -tcp-listen :' . (int) $eff->tcp_listen_port) : '';
             $hopFlag = trim((string) ($eff->hop_interval ?? ''));
             $extraFlags = '';
-            $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
             if ($ymbkTr === 'faketcp') {
                 $extraFlags .= ' -transport faketcp';
             }
