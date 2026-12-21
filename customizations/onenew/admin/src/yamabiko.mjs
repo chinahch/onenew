@@ -214,6 +214,11 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   hop_interval: '3m',
   paths: 4,
   streams_tcp: false,
+  ymbk_transport: 'udp',
+  ymbk_max_rate: '',
+  ymbk_window: '',
+  ymbk_fec_target: '',
+  ymbk_tail_repair: false,
   landing_enabled: false,
   landing_id: '',
   ip_prefer: '',
@@ -426,6 +431,11 @@ export function YamabikoPage({ react: React, get, post }) {
             hop_interval: (nodeModal.hop_interval || '').trim() || '3m',
             paths: Number(nodeModal.paths || 4),
             streams_tcp: !!nodeModal.streams_tcp,
+            ymbk_transport: nodeModal.ymbk_transport || 'udp',
+            ymbk_max_rate: (nodeModal.ymbk_max_rate || '').trim(),
+            ymbk_window: (nodeModal.ymbk_window || '').trim(),
+            ymbk_fec_target: nodeModal.ymbk_fec_target !== '' && nodeModal.ymbk_fec_target !== null ? Number(nodeModal.ymbk_fec_target) : null,
+            ymbk_tail_repair: !!nodeModal.ymbk_tail_repair,
           };
       await post(`${API}/nodes/save`, payload, { baseURL: '/' });
       setNodeModal(null);
@@ -832,7 +842,23 @@ export function YamabikoPage({ react: React, get, post }) {
                 h('label', { className: 'onenew-ymbk-field' }, 'TCP 可靠流 (-streams)',
                   h('select', { value: nodeModal.streams_tcp ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, streams_tcp: e.target.value === '1' }) },
                     h('option', { value: '0' }, '关闭（传统隧道模式）'),
-                    h('option', { value: '1' }, '开启（streams=tcp）')))
+                    h('option', { value: '1' }, '开启（streams=tcp）'))),
+                h('label', { className: 'onenew-ymbk-field' }, '传输协议 (transport)',
+                  h('select', { value: nodeModal.ymbk_transport || 'udp', onChange: e => setNodeModal({ ...nodeModal, ymbk_transport: e.target.value }) },
+                    h('option', { value: 'udp' }, 'UDP（默认，支持 IPv4/IPv6/多路径）'),
+                    h('option', { value: 'faketcp' }, 'FakeTCP（仅 IPv4，需管理员/Npcap）'),
+                    h('option', { value: 'faketcp-auto' }, 'FakeTCP-Auto（UDP 不通自动切换）'),
+                    h('option', { value: 'auto' }, 'Auto（自动选择）'))),
+                h('label', { className: 'onenew-ymbk-field' }, '最大速率 (-max-rate)',
+                  h('input', { value: nodeModal.ymbk_max_rate || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_max_rate: e.target.value }), placeholder: '留空不限，如 50M / 100M' })),
+                h('label', { className: 'onenew-ymbk-field' }, '包长避让窗口 (-window)',
+                  h('input', { value: nodeModal.ymbk_window || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_window: e.target.value }), placeholder: '留空默认，可填 auto / none' })),
+                h('label', { className: 'onenew-ymbk-field' }, 'FEC 目标残余丢包率 (-fec-target)',
+                  h('input', { type: 'number', step: '0.001', min: '0.0001', max: '0.5', value: nodeModal.ymbk_fec_target ?? '', onChange: e => setNodeModal({ ...nodeModal, ymbk_fec_target: e.target.value }), placeholder: '默认 0.001' })),
+                h('label', { className: 'onenew-ymbk-field' }, '尾包主动纠错 (-tail-repair)',
+                  h('select', { value: nodeModal.ymbk_tail_repair ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, ymbk_tail_repair: e.target.value === '1' }) },
+                    h('option', { value: '0' }, '关闭（默认）'),
+                    h('option', { value: '1' }, '开启（降高丢包尾延迟）')))
               )
             ),
         h('div', { className: 'onenew-ymbk-field' },

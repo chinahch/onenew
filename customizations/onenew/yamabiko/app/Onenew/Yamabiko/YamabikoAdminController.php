@@ -110,6 +110,11 @@ class YamabikoAdminController extends Controller
                     'hop_interval' => (string) ($n->hop_interval ?? ($srv['hop_interval'] ?? '3m')),
                     'paths' => (int) ($n->paths ?? ($srv['paths'] ?? 4)),
                     'streams_tcp' => $n->streams_tcp !== null ? (bool) $n->streams_tcp : (bool) ($srv['streams_tcp'] ?? false),
+                    'ymbk_transport' => (string) ($n->ymbk_transport ?? 'udp'),
+                    'ymbk_max_rate' => (string) ($n->ymbk_max_rate ?? ''),
+                    'ymbk_window' => (string) ($n->ymbk_window ?? ''),
+                    'ymbk_fec_target' => isset($n->ymbk_fec_target) && $n->ymbk_fec_target !== null ? (float) $n->ymbk_fec_target : null,
+                    'ymbk_tail_repair' => isset($n->ymbk_tail_repair) && $n->ymbk_tail_repair !== null ? (bool) $n->ymbk_tail_repair : false,
                     'landing_enabled' => (bool) ($n->landing_enabled ?? false),
                     'landing_id' => $n->landing_id !== null ? (int) $n->landing_id : null,
                     'ip_prefer' => in_array((string) ($n->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $n->ip_prefer : '',
@@ -479,6 +484,11 @@ class YamabikoAdminController extends Controller
             'hop_interval' => 'nullable|string|max:32',
             'paths' => 'nullable|integer|min:1|max:8',
             'streams_tcp' => 'nullable|boolean',
+            'ymbk_transport' => 'nullable|in:udp,faketcp,faketcp-auto,auto',
+            'ymbk_max_rate' => 'nullable|string|max:16',
+            'ymbk_window' => 'nullable|string|max:32',
+            'ymbk_fec_target' => 'nullable|numeric|min:0.0001|max:0.5',
+            'ymbk_tail_repair' => 'nullable|boolean',
             'landing_enabled' => 'nullable|boolean',
             'landing_id' => 'nullable|integer|min:1',
             'ip_prefer' => 'nullable|in:,v4,v6',
@@ -582,6 +592,16 @@ class YamabikoAdminController extends Controller
             $payload['hop_interval'] = trim((string) ($data['hop_interval'] ?? '')) ?: (string) ($server->hop_interval ?? '3m');
             $payload['paths'] = !empty($data['paths']) ? max(1, min(8, (int) $data['paths'])) : (int) ($server->paths ?? 4);
             $payload['streams_tcp'] = array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : (bool) ($server->streams_tcp ?? false);
+            $tr = (string) ($data['ymbk_transport'] ?? 'udp');
+            $payload['ymbk_transport'] = in_array($tr, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true) ? $tr : 'udp';
+            $rate = trim((string) ($data['ymbk_max_rate'] ?? ''));
+            $payload['ymbk_max_rate'] = ($rate !== '' && preg_match('/^[0-9]+[kmgKMG]?$/', $rate)) ? $rate : null;
+            $win = trim((string) ($data['ymbk_window'] ?? ''));
+            $payload['ymbk_window'] = ($win !== '' && preg_match('/^[a-zA-Z0-9-]+$/', $win)) ? $win : null;
+            $payload['ymbk_fec_target'] = (isset($data['ymbk_fec_target']) && $data['ymbk_fec_target'] !== '' && $data['ymbk_fec_target'] !== null)
+                ? round((float) $data['ymbk_fec_target'], 4)
+                : null;
+            $payload['ymbk_tail_repair'] = array_key_exists('ymbk_tail_repair', $data) ? (bool) $data['ymbk_tail_repair'] : false;
         }
 
         $id = $data['id'] ?? null;

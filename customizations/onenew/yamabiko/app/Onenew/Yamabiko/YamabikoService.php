@@ -542,16 +542,31 @@ YAML . "\n";
         $socksPort = max(1, min(65535, (int) ($peer->local_socks_port ?? 1080)));
         $ctrlPort = max(1, min(65535, (int) ($peer->local_control_port ?? 9301)));
         $streamsTcp = ((bool) ($server->streams_tcp ?? true)) ? 'true' : 'false';
+        $ymbkTransport = trim((string) ($server->ymbk_transport ?? 'udp'));
+        if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true)) {
+            $ymbkTransport = 'udp';
+        }
+        $ymbkMaxRate = self::escapeTomlString(trim((string) ($server->ymbk_max_rate ?? '')));
+        $ymbkWindow = self::escapeTomlString(trim((string) ($server->ymbk_window ?? '')));
+        $ymbkFecTarget = (isset($server->ymbk_fec_target) && $server->ymbk_fec_target !== null && (float) $server->ymbk_fec_target > 0)
+            ? (float) $server->ymbk_fec_target
+            : null;
 
         $lines = [
             "password = \"{$password}\"",
             "exits = [\"{$tag}={$exit}\"]",
-            'transport = "udp"',
+            "transport = \"{$ymbkTransport}\"",
             "socks-listen = \"127.0.0.1:{$socksPort}\"",
             "control = \"127.0.0.1:{$ctrlPort}\"",
             "paths = {$paths}",
             'reorder = true',
         ];
+        if ($ymbkMaxRate !== '') {
+            $lines[] = "max-rate = \"{$ymbkMaxRate}\"";
+        }
+        if ($ymbkWindow !== '') {
+            $lines[] = "window = \"{$ymbkWindow}\"";
+        }
         if ($hop !== '') {
             $lines[] = "hop = \"{$hop}\"";
         }
@@ -562,6 +577,9 @@ YAML . "\n";
         $lines[] = '';
         $lines[] = '[fec]';
         $lines[] = 'enabled = true';
+        if ($ymbkFecTarget !== null) {
+            $lines[] = 'target = ' . rtrim(rtrim(number_format($ymbkFecTarget, 4, '.', ''), '0'), '.');
+        }
         $lines[] = '';
         $lines[] = '[obfs]';
         $lines[] = 'enabled = ' . ($lookMode === 'quic' ? 'false' : 'true');
@@ -1297,6 +1315,21 @@ PS;
             if ($node->streams_tcp !== null) {
                 $eff->streams_tcp = (bool) $node->streams_tcp;
             }
+            if (!empty($node->ymbk_transport)) {
+                $eff->ymbk_transport = (string) $node->ymbk_transport;
+            }
+            if (!empty($node->ymbk_max_rate)) {
+                $eff->ymbk_max_rate = (string) $node->ymbk_max_rate;
+            }
+            if (!empty($node->ymbk_window)) {
+                $eff->ymbk_window = (string) $node->ymbk_window;
+            }
+            if (property_exists($node, 'ymbk_fec_target') && $node->ymbk_fec_target !== null) {
+                $eff->ymbk_fec_target = (float) $node->ymbk_fec_target;
+            }
+            if (property_exists($node, 'ymbk_tail_repair') && $node->ymbk_tail_repair !== null) {
+                $eff->ymbk_tail_repair = (bool) $node->ymbk_tail_repair;
+            }
         }
         return $eff;
     }
@@ -1668,6 +1701,25 @@ SBLK;
             $streamsFlag = ((bool) ($eff->streams_tcp ?? false)) ? ' -streams' : '';
             $tcpFlag = !empty($eff->tcp_listen_port) ? (' -tcp-listen :' . (int) $eff->tcp_listen_port) : '';
             $hopFlag = trim((string) ($eff->hop_interval ?? ''));
+            $extraFlags = '';
+            $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
+            if ($ymbkTr === 'faketcp') {
+                $extraFlags .= ' -transport faketcp';
+            }
+            $ymbkRate = trim((string) ($eff->ymbk_max_rate ?? ''));
+            if ($ymbkRate !== '' && preg_match('/^[0-9]+[kmgKMG]?$/', $ymbkRate)) {
+                $extraFlags .= ' -max-rate ' . $ymbkRate;
+            }
+            $ymbkWin = trim((string) ($eff->ymbk_window ?? ''));
+            if ($ymbkWin !== '' && preg_match('/^[a-zA-Z0-9-]+$/', $ymbkWin)) {
+                $extraFlags .= ' -window ' . $ymbkWin;
+            }
+            if (isset($eff->ymbk_fec_target) && $eff->ymbk_fec_target !== null && (float) $eff->ymbk_fec_target > 0) {
+                $extraFlags .= ' -fec-target ' . rtrim(rtrim(number_format((float) $eff->ymbk_fec_target, 4, '.', ''), '0'), '.');
+            }
+            if (!empty($eff->ymbk_tail_repair)) {
+                $extraFlags .= ' -tail-repair';
+            }
             $nftTable = "tsubasa_landing_node_{$nid}";
             $nodeUnit = "tsubasa-node-{$nid}.service";
             $rcNodeUnit = "tsubasa-node-{$nid}";
@@ -1676,7 +1728,7 @@ SBLK;
             $peersUrl = rtrim($panelUrl, '/')
                 . '/api/onenew/yamabiko/server/' . (int) $server->id
                 . '/peers.toml?token=' . rawurlencode((string) $server->sync_token);
-            $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml";
+            $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -peers /etc/tsubasa/peers.toml";
 
             $landingBlock = '';
             if ($landingCfg !== null) {
