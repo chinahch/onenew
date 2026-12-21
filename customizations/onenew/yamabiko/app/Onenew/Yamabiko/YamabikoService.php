@@ -546,7 +546,11 @@ YAML . "\n";
         if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true)) {
             $ymbkTransport = 'udp';
         }
-        $ymbkMaxRate = self::escapeTomlString(trim((string) ($server->ymbk_max_rate ?? '')));
+        $ymbkMaxRateRaw = trim((string) ($server->ymbk_max_rate ?? ''));
+        if ($ymbkMaxRateRaw !== '' && ctype_digit($ymbkMaxRateRaw)) {
+            $ymbkMaxRateRaw .= 'M';
+        }
+        $ymbkMaxRate = self::escapeTomlString($ymbkMaxRateRaw);
         $ymbkWindow = self::escapeTomlString(trim((string) ($server->ymbk_window ?? '')));
         $ymbkFecTarget = (isset($server->ymbk_fec_target) && $server->ymbk_fec_target !== null && (float) $server->ymbk_fec_target > 0)
             ? (float) $server->ymbk_fec_target
@@ -1707,7 +1711,10 @@ SBLK;
                 $extraFlags .= ' -transport faketcp';
             }
             $ymbkRate = trim((string) ($eff->ymbk_max_rate ?? ''));
-            if ($ymbkRate !== '' && preg_match('/^[0-9]+[kmgKMG]?$/', $ymbkRate)) {
+            if ($ymbkRate !== '' && ctype_digit($ymbkRate)) {
+                $ymbkRate .= 'M';
+            }
+            if ($ymbkRate !== '' && preg_match('/^[0-9]+[kmgKMG]$/', $ymbkRate)) {
                 $extraFlags .= ' -max-rate ' . $ymbkRate;
             }
             $ymbkWin = trim((string) ($eff->ymbk_window ?? ''));

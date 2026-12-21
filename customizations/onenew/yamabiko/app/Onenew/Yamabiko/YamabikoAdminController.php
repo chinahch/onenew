@@ -595,7 +595,10 @@ class YamabikoAdminController extends Controller
             $tr = (string) ($data['ymbk_transport'] ?? 'udp');
             $payload['ymbk_transport'] = in_array($tr, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true) ? $tr : 'udp';
             $rate = trim((string) ($data['ymbk_max_rate'] ?? ''));
-            $payload['ymbk_max_rate'] = ($rate !== '' && preg_match('/^[0-9]+[kmgKMG]?$/', $rate)) ? $rate : null;
+            if ($rate !== '' && ctype_digit($rate)) {
+                $rate .= 'M';
+            }
+            $payload['ymbk_max_rate'] = ($rate !== '' && preg_match('/^[0-9]+[kmgKMG]$/', $rate)) ? $rate : null;
             $win = trim((string) ($data['ymbk_window'] ?? ''));
             $payload['ymbk_window'] = ($win !== '' && preg_match('/^[a-zA-Z0-9-]+$/', $win)) ? $win : null;
             $payload['ymbk_fec_target'] = (isset($data['ymbk_fec_target']) && $data['ymbk_fec_target'] !== '' && $data['ymbk_fec_target'] !== null)
