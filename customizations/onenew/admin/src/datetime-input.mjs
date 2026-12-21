@@ -30,7 +30,12 @@ export function parseDateTimeInput(raw) {
   if (typeof raw !== 'string') return null;
   const text = normalizeDateTimeText(raw);
   if (!text) return null;
-  const match = text.match(/^(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?:(?:\s+|T)(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?)?$/i);
+  // Match strict date/time separators first, then fall back to flexible non-digit
+  // separators so any Unicode dash/space/colon injected by IMEs or fonts still works.
+  let match = text.match(/^(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?:(?:\s+|T)(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?)?$/i);
+  if (!match) {
+    match = text.match(/^\D*(\d{4})\D+(\d{1,2})\D+(\d{1,2})(?:\D+(\d{1,2})\D+(\d{1,2})(?:\D+(\d{1,2}))?)?\D*$/);
+  }
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -78,6 +83,7 @@ export function SafeDateTimeInput({
   const [error, setError] = React.useState('');
   const focusedRef = React.useRef(false);
   const draftRef = React.useRef(draft);
+  const inputRef = React.useRef(null);
   draftRef.current = draft;
 
   React.useEffect(() => {
@@ -114,13 +120,17 @@ export function SafeDateTimeInput({
 
   const handleConfirm = () => {
     focusedRef.current = false;
-    const ok = commit(draftRef.current, { revertOnError: false });
+    const rawVal = inputRef.current && typeof inputRef.current.value === 'string'
+      ? inputRef.current.value
+      : draftRef.current;
+    const ok = commit(rawVal, { revertOnError: false });
     if (ok) {
       onConfirm?.();
     }
   };
 
   const inputEl = h(Input || 'input', {
+    ref: inputRef,
     type: 'text',
     inputMode: 'numeric',
     placeholder: 'YYYY-MM-DD HH:mm:ss',
