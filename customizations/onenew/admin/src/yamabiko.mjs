@@ -609,7 +609,7 @@ export function YamabikoPage({ react: React, get, post }) {
     ),
 
     error && h('p', { className: 'onenew-ymbk-err', role: 'alert' }, error),
-    notice && h('div', { className: 'onenew-ymbk-badge ok' }, notice),
+    notice && h('div', { className: 'onenew-ymbk-badge ok', style: { alignSelf: 'flex-start', padding: '5px 14px', width: 'fit-content' } }, notice),
 
     showSettings && h('div', { className: 'onenew-ymbk-card' },
       h('div', { className: 'onenew-ymbk-field' },
