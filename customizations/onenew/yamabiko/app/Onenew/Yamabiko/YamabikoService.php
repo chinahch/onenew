@@ -13,8 +13,8 @@ final class YamabikoService
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.0/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.0/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.1/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.1/ymbk-meter-linux-arm64';
     public const LANDING_REDIRECT_PORT = 12345;
 
     public static function meterHostForNode(object $node): string
@@ -71,14 +71,17 @@ final class YamabikoService
         $meterUnit = "ymbk-meter-node-{$nid}.service";
         $rcMeterUnit = "ymbk-meter-node-{$nid}";
         $usersPath = "/etc/ymbk-meter/node-{$nid}-users.json";
-        $usersUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/meter-users.json?token=" . rawurlencode((string) $server->sync_token);
+        $reportFile = "/etc/ymbk-meter/node-{$nid}.report";
+        $curlCfgPath = "/etc/ymbk-meter/node-{$nid}.curl";
+        $usersUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/meter-users.json";
         $reportUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/traffic?token=" . rawurlencode((string) $server->sync_token);
+        $syncToken = (string) $server->sync_token;
         $upstreamArg = $upstreamPort > 0 ? " -upstream 127.0.0.1:{$upstreamPort}" : '';
         $amd64Url = self::DEFAULT_METER_AMD64_URL;
         $arm64Url = self::DEFAULT_METER_ARM64_URL;
 
         return <<<MBLK
-if [ ! -x /usr/local/bin/ymbk-meter ]; then
+if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'report-url-file'; then
   echo "[meter] Downloading ymbk-meter..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
@@ -93,35 +96,55 @@ fi
 if [ -x /usr/local/bin/ymbk-meter ]; then
   mkdir -p /etc/ymbk-meter
   chmod 700 /etc/ymbk-meter
-  curl -fsSL --max-time 20 "{$usersUrl}" -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath} || true
+  cat > {$curlCfgPath} <<'EOF_MC'
+url = "{$usersUrl}"
+header = "Authorization: Bearer {$syncToken}"
+EOF_MC
+  chmod 0600 {$curlCfgPath}
+  cat > {$reportFile} <<'EOF_MRF'
+{$reportUrl}
+EOF_MRF
+  chmod 0600 {$reportFile}
+  curl -fsSL --max-time 20 -K {$curlCfgPath} -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath} || true
+  chmod 0600 {$usersPath} 2>/dev/null || true
+  if /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'report-url-file'; then
+    METER_REPORT_ARG='-report-url-file {$reportFile}'
+  else
+    METER_REPORT_ARG='-report-url "{$reportUrl}"'
+  fi
   cat > /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh <<'EOF_MU'
 #!/usr/bin/env bash
 set -euo pipefail
-curl -fsSL --max-time 15 "{$usersUrl}" -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath}
+umask 077
+curl -fsSL --max-time 15 -K {$curlCfgPath} -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath}
 EOF_MU
   chmod 0700 /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
   if [ "\$INIT_SYS" = "systemd" ]; then
-    cat > /etc/systemd/system/{$meterUnit} <<'EOF_MS'
+    cat > /etc/systemd/system/{$meterUnit} <<EOF_MS
 [Unit]
-Description=Onenew Traffic Meter Node {$nid} ({$meterHost}:{$meterPort})
+Description=Local Proxy Service ({$meterHost}:{$meterPort})
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60{$upstreamArg}
+UMask=0077
+ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}
+StandardOutput=null
+StandardError=null
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 EOF_MS
+    chmod 0600 /etc/systemd/system/{$meterUnit}
     systemctl daemon-reload
     systemctl enable --now {$meterUnit}
     systemctl restart {$meterUnit}
     cat > /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer <<'EOF_MT'
 [Unit]
-Description=Refresh ymbk-meter users for Node {$nid}
+Description=Local Service Timer
 
 [Timer]
 OnBootSec=30s
@@ -132,34 +155,36 @@ WantedBy=timers.target
 EOF_MT
     cat > /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service <<'EOF_MTS'
 [Unit]
-Description=Sync ymbk-meter users for Node {$nid}
+Description=Local Service Task
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
+StandardOutput=null
+StandardError=null
 EOF_MTS
     systemctl daemon-reload
     systemctl enable --now ymbk-meter-node-{$nid}-sync.timer
   else
-    cat > /etc/init.d/{$rcMeterUnit} <<'EOF_MR'
+    cat > /etc/init.d/{$rcMeterUnit} <<EOF_MR
 #!/sbin/openrc-run
 name="{$rcMeterUnit}"
-description="Onenew Traffic Meter Node {$nid} ({$meterHost}:{$meterPort})"
+description="Local Proxy Service ({$meterHost}:{$meterPort})"
 command="/usr/local/bin/ymbk-meter"
-command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} -report-url "{$reportUrl}" -report-interval 60{$upstreamArg}'
+command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}'
 command_background="yes"
-pidfile="/run/\${RC_SVCNAME}.pid"
-output_log="/var/log/{$rcMeterUnit}.log"
-error_log="/var/log/{$rcMeterUnit}.log"
+pidfile="/run/\\\${RC_SVCNAME}.pid"
+output_log="/dev/null"
+error_log="/dev/null"
 depend() { need net; }
 EOF_MR
-    chmod +x /etc/init.d/{$rcMeterUnit}
+    chmod 0700 /etc/init.d/{$rcMeterUnit}
     rc-update add {$rcMeterUnit} default >/dev/null 2>&1 || true
     sleep 2
     rc-service {$rcMeterUnit} restart
     (crontab -l 2>/dev/null | grep -v "ymbk-meter-node-{$nid}-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh >/dev/null 2>&1") | crontab -
   fi
-  echo "[meter] {$rcMeterUnit} active on {$meterHost}:{$meterPort} (60s traffic report enabled)."
+  echo "[meter] {$rcMeterUnit} active on {$meterHost}:{$meterPort}."
 fi
 MBLK;
     }
@@ -442,11 +467,7 @@ YAML . "\n";
             ->orderBy('id')
             ->get();
 
-        $blocks = [
-            '# Managed by Onenew Yamabiko sync',
-            '# Server: ' . str_replace(["\r", "\n"], ' ', (string) $server->name),
-            '# Updated: ' . gmdate('Y-m-d\TH:i:s\Z', $now),
-        ];
+        $blocks = [];
         $activeCount = 0;
         $seenNames = [];
 
@@ -660,14 +681,14 @@ if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
   SB_BIN="\$(find "\$TMP_DIR" -type f -name 'sing-box' | head -n 1)"
   install -m 755 "\$SB_BIN" /usr/local/bin/sing-box-ymbk
 fi
-cat > /etc/tsubasa/landing.json <<'ONENEW_LANDING_EOF'
+cat > /etc/tsubasa/landing.json <<'LANDING_EOF'
 {$landingJson}
-ONENEW_LANDING_EOF
+LANDING_EOF
 chmod 600 /etc/tsubasa/landing.json
 
 cat > /etc/systemd/system/tsubasa-landing.service <<'EOF'
 [Unit]
-Description=Onenew Yamabiko Landing Forwarder (sing-box)
+Description=Local Forwarder Service
 After=network-online.target tsubasa.service
 Wants=network-online.target
 
@@ -775,7 +796,7 @@ echo "[3/4] Initial peers.toml sync..."
 echo "[4/4] Installing systemd service & timer..."
 cat > /etc/systemd/system/tsubasa.service <<'EOF'
 [Unit]
-Description=Tsubasa VPN Server (Onenew Yamabiko Sync)
+Description=UDP Tunnel Service
 After=network-online.target
 Wants=network-online.target
 
@@ -791,7 +812,7 @@ EOF
 
 cat > /etc/systemd/system/tsubasa-sync.service <<'EOF'
 [Unit]
-Description=Sync Tsubasa peers from Onenew
+Description=Periodic Sync Task
 After=network-online.target
 
 [Service]
@@ -1389,18 +1410,27 @@ PS;
         $syncUnit = "yamabiko-node-{$nid}-sync";
         $nodeSyncUrl = rtrim($panelUrl, '/')
             . '/api/onenew/yamabiko/node/' . $nid
-            . '/install.sh?token=' . rawurlencode((string) $server->sync_token);
+            . '/install.sh';
+        $nodeSyncToken = (string) $server->sync_token;
         $hashDir = ((string) $node->channel === 'kcp') ? '/etc/kcp-over-tcp' : '/etc/tsubasa';
         $hashFile = "{$hashDir}/node-{$nid}.sha256";
+        $nodeCurlCfg = "{$hashDir}/node-{$nid}.curl";
         $vpsSyncBlock = <<<SBLK
 if [ "\${YMBK_FROM_SYNC:-0}" != "1" ]; then
   mkdir -p {$hashDir}
+  chmod 0700 {$hashDir}
+  cat > {$nodeCurlCfg} <<'EOF_NC'
+url = "{$nodeSyncUrl}"
+header = "Authorization: Bearer {$nodeSyncToken}"
+EOF_NC
+  chmod 0600 {$nodeCurlCfg}
   cat > /usr/local/bin/{$syncUnit}.sh <<'EOF_SY'
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 TMP=\$(mktemp)
 trap 'rm -f "\$TMP"' EXIT
-curl -fsSL --max-time 20 "{$nodeSyncUrl}" -o "\$TMP"
+curl -fsSL --max-time 20 -K {$nodeCurlCfg} -o "\$TMP"
 NEW_HASH=\$(sha256sum "\$TMP" | awk '{print \$1}')
 OLD_HASH=\$(cat "{$hashFile}" 2>/dev/null || echo "")
 if [ "\$NEW_HASH" = "\$OLD_HASH" ]; then
@@ -1410,20 +1440,22 @@ echo "\$NEW_HASH" > "{$hashFile}"
 YMBK_FROM_SYNC=1 bash "\$TMP"
 EOF_SY
   chmod 0700 /usr/local/bin/{$syncUnit}.sh
-  curl -fsSL --max-time 20 "{$nodeSyncUrl}" | sha256sum | awk '{print \$1}' > "{$hashFile}" || true
+  curl -fsSL --max-time 20 -K {$nodeCurlCfg} | sha256sum | awk '{print \$1}' > "{$hashFile}" || true
   if [ "\$INIT_SYS" = "systemd" ]; then
     cat > /etc/systemd/system/{$syncUnit}.service <<'EOF_SS'
 [Unit]
-Description=Onenew Node {$nid} Auto-Sync
+Description=Local Service Task
 After=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/{$syncUnit}.sh
+StandardOutput=null
+StandardError=null
 EOF_SS
     cat > /etc/systemd/system/{$syncUnit}.timer <<'EOF_ST'
 [Unit]
-Description=Onenew Node {$nid} 1-minute Auto-Sync Timer
+Description=Local Service Timer
 
 [Timer]
 OnBootSec=45s
@@ -1501,7 +1533,7 @@ NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table 
 if [ "\$INIT_SYS" = "systemd" ]; then
   cat > /etc/systemd/system/{$landingUnit} <<EOF_U
 [Unit]
-Description=Onenew Yamabiko Node {$nid} Landing Forwarder (sing-box)
+Description=Local Forwarder Service ({$nid})
 After=network-online.target {$nodeUnit}
 Wants=network-online.target
 
@@ -1683,7 +1715,7 @@ chmod 600 {$landingJsonPath}
 if [ "\$INIT_SYS" = "systemd" ]; then
   cat > /etc/systemd/system/{$landingUnit} <<'EOF_KU'
 [Unit]
-Description=Onenew KCP Node {$nid} Landing Forwarder (sing-box)
+Description=Local Forwarder Service ({$nid})
 After=network-online.target {$unit}
 Wants=network-online.target
 

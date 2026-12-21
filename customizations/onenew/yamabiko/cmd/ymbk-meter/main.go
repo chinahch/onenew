@@ -135,7 +135,7 @@ func (m *Meter) flushAndReport() {
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		log.Printf("[report] failed: %v", err)
+		log.Printf("[report] failed")
 		m.restore(deltas)
 		return
 	}
@@ -146,7 +146,7 @@ func (m *Meter) flushAndReport() {
 		m.restore(deltas)
 		return
 	}
-	log.Printf("[report] ok users=%d", len(deltas))
+	log.Printf("[report] ok")
 }
 
 func (m *Meter) restore(deltas []trafficDelta) {
@@ -380,14 +380,25 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:18001", "local SOCKS5 listen address")
 	usersFile := flag.String("users", "/etc/ymbk-meter/users.json", "users JSON file")
 	reportURL := flag.String("report-url", "", "panel POST endpoint for traffic delta reporting")
+	reportURLFile := flag.String("report-url-file", "", "file containing POST endpoint for traffic delta reporting")
 	reportSec := flag.Int("report-interval", 60, "traffic report interval in seconds")
 	upstream := flag.String("upstream", "", "optional upstream plain SOCKS5 address")
 	flag.Parse()
 
+	resolvedReportURL := strings.TrimSpace(*reportURL)
+	if resolvedReportURL == "" && strings.TrimSpace(*reportURLFile) != "" {
+		if raw, err := os.ReadFile(strings.TrimSpace(*reportURLFile)); err == nil {
+			resolvedReportURL = strings.TrimSpace(string(raw))
+		}
+	}
+	if resolvedReportURL == "" {
+		resolvedReportURL = strings.TrimSpace(os.Getenv("YMBK_REPORT_URL"))
+	}
+
 	m := &Meter{
 		listenAddr:   *listen,
 		usersFile:    *usersFile,
-		reportURL:    *reportURL,
+		reportURL:    resolvedReportURL,
 		reportEvery:  time.Duration(*reportSec) * time.Second,
 		upstreamAddr: *upstream,
 		users:        make(map[string]UserEntry),
@@ -396,7 +407,7 @@ func main() {
 	}
 
 	if err := m.loadUsers(); err != nil {
-		log.Printf("[users] initial load warning: %v", err)
+		log.Printf("[users] initial load failed")
 	}
 
 	// Reload users file every 15s (zero restart needed)
@@ -421,7 +432,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s failed: %v", m.listenAddr, err)
 	}
-	log.Printf("ymbk-meter listening on %s (users=%d, report=%s)", m.listenAddr, len(m.users), m.reportURL)
+	log.Printf("listening on %s", m.listenAddr)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
