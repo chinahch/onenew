@@ -846,7 +846,7 @@ export function YamabikoPage({ react: React, get, post }) {
                 h('label', { className: 'onenew-ymbk-field' }, '传输协议 (transport)',
                   h('select', { value: nodeModal.ymbk_transport || 'udp', onChange: e => setNodeModal({ ...nodeModal, ymbk_transport: e.target.value }) },
                     h('option', { value: 'udp' }, 'UDP（默认，支持 IPv4/IPv6/多路径）'),
-                    h('option', { value: 'faketcp' }, 'FakeTCP（仅 IPv4，需管理员/Npcap）'),
+                    h('option', { value: 'faketcp' }, 'FakeTCP（仅 IPv4，需管理员/WinDivert）'),
                     h('option', { value: 'faketcp-auto' }, 'FakeTCP-Auto（UDP 不通自动切换）'),
                     h('option', { value: 'auto' }, 'Auto（自动选择）'))),
                 h('label', { className: 'onenew-ymbk-field' }, '最大速率 (-max-rate)',
