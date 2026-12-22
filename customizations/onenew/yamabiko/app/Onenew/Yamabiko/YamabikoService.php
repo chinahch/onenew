@@ -726,7 +726,7 @@ YAML . "\n";
         $tcpFlag = $tcpPort !== null ? ' -tcp-listen ' . escapeshellarg(":{$tcpPort}") : '';
         $execStart = "/usr/local/bin/tsubasa-tun -mode server -listen {$listen} -tun-addr "
             . escapeshellarg($tunAddr)
-            . " -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -peers /etc/tsubasa/peers.toml";
+            . " -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -control 127.0.0.1:19400 -peers /etc/tsubasa/peers.toml";
 
         $landingCfg = self::buildLandingSingboxConfig($server);
         if ($landingCfg !== null) {
@@ -847,7 +847,9 @@ curl -fsSL -H "Authorization: Bearer \${SYNC_TOKEN}" "\$SYNC_URL" -o "\$TMP"
 if [ ! -f /etc/tsubasa/peers.toml ] || ! cmp -s "\$TMP" /etc/tsubasa/peers.toml; then
   install -m 600 "\$TMP" /etc/tsubasa/peers.toml
   if systemctl is-active --quiet tsubasa; then
-    systemctl restart tsubasa
+    if ! curl -fsS -X POST --max-time 30 "http://127.0.0.1:19400/v1/reload" >/dev/null 2>&1; then
+      systemctl reload tsubasa 2>/dev/null || systemctl kill -s HUP tsubasa 2>/dev/null || systemctl restart tsubasa
+    fi
   fi
 fi
 EOF
@@ -866,6 +868,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart={$execStart}
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5
 
@@ -1594,7 +1597,13 @@ if [ -f "\$STATE_FILE" ]; then
           rm -f "/etc/init.d/\$U"
         fi
       done
-      rm -f "\$DIR/node-\${ONID}.sha256" "/etc/kcp-over-tcp/node-\${ONID}.yaml" "/etc/tsubasa/landing-node-\${ONID}.json" "/etc/ymbk-meter/node-\${ONID}-users.json" "/etc/ymbk-meter/node-\${ONID}.curl" "/etc/ymbk-meter/node-\${ONID}.report"
+      if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl disable --now "tsubasa-node-\${ONID}-peers-sync.timer" "tsubasa-node-\${ONID}-peers-sync.service" 2>/dev/null || true
+        rm -f "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.timer" "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.service"
+      else
+        (crontab -l 2>/dev/null | grep -v "tsubasa-node-\${ONID}-peers-sync.sh" || true) | crontab - 2>/dev/null || true
+      fi
+      rm -f "/usr/local/bin/tsubasa-node-\${ONID}-peers-sync.sh" "/etc/tsubasa/node-\${ONID}.curl" "/etc/tsubasa/peers-node-\${ONID}.toml" "\$DIR/node-\${ONID}.sha256" "/etc/kcp-over-tcp/node-\${ONID}.yaml" "/etc/tsubasa/landing-node-\${ONID}.json" "/etc/ymbk-meter/node-\${ONID}-users.json" "/etc/ymbk-meter/node-\${ONID}.curl" "/etc/ymbk-meter/node-\${ONID}.report"
       nft delete table inet "kcp_landing_node_\${ONID}" 2>/dev/null || true
       nft delete table inet "tsubasa_landing_node_\${ONID}" 2>/dev/null || true
       command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
@@ -1782,10 +1791,16 @@ SBLK;
             $rcNodeUnit = "tsubasa-node-{$nid}";
             $rcLandingUnit = "tsubasa-landing-node-{$nid}";
             $tsVer = self::DEFAULT_TSUBASA_VERSION;
+            $ctrlPort = 19401 + (($nid > 0 ? $nid - 1 : 0) % 500);
+            $peersFile = "/etc/tsubasa/peers-node-{$nid}.toml";
+            $peersCurlCfg = "/etc/tsubasa/node-{$nid}.curl";
+            $peersSyncBin = "/usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh";
+            $peersSyncUnit = "tsubasa-node-{$nid}-peers-sync";
             $peersUrl = rtrim($panelUrl, '/')
                 . '/api/onenew/yamabiko/server/' . (int) $server->id
-                . '/peers.toml?token=' . rawurlencode((string) $server->sync_token);
-            $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -peers /etc/tsubasa/peers.toml";
+                . '/peers.toml';
+            $syncToken = (string) $server->sync_token;
+            $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -control \"127.0.0.1:{$ctrlPort}\" -peers {$peersFile}";
 
             $landingBlock = '';
             if ($landingCfg !== null) {
@@ -1887,6 +1902,7 @@ if [ ! -e /dev/net/tun ]; then
   exit 1
 fi
 CUR_TS_VER=\$(cat /etc/tsubasa/.version 2>/dev/null || echo "")
+TS_UPDATED=0
 if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
   echo "[1/3] Downloading tsubasa-tun {$tsVer}..."
   ARCH=\$(uname -m)
@@ -1905,16 +1921,30 @@ if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
   mkdir -p /etc/tsubasa
   echo "{$tsVer}" > /etc/tsubasa/.version
   rm -rf "\$TMP_TS"
+  TS_UPDATED=1
 fi
+umask 0077
 mkdir -p /etc/tsubasa
 chmod 700 /etc/tsubasa
-echo "[2/3] Syncing /etc/tsubasa/peers.toml..."
-curl -fsSL --max-time 20 "{$peersUrl}" -o /etc/tsubasa/peers.toml
-chmod 600 /etc/tsubasa/peers.toml
-echo "[3/3] Starting isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr})..."
+cat > {$peersCurlCfg} <<'EOF_PC'
+url = "{$peersUrl}"
+header = "Authorization: Bearer {$syncToken}"
+EOF_PC
+chmod 600 {$peersCurlCfg}
+echo "[2/3] Syncing {$peersFile}..."
+PEERS_CHANGED=0
+TMP_PEERS=\$(mktemp)
+curl -fsSL --max-time 20 -K {$peersCurlCfg} -o "\$TMP_PEERS"
+if [ ! -f {$peersFile} ] || ! cmp -s "\$TMP_PEERS" {$peersFile}; then
+  install -m 600 "\$TMP_PEERS" {$peersFile}
+  PEERS_CHANGED=1
+fi
+rm -f "\$TMP_PEERS"
+echo "[3/3] Starting isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr}, hot-reload 127.0.0.1:{$ctrlPort})..."
 {$bindIpCheck}
 if [ "\$INIT_SYS" = "systemd" ]; then
-  cat > /etc/systemd/system/{$nodeUnit} <<'EOF_N'
+  TMP_UNIT=\$(mktemp)
+  cat > "\$TMP_UNIT" <<'EOF_N'
 [Unit]
 Description=Tsubasa VPN Node {$nid} ({$tunName})
 After=network-online.target
@@ -1923,18 +1953,32 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/tsubasa-tun {$nodeArgs}
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 EOF_N
-  sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" /etc/systemd/system/{$nodeUnit}
-  systemctl daemon-reload
-  systemctl enable --now {$nodeUnit}
-  systemctl restart {$nodeUnit}
+  sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" "\$TMP_UNIT"
+  UNIT_CHANGED=0
+  if [ ! -f /etc/systemd/system/{$nodeUnit} ] || ! cmp -s "\$TMP_UNIT" /etc/systemd/system/{$nodeUnit}; then
+    install -m 0600 "\$TMP_UNIT" /etc/systemd/system/{$nodeUnit}
+    UNIT_CHANGED=1
+  fi
+  rm -f "\$TMP_UNIT"
+  if [ "\$UNIT_CHANGED" = "1" ]; then
+    systemctl daemon-reload
+    systemctl enable {$nodeUnit} >/dev/null 2>&1 || true
+  fi
+  if [ "\$UNIT_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || ! systemctl is-active --quiet {$nodeUnit}; then
+    systemctl restart {$nodeUnit}
+  elif [ "\$PEERS_CHANGED" = "1" ]; then
+    curl -fsS -X POST --max-time 30 "http://127.0.0.1:{$ctrlPort}/v1/reload" >/dev/null 2>&1 || systemctl reload {$nodeUnit} 2>/dev/null || systemctl kill -s HUP {$nodeUnit} 2>/dev/null || true
+  fi
 else
-  cat > /etc/init.d/{$rcNodeUnit} <<'EOF_RC_N'
+  TMP_RC=\$(mktemp)
+  cat > "\$TMP_RC" <<'EOF_RC_N'
 #!/sbin/openrc-run
 name="{$rcNodeUnit}"
 description="Tsubasa VPN Node {$nid} ({$tunName})"
@@ -1946,19 +1990,100 @@ output_log="/var/log/{$rcNodeUnit}.log"
 error_log="/var/log/{$rcNodeUnit}.log"
 depend() { need net; after firewall; }
 EOF_RC_N
-  sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" /etc/init.d/{$rcNodeUnit}
-  chmod +x /etc/init.d/{$rcNodeUnit}
+  sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" "\$TMP_RC"
+  RC_CHANGED=0
+  if [ ! -f /etc/init.d/{$rcNodeUnit} ] || ! cmp -s "\$TMP_RC" /etc/init.d/{$rcNodeUnit}; then
+    install -m 0755 "\$TMP_RC" /etc/init.d/{$rcNodeUnit}
+    RC_CHANGED=1
+  fi
+  rm -f "\$TMP_RC"
   rc-update add {$rcNodeUnit} default >/dev/null 2>&1 || true
-  rc-service {$rcNodeUnit} restart
+  if [ "\$RC_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || ! rc-service {$rcNodeUnit} status >/dev/null 2>&1; then
+    rc-service {$rcNodeUnit} restart
+  elif [ "\$PEERS_CHANGED" = "1" ]; then
+    curl -fsS -X POST --max-time 30 "http://127.0.0.1:{$ctrlPort}/v1/reload" >/dev/null 2>&1 || ( [ -f /run/{$rcNodeUnit}.pid ] && kill -HUP "\$(cat /run/{$rcNodeUnit}.pid)" 2>/dev/null || true )
+  fi
+fi
+cat > {$peersSyncBin} <<'EOF_PS'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 0077
+CURL_CFG="{$peersCurlCfg}"
+PEERS_FILE="{$peersFile}"
+CTRL_URL="http://127.0.0.1:{$ctrlPort}/v1/reload"
+TMP=\$(mktemp)
+trap 'rm -f "\$TMP"' EXIT
+curl -fsSL --max-time 15 -K "\$CURL_CFG" -o "\$TMP"
+if [ ! -f "\$PEERS_FILE" ] || ! cmp -s "\$TMP" "\$PEERS_FILE"; then
+  install -m 600 "\$TMP" "\$PEERS_FILE"
+  if ! curl -fsS -X POST --max-time 30 "\$CTRL_URL" >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      if systemctl is-active --quiet {$nodeUnit}; then
+        systemctl reload {$nodeUnit} 2>/dev/null || systemctl kill -s HUP {$nodeUnit} 2>/dev/null || true
+      fi
+    elif [ -f /run/{$rcNodeUnit}.pid ]; then
+      kill -HUP "\$(cat /run/{$rcNodeUnit}.pid)" 2>/dev/null || true
+    fi
+  fi
+fi
+EOF_PS
+chmod 0700 {$peersSyncBin}
+if [ "\$INIT_SYS" = "systemd" ]; then
+  TMP_PS=\$(mktemp)
+  TMP_PT=\$(mktemp)
+  cat > "\$TMP_PS" <<'EOF_PSS'
+[Unit]
+Description=Peers hot-reload sync ({$nid})
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+StandardOutput=null
+StandardError=null
+ExecStart={$peersSyncBin}
+EOF_PSS
+  cat > "\$TMP_PT" <<'EOF_PST'
+[Unit]
+Description=Periodic peers hot-reload sync ({$nid})
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+EOF_PST
+  PS_CHANGED=0
+  if [ ! -f /etc/systemd/system/{$peersSyncUnit}.service ] || ! cmp -s "\$TMP_PS" /etc/systemd/system/{$peersSyncUnit}.service; then
+    install -m 0600 "\$TMP_PS" /etc/systemd/system/{$peersSyncUnit}.service
+    PS_CHANGED=1
+  fi
+  if [ ! -f /etc/systemd/system/{$peersSyncUnit}.timer ] || ! cmp -s "\$TMP_PT" /etc/systemd/system/{$peersSyncUnit}.timer; then
+    install -m 0600 "\$TMP_PT" /etc/systemd/system/{$peersSyncUnit}.timer
+    PS_CHANGED=1
+  fi
+  rm -f "\$TMP_PS" "\$TMP_PT"
+  if [ "\$PS_CHANGED" = "1" ]; then
+    systemctl daemon-reload
+  fi
+  if [ "\$PS_CHANGED" = "1" ] || ! systemctl is-active --quiet {$peersSyncUnit}.timer; then
+    systemctl enable --now {$peersSyncUnit}.timer >/dev/null 2>&1 || true
+  fi
+else
+  (crontab -l 2>/dev/null | grep -v "{$peersSyncBin}" || true; echo "* * * * * {$peersSyncBin} >/dev/null 2>&1") | crontab -
 fi
 {$landingBlock}
 {$meterBlock}
 {$vpsSyncBlock}
 # Auto-clean old kcp-over-tcp service if this node was switched from kcp to yamabiko
 if [ "\$INIT_SYS" = "systemd" ]; then
-  systemctl disable --now kcp-over-tcp-node-{$nid}.service 2>/dev/null || true
-  rm -f /etc/systemd/system/kcp-over-tcp-node-{$nid}.service
-  systemctl daemon-reload
+  if [ -f /etc/systemd/system/kcp-over-tcp-node-{$nid}.service ]; then
+    systemctl disable --now kcp-over-tcp-node-{$nid}.service 2>/dev/null || true
+    rm -f /etc/systemd/system/kcp-over-tcp-node-{$nid}.service
+    systemctl daemon-reload
+  fi
 else
   rc-service kcp-over-tcp-node-{$nid} stop 2>/dev/null || true
   rc-update del kcp-over-tcp-node-{$nid} default 2>/dev/null || true
@@ -1966,7 +2091,7 @@ else
 fi
 nft delete table inet kcp_landing_node_{$nid} 2>/dev/null || true
 rm -f /etc/kcp-over-tcp/node-{$nid}.yaml /etc/kcp-over-tcp/node-{$nid}.sha256
-echo "Done! {$rcNodeUnit} ({$tunName}, {$tunAddr}) ready on \$INIT_SYS (auto-sync every 1m)."
+echo "Done! {$rcNodeUnit} ({$tunName}, {$tunAddr}) ready on \$INIT_SYS (hot-reload 127.0.0.1:{$ctrlPort})."
 BASH;
         }
 
@@ -2172,16 +2297,17 @@ fi
 {$vpsSyncBlock}
 # Auto-clean old tsubasa-tun service if this node was switched from yamabiko to kcp
 if [ "\$INIT_SYS" = "systemd" ]; then
-  systemctl disable --now tsubasa-node-{$nid}.service 2>/dev/null || true
-  rm -f /etc/systemd/system/tsubasa-node-{$nid}.service
+  systemctl disable --now tsubasa-node-{$nid}.service tsubasa-node-{$nid}-peers-sync.timer tsubasa-node-{$nid}-peers-sync.service 2>/dev/null || true
+  rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.timer /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.service
   systemctl daemon-reload
 else
   rc-service tsubasa-node-{$nid} stop 2>/dev/null || true
   rc-update del tsubasa-node-{$nid} default 2>/dev/null || true
   rm -f /etc/init.d/tsubasa-node-{$nid}
+  (crontab -l 2>/dev/null | grep -v "/usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh" || true) | crontab - 2>/dev/null || true
 fi
 nft delete table inet tsubasa_landing_node_{$nid} 2>/dev/null || true
-rm -f /etc/tsubasa/node-{$nid}.sha256
+rm -f /usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh /etc/tsubasa/node-{$nid}.curl /etc/tsubasa/peers-node-{$nid}.toml /etc/tsubasa/node-{$nid}.sha256
 echo "Done! {$rcUnit} listening on \${LISTEN_ADDR} via \$INIT_SYS (auto-sync every 1m)."
 BASH;
     }
