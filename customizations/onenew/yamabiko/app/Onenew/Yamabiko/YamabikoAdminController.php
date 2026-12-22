@@ -109,7 +109,7 @@ class YamabikoAdminController extends Controller
                     'look_name' => (string) ($n->look_name ?? ($srv['look_name'] ?? 'www.cloudflare.com')),
                     'hop_interval' => (string) ($n->hop_interval ?? ($srv['hop_interval'] ?? '3m')),
                     'paths' => (int) ($n->paths ?? ($srv['paths'] ?? 4)),
-                    'streams_tcp' => $n->streams_tcp !== null ? (bool) $n->streams_tcp : (bool) ($srv['streams_tcp'] ?? false),
+                    'streams_tcp' => $n->streams_tcp !== null ? (bool) $n->streams_tcp : (bool) ($srv['streams_tcp'] ?? true),
                     'ymbk_transport' => (string) ($n->ymbk_transport ?? 'udp'),
                     'ymbk_max_rate' => (string) ($n->ymbk_max_rate ?? ''),
                     'ymbk_window' => (string) ($n->ymbk_window ?? ''),
@@ -593,7 +593,7 @@ class YamabikoAdminController extends Controller
             $payload['look_name'] = trim((string) ($data['look_name'] ?? '')) ?: (string) ($server->look_name ?? 'www.cloudflare.com');
             $payload['hop_interval'] = trim((string) ($data['hop_interval'] ?? '')) ?: (string) ($server->hop_interval ?? '3m');
             $payload['paths'] = !empty($data['paths']) ? max(1, min(8, (int) $data['paths'])) : (int) ($server->paths ?? 4);
-            $payload['streams_tcp'] = array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : (bool) ($server->streams_tcp ?? false);
+            $payload['streams_tcp'] = array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : (bool) ($server->streams_tcp ?? true);
             $tr = (string) ($data['ymbk_transport'] ?? 'udp');
             $payload['ymbk_transport'] = in_array($tr, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true) ? $tr : 'udp';
             $rate = trim((string) ($data['ymbk_max_rate'] ?? ''));

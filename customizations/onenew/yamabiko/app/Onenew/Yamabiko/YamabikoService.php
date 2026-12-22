@@ -1761,7 +1761,7 @@ SBLK;
             } elseif ($lookMode === 'obfs') {
                 $lookFlags = ' -obfs';
             }
-            $streamsFlag = ((bool) ($eff->streams_tcp ?? false)) ? ' -streams' : '';
+            $streamsFlag = ((bool) ($eff->streams_tcp ?? true)) ? ' -streams' : '';
             // tsubasa-tun forbids combining -transport faketcp with -tcp-listen.
             $tcpFlag = ($ymbkTr !== 'faketcp' && !empty($eff->tcp_listen_port)) ? (' -tcp-listen :' . (int) $eff->tcp_listen_port) : '';
             $hopFlag = trim((string) ($eff->hop_interval ?? ''));

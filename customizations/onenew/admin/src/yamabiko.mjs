@@ -213,7 +213,7 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   look_name: 'www.cloudflare.com',
   hop_interval: '3m',
   paths: 4,
-  streams_tcp: false,
+  streams_tcp: true,
   ymbk_transport: 'udp',
   ymbk_max_rate: '',
   ymbk_window: '',
