@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v300.07';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v300.07/yamabiko-300.07-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v310.29';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v310.29/yamabiko-310.29-windows-amd64.zip';
     public const DEFAULT_KCP_VERSION = 'v1.4.0';
     public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-amd64.tar.gz';
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
