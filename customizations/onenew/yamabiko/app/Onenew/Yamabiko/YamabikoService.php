@@ -685,6 +685,7 @@ YAML . "\n";
             ],
             'route' => [
                 'rules' => [
+                    ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
                     ['ip_is_private' => true, 'outbound' => 'direct'],
                 ],
                 'final' => 'landing',
@@ -1481,6 +1482,7 @@ PS;
             ],
             'route' => [
                 'rules' => [
+                    ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
                     ['ip_is_private' => true, 'outbound' => 'direct'],
                 ],
                 'final' => 'landing',
