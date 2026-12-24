@@ -6,12 +6,12 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v310.29';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v310.29/yamabiko-310.29-windows-amd64.zip';
-    public const DEFAULT_KCP_VERSION = 'v1.4.0';
-    public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-amd64.tar.gz';
-    public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-linux-arm64.tar.gz';
-    public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.4.0/kcp-over-tcp-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v310.34';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v310.34/yamabiko-310.34-windows-amd64.zip';
+    public const DEFAULT_KCP_VERSION = 'v1.6.1';
+    public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.1/kcp-over-tcp-linux-amd64.tar.gz';
+    public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.1/kcp-over-tcp-linux-arm64.tar.gz';
+    public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.1/kcp-over-tcp-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-amd64';
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-arm64';
@@ -1169,7 +1169,8 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "\$TMP_DIR"' EXIT
 
-if [ ! -x /usr/local/bin/kcp-over-tcp ]; then
+CUR_KCP_VER=\$(cat /etc/kcp-over-tcp/.version 2>/dev/null || echo "")
+if [ ! -x /usr/local/bin/kcp-over-tcp ] || [ "\$CUR_KCP_VER" != "\${VERSION}" ]; then
   echo "[1/3] Downloading kcp-over-tcp \${VERSION} (\${K_ARCH})..."
   URL="https://github.com/filefox/kcp-over-tcp/releases/download/\${VERSION}/kcp-over-tcp-linux-\${K_ARCH}.tar.gz"
   curl -fsSL "\$URL" -o "\$TMP_DIR/kcp.tar.gz"
@@ -1183,8 +1184,10 @@ if [ ! -x /usr/local/bin/kcp-over-tcp ]; then
     exit 1
   fi
   install -m 755 "\$BIN" /usr/local/bin/kcp-over-tcp
+  mkdir -p /etc/kcp-over-tcp
+  echo "\${VERSION}" > /etc/kcp-over-tcp/.version
 else
-  echo "[1/3] kcp-over-tcp already installed, skipping download."
+  echo "[1/3] kcp-over-tcp \${VERSION} already installed, skipping download."
 fi
 
 echo "[2/3] Writing /etc/kcp-over-tcp/server.yaml..."
@@ -1195,6 +1198,7 @@ mode: server
 psk: "{$psk}"
 cipher: aes-256-gcm
 listen_addr: "\${LISTEN_HOST}:\${LISTEN_PORT}"
+share_port: false
 verify_checksum: true
 pending_limit: 4096
 pending_timeout: 5s
@@ -2105,6 +2109,7 @@ BASH;
         $psk = self::escapeTomlString(self::kcpPsk($eff));
         $sni = self::escapeTomlString(trim((string) ($eff->kcp_sni ?? '')) ?: 'www.microsoft.com');
         $kcpSection = self::renderKcpSectionYaml($eff, true, '0.25');
+        $kcpVer = self::DEFAULT_KCP_VERSION;
         $kcpAmd64Url = self::DEFAULT_KCP_LINUX_AMD64_URL;
         $kcpArm64Url = self::DEFAULT_KCP_LINUX_ARM64_URL;
 
@@ -2206,8 +2211,9 @@ case "\$ARCH" in
   *) echo "ERROR: Unsupported architecture: \$ARCH" >&2; exit 1 ;;
 esac
 
-if [ ! -x /usr/local/bin/kcp-over-tcp ]; then
-  echo "[1/3] Downloading kcp-over-tcp..."
+CUR_KCP_VER=\$(cat /etc/kcp-over-tcp/.version 2>/dev/null || echo "")
+if [ ! -x /usr/local/bin/kcp-over-tcp ] || [ "\$CUR_KCP_VER" != "{$kcpVer}" ]; then
+  echo "[1/3] Downloading kcp-over-tcp {$kcpVer}..."
   TMP=\$(mktemp -d)
   trap 'rm -rf "\$TMP"' EXIT
   curl -fSL "\$KCP_URL" -o "\$TMP/kcp.tar.gz"
@@ -2215,8 +2221,10 @@ if [ ! -x /usr/local/bin/kcp-over-tcp ]; then
   BIN=\$(find "\$TMP" -type f -name 'kcp-over-tcp*' ! -name '*.tar.gz' | head -n1 || true)
   [ -n "\$BIN" ] || { echo "ERROR: kcp-over-tcp binary not found in archive" >&2; exit 1; }
   install -m 0755 "\$BIN" /usr/local/bin/kcp-over-tcp
+  mkdir -p /etc/kcp-over-tcp
+  echo "{$kcpVer}" > /etc/kcp-over-tcp/.version
 else
-  echo "[1/3] kcp-over-tcp already installed, skipping download."
+  echo "[1/3] kcp-over-tcp {$kcpVer} already installed, skipping download."
 fi
 
 LISTEN_HOST="{$baseHost}"
@@ -2241,6 +2249,7 @@ mode: server
 psk: "{$psk}"
 cipher: aes-256-gcm
 listen_addr: "\${LISTEN_ADDR}"
+share_port: false
 verify_checksum: true
 keepalive_interval: 20s
 conn_num: 3
