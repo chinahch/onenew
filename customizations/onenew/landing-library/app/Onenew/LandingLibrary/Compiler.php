@@ -52,7 +52,15 @@ final class Compiler
             $primaryTag=$emit($primaryId,'落地');
             $backupId=$binding['backup_landing_id']??null;
             $backupTag=$backupId!==null?$emit($backupId,'备用落地'):null;
-            $activeTag=($backupTag!==null && ($activeRoles[$primaryId]??'primary')==='backup')?$backupTag:$primaryTag;
+            $role=$activeRoles[$primaryId]??'primary';
+            if($backupTag===null && $role==='direct'){
+                // Keep primary outbound emitted for ongoing probes.
+                // Global fallback omits the catch-all rule so traffic uses kernel default direct;
+                // domain fallback explicitly targets built-in 'direct' so it doesn't fall into a global landing.
+                if($binding['domains'])$rules[]=$core==='singbox'?['outbound'=>'direct','domain_suffix'=>$binding['domains']]:['type'=>'field','outboundTag'=>'direct','domain'=>array_map(fn($d)=>'domain:'.$d,$binding['domains'])];
+                continue;
+            }
+            $activeTag=($backupTag!==null && $role==='backup')?$backupTag:$primaryTag;
             if($binding['domains'])$rules[]=$core==='singbox'?['outbound'=>$activeTag,'domain_suffix'=>$binding['domains']]:['type'=>'field','outboundTag'=>$activeTag,'domain'=>array_map(fn($d)=>'domain:'.$d,$binding['domains'])];
             if($binding['global'])$global[]=$core==='singbox'?['outbound'=>$activeTag]:['type'=>'field','outboundTag'=>$activeTag,'network'=>'tcp,udp'];
         }

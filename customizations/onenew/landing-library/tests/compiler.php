@@ -19,5 +19,12 @@ $backupActive=Compiler::compile($backupBindings,'singbox',$resolve,[1=>'backup']
 if($backupActive['custom_routes']!==[['outbound'=>'landing_3','domain_suffix'=>['example.com']],['outbound'=>'landing_2']])throw new \RuntimeException('backup active routing failed');
 $xrayBackup=Compiler::compile([['landing_id'=>1,'backup_landing_id'=>2,'global'=>true,'domains'=>[]]],'xray-caddy',fn($id)=>['enabled'=>true,'variants'=>['xray-caddy'=>['tag'=>'draft','protocol'=>'socks','settings'=>['servers'=>[['address'=>'example.test','port'=>1080]]]]]],[1=>'backup']);
 if($xrayBackup['custom_routes']!==[['type'=>'field','outboundTag'=>'landing_2','network'=>'tcp,udp']])throw new \RuntimeException('xray backup active routing failed');
+$directGlobal=Compiler::compile([['landing_id'=>1,'global'=>true,'domains'=>[]]],'singbox',$resolve,[1=>'direct']);
+if(count($directGlobal['custom_outbounds'])!==1 || $directGlobal['custom_outbounds'][0]['tag']!=='landing_1')throw new \RuntimeException('direct global must keep primary outbound for probing');
+if($directGlobal['custom_routes']!==[])throw new \RuntimeException('direct global must omit catch-all rule');
+$directDomain=Compiler::compile([['landing_id'=>1,'global'=>false,'domains'=>['example.com']],['landing_id'=>2,'global'=>true,'domains'=>[]]],'singbox',$resolve,[1=>'direct']);
+if($directDomain['custom_routes']!==[['outbound'=>'direct','domain_suffix'=>['example.com']],['outbound'=>'landing_2']])throw new \RuntimeException('direct domain routing failed');
+$directIgnoredWithBackup=Compiler::compile([['landing_id'=>1,'backup_landing_id'=>2,'global'=>true,'domains'=>[]]],'singbox',$resolve,[1=>'direct']);
+if($directIgnoredWithBackup['custom_routes']!==[['outbound'=>'landing_1']])throw new \RuntimeException('binding with backup must never fall back to direct');
 echo "landing compiler: pass\n";
 }

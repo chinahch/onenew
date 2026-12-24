@@ -7,7 +7,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Panel-side strict primary -> backup landing failover with mandatory failback to primary.
+ * Panel-side strict primary failover with mandatory failback to primary:
+ * - With backup_landing_id: primary fails -> switch to healthy backup (never direct if both fail); primary recovers -> strictly switch back to primary.
+ * - Without backup_landing_id: primary fails -> switch to direct; primary recovers -> strictly switch back to primary.
  * Reuses ProbeStages landing results (no cron, no new agent protocol, no DB migration).
  */
 final class LandingFailover
@@ -38,7 +40,14 @@ final class LandingFailover
         return is_array($data) ? $data : [];
     }
 
-    /** @return array<int, string> Maps primary landing_id => 'primary'|'backup' for currently matching bindings. */
+    private static function bindingBackupId(array $binding): int
+    {
+        return isset($binding['backup_landing_id']) && $binding['backup_landing_id'] !== null
+            ? (int) $binding['backup_landing_id']
+            : 0;
+    }
+
+    /** @return array<int, string> Maps primary landing_id => 'backup'|'direct' for currently matching bindings. */
     public static function activeMap(Server $node): array
     {
         $bindings = $node->onenew_landing_bindings;
@@ -52,15 +61,19 @@ final class LandingFailover
         $map = [];
         foreach ($bindings as $binding) {
             $primaryId = (int) ($binding['landing_id'] ?? 0);
-            $backupId = isset($binding['backup_landing_id']) && $binding['backup_landing_id'] !== null
-                ? (int) $binding['backup_landing_id']
-                : 0;
-            if ($primaryId <= 0 || $backupId <= 0) {
+            if ($primaryId <= 0) {
                 continue;
             }
+            $backupId = self::bindingBackupId($binding);
             $entry = $state[$primaryId] ?? null;
-            if (is_array($entry) && (int) ($entry['backup_id'] ?? 0) === $backupId && ($entry['active'] ?? 'primary') === 'backup') {
+            if (!is_array($entry) || (int) ($entry['backup_id'] ?? 0) !== $backupId) {
+                continue;
+            }
+            $active = $entry['active'] ?? 'primary';
+            if ($backupId > 0 && $active === 'backup') {
                 $map[$primaryId] = 'backup';
+            } elseif ($backupId === 0 && $active === 'direct') {
+                $map[$primaryId] = 'direct';
             }
         }
         return $map;
@@ -77,12 +90,10 @@ final class LandingFailover
         $result = [];
         foreach ($node->onenew_landing_bindings as $binding) {
             $primaryId = (int) ($binding['landing_id'] ?? 0);
-            $backupId = isset($binding['backup_landing_id']) && $binding['backup_landing_id'] !== null
-                ? (int) $binding['backup_landing_id']
-                : 0;
-            if ($primaryId <= 0 || $backupId <= 0) {
+            if ($primaryId <= 0) {
                 continue;
             }
+            $backupId = self::bindingBackupId($binding);
             $entry = $state[$primaryId] ?? null;
             if (!is_array($entry) || (int) ($entry['backup_id'] ?? 0) !== $backupId) {
                 $result[(string) $primaryId] = [
@@ -100,9 +111,13 @@ final class LandingFailover
                 ];
                 continue;
             }
+            $active = $entry['active'] ?? 'primary';
+            if (!in_array($active, ['primary', 'backup', 'direct'], true)) {
+                $active = 'primary';
+            }
             $result[(string) $primaryId] = [
                 'backup_id' => $backupId,
-                'active' => ($entry['active'] ?? 'primary') === 'backup' ? 'backup' : 'primary',
+                'active' => $active,
                 'fail_streak' => (int) ($entry['fail_streak'] ?? 0),
                 'ok_streak' => (int) ($entry['ok_streak'] ?? 0),
                 'primary_state' => (string) ($entry['primary_state'] ?? 'unknown'),
@@ -131,17 +146,14 @@ final class LandingFailover
         $valid = [];
         foreach (is_array($node->onenew_landing_bindings) ? $node->onenew_landing_bindings : [] as $binding) {
             $primaryId = (int) ($binding['landing_id'] ?? 0);
-            $backupId = isset($binding['backup_landing_id']) && $binding['backup_landing_id'] !== null
-                ? (int) $binding['backup_landing_id']
-                : 0;
-            if ($primaryId > 0 && $backupId > 0) {
-                $valid[$primaryId] = $backupId;
+            if ($primaryId > 0) {
+                $valid[$primaryId] = self::bindingBackupId($binding);
             }
         }
         $next = [];
         foreach ($state as $primaryId => $entry) {
             $pid = (int) $primaryId;
-            if (isset($valid[$pid]) && is_array($entry) && (int) ($entry['backup_id'] ?? 0) === $valid[$pid]) {
+            if (array_key_exists($pid, $valid) && is_array($entry) && (int) ($entry['backup_id'] ?? 0) === $valid[$pid]) {
                 $next[$pid] = $entry;
             }
         }
@@ -156,7 +168,7 @@ final class LandingFailover
     }
 
     /**
-     * Evaluate a completed probe task and transition primary<->backup state.
+     * Evaluate a completed probe task and transition primary<->(backup|direct) state.
      * Returns true when a switch occurred and node routes were recompiled.
      */
     public static function record(Server $node, array $task, ?int $now = null): bool
@@ -168,11 +180,8 @@ final class LandingFailover
         $pairs = [];
         foreach ($bindings as $binding) {
             $primaryId = (int) ($binding['landing_id'] ?? 0);
-            $backupId = isset($binding['backup_landing_id']) && $binding['backup_landing_id'] !== null
-                ? (int) $binding['backup_landing_id']
-                : 0;
-            if ($primaryId > 0 && $backupId > 0) {
-                $pairs[$primaryId] = $backupId;
+            if ($primaryId > 0) {
+                $pairs[$primaryId] = self::bindingBackupId($binding);
             }
         }
         if (!$pairs) {
@@ -217,7 +226,7 @@ final class LandingFailover
                 'last_reason' => '',
             ];
             $pRes = $byTag['landing_' . $primaryId] ?? null;
-            $bRes = $byTag['landing_' . $backupId] ?? null;
+            $bRes = $backupId > 0 ? ($byTag['landing_' . $backupId] ?? null) : null;
             if ($pRes === null) {
                 $next[$primaryId] = $entry;
                 continue;
@@ -233,7 +242,7 @@ final class LandingFailover
             if ($pRes['state'] === 'succeeded') {
                 $entry['fail_streak'] = 0;
                 $entry['ok_streak'] = (int) $entry['ok_streak'] + 1;
-                if ($entry['active'] === 'backup' && $entry['ok_streak'] >= self::RECOVER_THRESHOLD) {
+                if ($entry['active'] !== 'primary' && $entry['ok_streak'] >= self::RECOVER_THRESHOLD) {
                     $entry['active'] = 'primary';
                     $entry['switched_at'] = $ts;
                     $entry['last_reason'] = 'primary_recovered';
@@ -243,13 +252,25 @@ final class LandingFailover
             } elseif (self::executedFailure($pRes)) {
                 $entry['ok_streak'] = 0;
                 $entry['fail_streak'] = (int) $entry['fail_streak'] + 1;
-                $backupOk = $bRes !== null && $bRes['state'] === 'succeeded';
-                if ($entry['active'] === 'primary' && $entry['fail_streak'] >= self::FAIL_THRESHOLD && $backupOk) {
-                    $entry['active'] = 'backup';
-                    $entry['switched_at'] = $ts;
-                    $entry['last_reason'] = 'primary_failed';
-                    $switched = true;
-                    $logs[] = "node={$nodeId} primary={$primaryId} backup={$backupId} -> backup (primary_failed:{$pRes['error_code']})";
+                if ($entry['active'] === 'primary' && $entry['fail_streak'] >= self::FAIL_THRESHOLD) {
+                    if ($backupId > 0) {
+                        // Backup configured: switch only to healthy backup; NEVER fall back to direct.
+                        $backupOk = $bRes !== null && $bRes['state'] === 'succeeded';
+                        if ($backupOk) {
+                            $entry['active'] = 'backup';
+                            $entry['switched_at'] = $ts;
+                            $entry['last_reason'] = 'primary_failed';
+                            $switched = true;
+                            $logs[] = "node={$nodeId} primary={$primaryId} backup={$backupId} -> backup (primary_failed:{$pRes['error_code']})";
+                        }
+                    } else {
+                        // No backup configured: fall back to direct until primary recovers.
+                        $entry['active'] = 'direct';
+                        $entry['switched_at'] = $ts;
+                        $entry['last_reason'] = 'primary_failed_direct';
+                        $switched = true;
+                        $logs[] = "node={$nodeId} primary={$primaryId} backup=0 -> direct (primary_failed:{$pRes['error_code']})";
+                    }
                 }
             }
             $next[$primaryId] = $entry;

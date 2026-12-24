@@ -55,7 +55,11 @@ final class AiExitResolver
             if (self::matchesAny((array) ($binding['domains'] ?? []), $targets)) {
                 $pid = (int) ($binding['landing_id'] ?? 0);
                 $bid = isset($binding['backup_landing_id']) ? (int) $binding['backup_landing_id'] : 0;
-                $effectiveId = ($bid > 0 && ($activeRoles[$pid] ?? 'primary') === 'backup') ? $bid : $pid;
+                $role = $activeRoles[$pid] ?? 'primary';
+                if ($bid <= 0 && $role === 'direct') {
+                    return ['exit_key' => 'direct', 'label' => '本机直连（主故障兜底）', 'mode' => 'direct', 'landing_id' => null, 'outbound' => null];
+                }
+                $effectiveId = ($bid > 0 && $role === 'backup') ? $bid : $pid;
                 return self::landingExit($effectiveId, $landingRows, $customByTag, $core);
             }
         }
@@ -64,7 +68,11 @@ final class AiExitResolver
             if (($binding['global'] ?? false) === true) {
                 $pid = (int) ($binding['landing_id'] ?? 0);
                 $bid = isset($binding['backup_landing_id']) ? (int) $binding['backup_landing_id'] : 0;
-                $effectiveId = ($bid > 0 && ($activeRoles[$pid] ?? 'primary') === 'backup') ? $bid : $pid;
+                $role = $activeRoles[$pid] ?? 'primary';
+                if ($bid <= 0 && $role === 'direct') {
+                    return ['exit_key' => 'direct', 'label' => '本机直连（主故障兜底）', 'mode' => 'direct', 'landing_id' => null, 'outbound' => null];
+                }
+                $effectiveId = ($bid > 0 && $role === 'backup') ? $bid : $pid;
                 return self::landingExit($effectiveId, $landingRows, $customByTag, $core);
             }
         }
