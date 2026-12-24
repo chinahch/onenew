@@ -44,19 +44,28 @@ final class AiExitResolver
     private static function resolve(Server $node, array $targets, Collection $landingRows, Collection $routes, array $customByTag, string $core): array
     {
         $bindings = is_array($node->onenew_landing_bindings) ? $node->onenew_landing_bindings : [];
+        $activeRoles = class_exists(\App\Onenew\LandingLibrary\LandingFailover::class)
+            ? \App\Onenew\LandingLibrary\LandingFailover::activeMap($node)
+            : [];
 
         foreach ($bindings as $binding) {
             if (($binding['global'] ?? false) === true) {
                 continue;
             }
             if (self::matchesAny((array) ($binding['domains'] ?? []), $targets)) {
-                return self::landingExit((int) ($binding['landing_id'] ?? 0), $landingRows, $customByTag, $core);
+                $pid = (int) ($binding['landing_id'] ?? 0);
+                $bid = isset($binding['backup_landing_id']) ? (int) $binding['backup_landing_id'] : 0;
+                $effectiveId = ($bid > 0 && ($activeRoles[$pid] ?? 'primary') === 'backup') ? $bid : $pid;
+                return self::landingExit($effectiveId, $landingRows, $customByTag, $core);
             }
         }
 
         foreach ($bindings as $binding) {
             if (($binding['global'] ?? false) === true) {
-                return self::landingExit((int) ($binding['landing_id'] ?? 0), $landingRows, $customByTag, $core);
+                $pid = (int) ($binding['landing_id'] ?? 0);
+                $bid = isset($binding['backup_landing_id']) ? (int) $binding['backup_landing_id'] : 0;
+                $effectiveId = ($bid > 0 && ($activeRoles[$pid] ?? 'primary') === 'backup') ? $bid : $pid;
+                return self::landingExit($effectiveId, $landingRows, $customByTag, $core);
             }
         }
 

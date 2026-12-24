@@ -41,4 +41,7 @@ final class LandingController extends Controller
             abort_if(Library::references($id,true)->isNotEmpty(),409,'落地正在被节点引用，不能删除');DB::table(Library::TABLE)->where('id',$id)->delete();});
         return $this->response(['ok'=>true]);
     }
+    public function failover(int $nodeId) {
+        return $this->response(['data'=>LandingFailover::statusForNode($nodeId)]);
+    }
 }

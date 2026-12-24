@@ -17,8 +17,8 @@ final class Library
         })->orderBy('id');
         if($lock)$query->lockForUpdate();
         return $query->get()->filter(fn($node)=>
-            collect($node->onenew_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id)
-            || collect($node->onenew_pending_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id)
+            collect($node->onenew_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id || (int)($binding['backup_landing_id']??0)===$id)
+            || collect($node->onenew_pending_landing_bindings??[])->contains(fn($binding)=>(int)($binding['landing_id']??0)===$id || (int)($binding['backup_landing_id']??0)===$id)
         );
     }
     public static function summary(object $row): array {
@@ -64,7 +64,7 @@ final class Library
         try{return Compiler::compile($bindings,self::core($node),function($id)use($override){
             if($override && $id===$override['id'])return $override;
             $row=DB::table(self::TABLE)->find($id);return $row?self::payload($row)+['enabled'=>(bool)$row->enabled]:null;
-        });}catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){abort($e->getStatusCode(),'节点 '.$node->id.'：'.$e->getMessage());}
+        },class_exists(LandingFailover::class)?LandingFailover::activeMap($node):[]);}catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){abort($e->getStatusCode(),'节点 '.$node->id.'：'.$e->getMessage());}
     }
     public static function restorePendingBindings(Server $node,array $metrics): void {
         if(empty($node->onenew_pending_landing_bindings))return;

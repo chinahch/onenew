@@ -39,6 +39,11 @@ trait HasLandingBindings
                 $compiled=Library::compile($node);$node->custom_outbounds=$compiled['custom_outbounds'];$node->custom_routes=$compiled['custom_routes'];
             }
         });
+        static::saved(function($node){
+            if(class_exists(LandingFailover::class)){
+                LandingFailover::syncForNode($node);
+            }
+        });
     }
 }
 

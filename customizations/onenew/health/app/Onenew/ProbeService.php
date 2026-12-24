@@ -157,6 +157,13 @@ class ProbeService
                 $state = $code === 'unsupported' ? 'unsupported' : 'pending';
             }
             $this->finish($task, $state, $code);
+            if (class_exists(\App\Onenew\LandingLibrary\LandingFailover::class)) {
+                try {
+                    \App\Onenew\LandingLibrary\LandingFailover::record($node, $task);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Landing failover evaluation skipped for node '.$node->id.': '.get_class($e));
+                }
+            }
         });
     }
 

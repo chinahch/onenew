@@ -10,10 +10,15 @@ final class ProbeStages
         if (count($outs) > 8) throw new ProbeUnavailable('configuration_unavailable');
         $names = []; $variants = [];
         foreach ($node->onenew_landing_bindings ?? [] as $binding) {
-            $row = \Illuminate\Support\Facades\DB::table('onenew_landings')->find($binding['landing_id']);
-            if (!$row || !$row->enabled) throw new ProbeUnavailable('configuration_unavailable');
-            $names['landing_'.$row->id] = (string) $row->name;
-            $variants['landing_'.$row->id] = \App\Onenew\LandingLibrary\Library::payload($row)['variants'][$kernel === 'xray' ? 'xray-caddy' : 'singbox'] ?? null;
+            foreach ([$binding['landing_id'] ?? null, $binding['backup_landing_id'] ?? null] as $lid) {
+                if (!$lid) continue;
+                $tag = 'landing_'.$lid;
+                if (isset($names[$tag])) continue;
+                $row = \Illuminate\Support\Facades\DB::table('onenew_landings')->find($lid);
+                if (!$row || !$row->enabled) throw new ProbeUnavailable('configuration_unavailable');
+                $names[$tag] = (string) $row->name;
+                $variants[$tag] = \App\Onenew\LandingLibrary\Library::payload($row)['variants'][$kernel === 'xray' ? 'xray-caddy' : 'singbox'] ?? null;
+            }
         }
         $landings = [];
         foreach ($outs as $index=>$out) {

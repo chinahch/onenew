@@ -9,7 +9,15 @@ $resolve=fn($id)=>['enabled'=>true,'variants'=>['singbox'=>['tag'=>'draft','prot
 $bindings=[['landing_id'=>1,'global'=>false,'domains'=>['example.com','sub.example.com']],['landing_id'=>2,'global'=>true,'domains'=>[]]];
 $value=Compiler::compile($bindings,'singbox',$resolve);
 if($value['custom_routes']!==[['outbound'=>'landing_1','domain_suffix'=>['example.com','sub.example.com']],['outbound'=>'landing_2']])throw new \RuntimeException('ordered rule compilation failed');
-$invalid=[array_reverse($bindings),[['landing_id'=>1,'global'=>false,'domains'=>['example.com']],['landing_id'=>2,'global'=>false,'domains'=>['sub.example.com']]],[$bindings[1],$bindings[1]]];
+$invalid=[array_reverse($bindings),[['landing_id'=>1,'global'=>false,'domains'=>['example.com']],['landing_id'=>2,'global'=>false,'domains'=>['sub.example.com']]],[$bindings[1],$bindings[1]],[['landing_id'=>1,'backup_landing_id'=>1,'global'=>true,'domains'=>[]]],[['landing_id'=>1,'backup_landing_id'=>0,'global'=>true,'domains'=>[]]]];
 foreach($invalid as $v){try{Compiler::bindings($v);throw new \LogicException('invalid routing accepted');}catch(\RuntimeException $e){if($e instanceof \LogicException)throw $e;}}
+$backupBindings=[['landing_id'=>1,'backup_landing_id'=>3,'global'=>false,'domains'=>['example.com']],['landing_id'=>2,'backup_landing_id'=>3,'global'=>true,'domains'=>[]]];
+$primaryActive=Compiler::compile($backupBindings,'singbox',$resolve);
+if(count($primaryActive['custom_outbounds'])!==3)throw new \RuntimeException('expected deduplicated primary+backup outbounds');
+if($primaryActive['custom_routes']!==[['outbound'=>'landing_1','domain_suffix'=>['example.com']],['outbound'=>'landing_2']])throw new \RuntimeException('primary active routing failed');
+$backupActive=Compiler::compile($backupBindings,'singbox',$resolve,[1=>'backup']);
+if($backupActive['custom_routes']!==[['outbound'=>'landing_3','domain_suffix'=>['example.com']],['outbound'=>'landing_2']])throw new \RuntimeException('backup active routing failed');
+$xrayBackup=Compiler::compile([['landing_id'=>1,'backup_landing_id'=>2,'global'=>true,'domains'=>[]]],'xray-caddy',fn($id)=>['enabled'=>true,'variants'=>['xray-caddy'=>['tag'=>'draft','protocol'=>'socks','settings'=>['servers'=>[['address'=>'example.test','port'=>1080]]]]]],[1=>'backup']);
+if($xrayBackup['custom_routes']!==[['type'=>'field','outboundTag'=>'landing_2','network'=>'tcp,udp']])throw new \RuntimeException('xray backup active routing failed');
 echo "landing compiler: pass\n";
 }

@@ -31,3 +31,8 @@ test('AI service preset includes Anthropic Auth0 authentication domain',()=>{
  assert.ok(selected.includes('anthropic.auth0.com'));
  assert.ok(selected.includes('openai.auth0.com'));
 });
+test('backup landing validation accepts distinct backup and rejects self-backup',()=>{
+ assert.equal(mod.validateLandingBindings([{landing_id:1,backup_landing_id:2,global:true,domains:[]}]),'');
+ assert.equal(mod.validateLandingBindings([{landing_id:1,backup_landing_id:null,global:true,domains:[]}]),'');
+ assert.match(mod.validateLandingBindings([{landing_id:1,backup_landing_id:1,global:true,domains:[]}]),/相同/);
+});
