@@ -596,7 +596,7 @@ export function YamabikoPage({ react: React, get, post }) {
       ),
       h('div', { className: 'onenew-ymbk-actions' },
         h('a', {
-          href: 'https://github.com/chinahch/onenew/releases/download/yamabiko-client-v1.0.5/YamabikoClient.exe',
+          href: 'https://github.com/chinahch/onenew/releases/download/yamabiko-client-v1.0.6/YamabikoClient.exe',
           target: '_blank',
           rel: 'noopener noreferrer',
           className: 'onenew-ymbk-btn',
