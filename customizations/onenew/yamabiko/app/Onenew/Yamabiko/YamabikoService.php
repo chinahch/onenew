@@ -1084,14 +1084,9 @@ KCP;
 
     public static function renderKcpClientYaml(object $server): string
     {
-        $host = self::kcpListenHost($server);
-        if (!filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $host !== '') {
-            $resolved = @gethostbyname($host);
-            if ($resolved !== $host && filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                $host = $resolved;
-            }
-        }
+        $host = trim(self::kcpListenHost($server), " []\t\n\r");
         $port = self::kcpPort($server);
+        $serverAddr = self::formatHostPort($host, $port);
         $psk = self::escapeTomlString(self::kcpPsk($server));
         $sni = self::escapeTomlString(trim((string) ($server->kcp_sni ?? '')) ?: 'www.microsoft.com');
         $localPort = max(1, min(65535, (int) ($server->kcp_local_port ?? 1083)));
@@ -1101,7 +1096,7 @@ KCP;
 mode: client
 psk: "{$psk}"
 cipher: aes-256-gcm
-server_addr: "{$host}:{$port}"
+server_addr: "{$serverAddr}"
 verify_checksum: true
 keepalive_interval: 20s
 conn_num: 3
@@ -1141,16 +1136,18 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-# kcp-over-tcp v1.4.0 requires an IPv4 listen_addr
-if [[ "\$LISTEN_HOST" == *:* ]]; then
-  AUTO_V4="\$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(\$i=="src") {print \$(i+1); exit}}' || true)"
-  if [ -n "\$AUTO_V4" ]; then
-    echo "Detected IPv6 host; using server IPv4 \$AUTO_V4 for kcp-over-tcp v1.4.0."
-    LISTEN_HOST="\$AUTO_V4"
-  else
-    echo "kcp-over-tcp v1.4.0 requires an IPv4 address. Please set 'KCP-TCP IPv4' in the panel." >&2
-    exit 1
-  fi
+# kcp-over-tcp v1.6+ supports IPv4, IPv6 ([addr]:port), and dual-stack [::]:port
+if [ -z "\$LISTEN_HOST" ]; then
+  LISTEN_ADDR="[::]:\${LISTEN_PORT}"
+elif printf '%s' "\$LISTEN_HOST" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+  LISTEN_ADDR="\${LISTEN_HOST}:\${LISTEN_PORT}"
+elif [[ "\$LISTEN_HOST" == *:* ]]; then
+  BARE_V6="\${LISTEN_HOST#[}"
+  BARE_V6="\${BARE_V6%]}"
+  LISTEN_ADDR="[\${BARE_V6}]:\${LISTEN_PORT}"
+else
+  # Domain entry: listen dual-stack on the server
+  LISTEN_ADDR="[::]:\${LISTEN_PORT}"
 fi
 
 ARCH="$(uname -m)"
@@ -1197,7 +1194,7 @@ cat > /etc/kcp-over-tcp/server.yaml <<EOF
 mode: server
 psk: "{$psk}"
 cipher: aes-256-gcm
-listen_addr: "\${LISTEN_HOST}:\${LISTEN_PORT}"
+listen_addr: "\${LISTEN_ADDR}"
 share_port: false
 verify_checksum: true
 pending_limit: 4096
@@ -1233,7 +1230,7 @@ systemctl daemon-reload
 systemctl enable --now kcp-over-tcp-server.service
 systemctl restart kcp-over-tcp-server.service
 systemctl --no-pager --full status kcp-over-tcp-server.service | head -n 12 || true
-echo "Done! kcp-over-tcp listening via Fake-TCP on \${LISTEN_HOST}:\${LISTEN_PORT}."
+echo "Done! kcp-over-tcp listening via Fake-TCP on \${LISTEN_ADDR}."
 BASH;
     }
 
@@ -2228,18 +2225,20 @@ else
 fi
 
 LISTEN_HOST="{$baseHost}"
-# kcp-over-tcp v1 requires a literal IPv4 address in listen_addr; domains/IPv6 must fall back to local IPv4.
-if ! printf '%s' "\$LISTEN_HOST" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
-  if [ -n "\$LISTEN_HOST" ]; then
-    echo "[info] listen_host '\$LISTEN_HOST' is not an IPv4 literal; auto-detecting local IPv4..."
-  fi
-  LISTEN_HOST=\$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(\$i=="src") print \$(i+1)}' | head -n1 || true)
-fi
+# kcp-over-tcp v1.6+ supports literal IPv4, literal IPv6 ([addr]:port), and dual-stack [::]:port.
 if [ -z "\$LISTEN_HOST" ]; then
-  LISTEN_HOST=\$(curl -4 -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo "0.0.0.0")
+  LISTEN_ADDR="[::]:{$port}"
+elif printf '%s' "\$LISTEN_HOST" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+  LISTEN_ADDR="\${LISTEN_HOST}:{$port}"
+elif [[ "\$LISTEN_HOST" == *:* ]]; then
+  BARE_V6="\${LISTEN_HOST#[}"
+  BARE_V6="\${BARE_V6%]}"
+  LISTEN_ADDR="[\${BARE_V6}]:{$port}"
+else
+  # Domain entry: listen dual-stack on the server
+  echo "[info] listen_host '\$LISTEN_HOST' is a domain; binding dual-stack [::]:{$port}."
+  LISTEN_ADDR="[::]:{$port}"
 fi
-
-LISTEN_ADDR="\${LISTEN_HOST}:{$port}"
 
 echo "[2/3] Writing {$cfgFile} (listen \$LISTEN_ADDR)..."
 mkdir -p /etc/kcp-over-tcp

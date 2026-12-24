@@ -769,7 +769,7 @@ export function YamabikoPage({ react: React, get, post }) {
           h('label', { className: 'onenew-ymbk-field' }, '通道类型',
             h('select', { value: nodeModal.channel, onChange: e => setNodeModal({ ...nodeModal, channel: e.target.value }) },
               h('option', { value: 'yamabiko' }, 'Yamabiko (UDP 多路径 · 支持 IPv4/IPv6)'),
-              h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP · 仅支持 IPv4)'))),
+              h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP · 支持 IPv4/IPv6)'))),
           h('label', { className: 'onenew-ymbk-field' }, '节点地址',
             h('input', { required: true, value: nodeModal.host, onChange: e => setNodeModal({ ...nodeModal, host: e.target.value }), placeholder: '127.0.0.1' })),
           h('label', { className: 'onenew-ymbk-field' }, '本地 SOCKS 端口',
@@ -803,8 +803,6 @@ export function YamabikoPage({ react: React, get, post }) {
               const kcpUnlimited = nodeModal.kcp_bandwidth_mbps === '' || nodeModal.kcp_bandwidth_mbps === null || nodeModal.kcp_bandwidth_mbps === undefined || Number(nodeModal.kcp_bandwidth_mbps) <= 0;
               const disStyle = off => off ? { opacity: 0.5, cursor: 'not-allowed' } : undefined;
               return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
-                isV6 ? h('div', { style: { background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', borderRadius: '6px', padding: '8px 10px', fontSize: '12px', marginBottom: '8px' } },
-                  `⚠️ kcp-over-tcp 仅支持 IPv4，不支持纯 IPv6（${effHost}）。请改选「Yamabiko」，或在下方「KCP-TCP IPv4」填写该服务器的公网 IPv4。`) : null,
                 h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, `kcp-over-tcp 专属设置（服务端 :${nodeModal.kcp_public_port || nodeModal.port || 1083} / 本地 SOCKS :${nodeModal.port || 1083} · 当前模式: ${kcpUnlimited ? 'fast3 不限速' : 'brutal 定速'}）`),
                 h('div', { className: 'onenew-ymbk-grid' },
                   h('label', { className: 'onenew-ymbk-field' }, '服务端监听端口（公网 / NAT 端口）',
@@ -813,8 +811,8 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('input', { value: nodeModal.kcp_sni || '', onChange: e => setNodeModal({ ...nodeModal, kcp_sni: e.target.value }), placeholder: 'www.microsoft.com' })),
                   h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 带宽上限 (Mbps)',
                     h('input', { type: 'number', min: 1, max: 10000, value: nodeModal.kcp_bandwidth_mbps ?? '', onChange: e => setNodeModal({ ...nodeModal, kcp_bandwidth_mbps: e.target.value }), placeholder: '留空 = fast3 不限速（填数字走 brutal）' })),
-                  h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP IPv4（入口为 IPv6 时可填）',
-                    h('input', { value: nodeModal.kcp_ipv4 || '', onChange: e => setNodeModal({ ...nodeModal, kcp_ipv4: e.target.value }), placeholder: '留空自动使用入口/本机 IPv4' })),
+                  h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP 监听/连接地址（可选）',
+                    h('input', { value: nodeModal.kcp_ipv4 || '', onChange: e => setNodeModal({ ...nodeModal, kcp_ipv4: e.target.value }), placeholder: '留空跟随入口地址（支持 IPv4/IPv6/域名）' })),
                   h('label', { className: 'onenew-ymbk-field' }, 'KCP-TCP auto_fec',
                     h('select', { value: nodeModal.kcp_auto_fec ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, kcp_auto_fec: e.target.value === '1' }) },
                       h('option', { value: '0' }, '关闭（固定 10/3 纠错更稳）'),
