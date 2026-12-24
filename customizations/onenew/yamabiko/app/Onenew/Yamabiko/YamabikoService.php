@@ -1099,8 +1099,8 @@ cipher: aes-256-gcm
 server_addr: "{$serverAddr}"
 verify_checksum: true
 keepalive_interval: 20s
-conn_num: 3
-stripe_conns: 3
+conn_num: 1
+stripe_conns: auto
 tls:
   enabled: true
   sni: "{$sni}"
@@ -2261,8 +2261,8 @@ listen_addr: "\${LISTEN_ADDR}"
 share_port: false
 verify_checksum: true
 keepalive_interval: 20s
-conn_num: 3
-stripe_conns: 3
+conn_num: 1
+stripe_conns: auto
 tls:
   enabled: true
   sni: "{$sni}"
