@@ -2212,8 +2212,11 @@ CUR_KCP_VER=\$(cat /etc/kcp-over-tcp/.version 2>/dev/null || echo "")
 NEED_KCP_DL=0
 if [ ! -x /usr/local/bin/kcp-over-tcp ] || [ "\$CUR_KCP_VER" != "{$kcpVer}" ]; then
   NEED_KCP_DL=1
-elif /usr/local/bin/kcp-over-tcp 2>&1 | grep -q 'error while loading shared libraries'; then
-  NEED_KCP_DL=1
+else
+  KCP_CHECK_OUT=\$(/usr/local/bin/kcp-over-tcp 2>&1 || true)
+  if printf '%s' "\$KCP_CHECK_OUT" | grep -q 'error while loading shared libraries'; then
+    NEED_KCP_DL=1
+  fi
 fi
 if [ "\$NEED_KCP_DL" = "1" ]; then
   echo "[1/3] Downloading kcp-over-tcp {$kcpVer} (prefer static)..."
@@ -2288,6 +2291,7 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
+  systemctl reset-failed {$unit} 2>/dev/null || true
   systemctl enable --now {$unit}
   systemctl restart {$unit}
 else
