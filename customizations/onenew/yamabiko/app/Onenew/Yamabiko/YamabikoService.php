@@ -2209,13 +2209,20 @@ case "\$ARCH" in
 esac
 
 CUR_KCP_VER=\$(cat /etc/kcp-over-tcp/.version 2>/dev/null || echo "")
+NEED_KCP_DL=0
 if [ ! -x /usr/local/bin/kcp-over-tcp ] || [ "\$CUR_KCP_VER" != "{$kcpVer}" ]; then
-  echo "[1/3] Downloading kcp-over-tcp {$kcpVer}..."
+  NEED_KCP_DL=1
+elif /usr/local/bin/kcp-over-tcp 2>&1 | grep -q 'error while loading shared libraries'; then
+  NEED_KCP_DL=1
+fi
+if [ "\$NEED_KCP_DL" = "1" ]; then
+  echo "[1/3] Downloading kcp-over-tcp {$kcpVer} (prefer static)..."
   TMP=\$(mktemp -d)
   trap 'rm -rf "\$TMP"' EXIT
   curl -fSL "\$KCP_URL" -o "\$TMP/kcp.tar.gz"
   tar -xzf "\$TMP/kcp.tar.gz" -C "\$TMP"
-  BIN=\$(find "\$TMP" -type f -name 'kcp-over-tcp*' ! -name '*.tar.gz' | head -n1 || true)
+  BIN=\$(find "\$TMP" -type f -name 'kcp-over-tcp-static' | head -n1 || true)
+  [ -n "\$BIN" ] || BIN=\$(find "\$TMP" -type f -name 'kcp-over-tcp' | head -n1 || true)
   [ -n "\$BIN" ] || { echo "ERROR: kcp-over-tcp binary not found in archive" >&2; exit 1; }
   install -m 0755 "\$BIN" /usr/local/bin/kcp-over-tcp
   mkdir -p /etc/kcp-over-tcp
