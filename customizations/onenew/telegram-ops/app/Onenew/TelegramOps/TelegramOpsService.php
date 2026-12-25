@@ -219,12 +219,13 @@ final class TelegramOpsService
             'wechat' => '微信支付',
             'alipay' => '支付宝',
             'bank' => '银行转账',
-            default => '其他渠道',
+            default => '',
         };
+        $channelSuffix = $channelText !== '' ? "（{$channelText}）" : '';
         $timeText = self::escapeHtml($paymentTimeBeijing);
         $amountLine = $amountCents === $expectedCents
-            ? "💵 续费金额：<b>¥{$paid}</b>（{$channelText}）\n"
-            : "💵 实付金额：<b>¥{$paid}</b>（{$channelText}）\n🏷️ 预计金额：<code>¥{$expected}</code>\n";
+            ? "💵 续费金额：<b>¥{$paid}</b>{$channelSuffix}\n"
+            : "💵 实付金额：<b>¥{$paid}</b>{$channelSuffix}\n🏷️ 预计金额：<code>¥{$expected}</code>\n";
         $html = "🧾 <b>续费申请 · 待人工确认</b>\n"
             . "━━━━━━━━━━━━━━━━\n"
             . "👤 用户：<code>{$email}</code>\n"
