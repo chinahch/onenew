@@ -2371,6 +2371,8 @@ if [ "\$INIT_SYS" = "systemd" ]; then
 Description=Local Forwarder Service ({$nid})
 After=network-online.target {$nodeUnit}
 Wants=network-online.target
+PartOf={$nodeUnit}
+BindsTo={$nodeUnit}
 
 [Service]
 Type=simple
@@ -2381,7 +2383,7 @@ Restart=always
 RestartSec=3
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target {$nodeUnit}
 EOF_U
   systemctl daemon-reload
   systemctl enable --now {$landingUnit}
