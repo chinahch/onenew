@@ -264,6 +264,7 @@ final class PortalFeatureTest extends TestCase
         self::assertGreaterThan($oldExpiry,$afterApprove);
 
         // Custom 3 months + one-time discount code -> pending until approved; reject leaves expiry unchanged & releases code.
+        $this->app['auth']->forgetGuards();
         $disc=app(\App\Onenew\UserDiscountService::class)->create($user->id,'percent',20,7,'VIP20OFF','test',1);
         $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'vip20off','period'=>'custom_months','months'=>3],$headers)
             ->assertOk()
@@ -275,6 +276,7 @@ final class PortalFeatureTest extends TestCase
         $other=$this->account();$other->plan_id=$plan->id;$other->save();
         $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'VIP20OFF','period'=>'monthly'],$this->headersFor($other))->assertStatus(422);
 
+        $this->app['auth']->forgetGuards();
         $ridReject=(int)$this->postJson('/api/onenew/user/ai-renew',[
             'period'=>'custom_months','months'=>3,'channel'=>'alipay','transaction_id'=>'ALI202612250002','discount_code'=>'VIP20OFF',
         ],$headers)
@@ -282,6 +284,7 @@ final class PortalFeatureTest extends TestCase
             ->assertJsonPath('status','pending_review')
             ->assertJsonPath('recognition.amount_cents',4800)
             ->json('renewal_id');
+        $this->app['auth']->forgetGuards();
         $this->postJson('/api/onenew/admin/renewals/'.$ridReject.'/review',['approve'=>false],$adminHeaders)
             ->assertOk()
             ->assertJsonPath('status','rejected');
