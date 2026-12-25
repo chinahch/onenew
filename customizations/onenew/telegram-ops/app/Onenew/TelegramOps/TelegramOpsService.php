@@ -204,7 +204,8 @@ final class TelegramOpsService
         string $paymentTimeBeijing,
         string $channel,
         ?string $transactionId = null,
-        ?string $summary = null
+        ?string $summary = null,
+        ?string $photoDataUrl = null
     ): void {
         if (!self::enabled()) {
             return;
@@ -221,15 +222,17 @@ final class TelegramOpsService
             default => '其他渠道',
         };
         $timeText = self::escapeHtml($paymentTimeBeijing);
-        $html = "⚠️ <b>AI 续费金额不匹配 · 待人工确认</b>\n"
+        $amountLine = $amountCents === $expectedCents
+            ? "💵 续费金额：<b>¥{$paid}</b>（{$channelText}）\n"
+            : "💵 实付金额：<b>¥{$paid}</b>（{$channelText}）\n🏷️ 预计金额：<code>¥{$expected}</code>\n";
+        $html = "🧾 <b>续费申请 · 待人工确认</b>\n"
             . "━━━━━━━━━━━━━━━━\n"
             . "👤 用户：<code>{$email}</code>\n"
             . "📦 套餐：{$planEsc}（{$periodEsc}）\n"
-            . "💵 实付金额：<b>¥{$paid}</b>（{$channelText}）\n"
-            . "🏷️ 预计金额：<code>¥{$expected}</code>\n"
-            . "🕒 北京时间：<code>{$timeText}</code>\n"
+            . $amountLine
+            . "🕒 提交时间：<code>{$timeText}</code>\n"
             . ($transactionId ? "🔢 交易单号：<code>" . self::escapeHtml($transactionId) . "</code>\n" : '')
-            . ($summary ? "📝 AI 摘要：" . self::escapeHtml($summary) . "\n" : '')
+            . ($summary ? "📝 备注：" . self::escapeHtml($summary) . "\n" : '')
             . "🆔 审核单号：<code>#{$renewalId}</code>";
         $keyboard = [
             'inline_keyboard' => [[
@@ -237,6 +240,34 @@ final class TelegramOpsService
                 ['text' => '❌ 拒绝申请', 'callback_data' => 'ar:r:' . $renewalId],
             ]],
         ];
+        if ($photoDataUrl !== null && preg_match('/^data:image\/(png|jpeg|webp);base64,(.+)$/', $photoDataUrl, $pm)) {
+            $bytes = base64_decode($pm[2], true);
+            $token = trim((string) admin_setting('telegram_bot_token', ''));
+            if ($bytes !== false && $bytes !== '' && $token !== '') {
+                $adminChatIds = User::where('is_admin', 1)->whereNotNull('telegram_id')->where('telegram_id', '>', 0)->pluck('telegram_id')->unique()->all();
+                $ext = $pm[1] === 'jpeg' ? 'jpg' : $pm[1];
+                $sentAny = false;
+                foreach ($adminChatIds as $cid) {
+                    try {
+                        $resp = \Illuminate\Support\Facades\Http::timeout(15)
+                            ->attach('photo', $bytes, "receipt-{$renewalId}.{$ext}")
+                            ->post("https://api.telegram.org/bot{$token}/sendPhoto", [
+                                'chat_id' => $cid,
+                                'caption' => $html,
+                                'parse_mode' => 'HTML',
+                                'reply_markup' => json_encode($keyboard, JSON_UNESCAPED_UNICODE),
+                            ]);
+                        if ($resp->successful() && ($resp->json('ok') === true)) {
+                            $sentAny = true;
+                        }
+                    } catch (\Throwable) {
+                    }
+                }
+                if ($sentAny) {
+                    return;
+                }
+            }
+        }
         self::sendAdminHtml($html, $keyboard);
     }
 
@@ -360,12 +391,20 @@ final class TelegramOpsService
                     . "🔋 申请能量：<b>{$amount}</b>\n"
                     . 'ℹ️ 状态：' . self::escapeHtml((string) $result['msg']);
             }
-            self::apiCall('editMessageText', [
+            $edited = self::apiCall('editMessageText', [
                 'chat_id' => $chatId,
                 'message_id' => $messageId,
                 'text' => $html,
                 'parse_mode' => 'HTML',
             ]);
+            if (!$edited) {
+                self::apiCall('editMessageCaption', [
+                    'chat_id' => $chatId,
+                    'message_id' => $messageId,
+                    'caption' => $html,
+                    'parse_mode' => 'HTML',
+                ]);
+            }
         }
 
         return true;
@@ -432,12 +471,20 @@ final class TelegramOpsService
                 . "💵 实付 / 预计：<b>¥{$paid}</b> / <code>¥{$expected}</code>\n"
                 . "🆔 审核单号：<code>#{$renewalId}</code>\n"
                 . "👮 审核人：<code>{$adminEmail}</code>{$extra}";
-            self::apiCall('editMessageText', [
+            $edited = self::apiCall('editMessageText', [
                 'chat_id' => $chatId,
                 'message_id' => $messageId,
                 'text' => $html,
                 'parse_mode' => 'HTML',
             ]);
+            if (!$edited) {
+                self::apiCall('editMessageCaption', [
+                    'chat_id' => $chatId,
+                    'message_id' => $messageId,
+                    'caption' => $html,
+                    'parse_mode' => 'HTML',
+                ]);
+            }
         }
 
         return true;
@@ -515,12 +562,20 @@ final class TelegramOpsService
                 . "💵 金额：<b>¥{$amount}</b>\n"
                 . "🧾 订单号：<code>{$tn}</code>\n"
                 . '👮 操作人：<code>' . self::escapeHtml((string) $admin->email) . '</code>';
-            self::apiCall('editMessageText', [
+            $edited = self::apiCall('editMessageText', [
                 'chat_id' => $chatId,
                 'message_id' => $messageId,
                 'text' => $html,
                 'parse_mode' => 'HTML',
             ]);
+            if (!$edited) {
+                self::apiCall('editMessageCaption', [
+                    'chat_id' => $chatId,
+                    'message_id' => $messageId,
+                    'caption' => $html,
+                    'parse_mode' => 'HTML',
+                ]);
+            }
         }
 
         return true;
@@ -533,7 +588,7 @@ final class TelegramOpsService
             return $handled;
         }
         $cmd = strtolower((string) ($msg->command ?? ''));
-        if (!in_array($cmd, ['/nodes', '/energy', '/orders', '/history'], true)) {
+        if (!in_array($cmd, ['/nodes', '/energy', '/orders', '/history', '/renewals'], true)) {
             return $handled;
         }
         $chatId = (int) ($msg->chat_id ?? 0);
@@ -553,6 +608,43 @@ final class TelegramOpsService
 
         if ($cmd === '/history') {
             self::sendHtml($chatId, self::buildAlertHistoryHtml(app(ProbeStore::class)));
+            return true;
+        }
+
+        if ($cmd === '/renewals') {
+            $pendingRenewals = DB::table('onenew_ai_renewals as r')
+                ->leftJoin('v2_user as u', 'u.id', '=', 'r.user_id')
+                ->leftJoin('v2_plan as p', 'p.id', '=', 'u.plan_id')
+                ->where('r.status', 'pending_review')
+                ->select(['r.*', 'u.email', 'p.name as plan_name'])
+                ->orderBy('r.id')
+                ->limit(10)
+                ->get();
+            if ($pendingRenewals->isEmpty()) {
+                self::sendHtml($chatId, '✅ 当前没有待确认的续费申请。');
+                return true;
+            }
+            foreach ($pendingRenewals as $r) {
+                $email = self::escapeHtml((string) ($r->email ?? ('UID #' . $r->user_id)));
+                $planName = self::escapeHtml((string) ($r->plan_name ?? '未知套餐'));
+                $periodLabel = class_exists(\App\Onenew\PortalData::class)
+                    ? self::escapeHtml((string) (\App\Onenew\PortalData::period((string) $r->period)['period_label'] ?? $r->period))
+                    : self::escapeHtml((string) $r->period);
+                $amt = self::formatCents((int) ($r->amount_cents ?? 0));
+                $tx = $r->transaction_id ? "\n🔢 单号：<code>" . self::escapeHtml((string) $r->transaction_id) . '</code>' : '';
+                $note = $r->ai_summary ? "\n📝 备注：" . self::escapeHtml((string) $r->ai_summary) : '';
+                $html = "🧾 <b>待确认续费申请</b>\n"
+                    . "━━━━━━━━━━━━━━━━\n"
+                    . "👤 用户：<code>{$email}</code>\n"
+                    . "📦 套餐：{$planName}（{$periodLabel}）\n"
+                    . "💵 金额：<b>¥{$amt}</b>{$tx}{$note}\n"
+                    . "🆔 审核单号：<code>#{$r->id}</code>";
+                $kb = ['inline_keyboard' => [[
+                    ['text' => '✅ 确认收款并续期', 'callback_data' => 'ar:a:' . (int) $r->id],
+                    ['text' => '❌ 拒绝申请', 'callback_data' => 'ar:r:' . (int) $r->id],
+                ]]];
+                self::sendHtml($chatId, $html, $kb);
+            }
             return true;
         }
 
@@ -736,6 +828,9 @@ final class TelegramOpsService
         }
         if (!in_array('/orders', $existing, true)) {
             $commands[] = ['command' => '/orders', 'description' => '查看待支付订单（管理员）'];
+        }
+        if (!in_array('/renewals', $existing, true)) {
+            $commands[] = ['command' => '/renewals', 'description' => '查看待确认续费申请（管理员）'];
         }
         return $commands;
     }

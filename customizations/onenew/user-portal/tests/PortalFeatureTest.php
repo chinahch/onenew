@@ -218,134 +218,53 @@ final class PortalFeatureTest extends TestCase
 
     public function test_ai_renewal_verifies_beijing_time_within_30_minutes_matches_amount_and_blocks_replay(): void
     {
-        $plan=Plan::create(['name'=>'AI Renewal Plan','transfer_enable'=>100,'show'=>true,'sell'=>true,'renew'=>true,'prices'=>['monthly'=>20,'quarterly'=>55]]);
+        $plan=Plan::create(['name'=>'Manual Renewal Plan','transfer_enable'=>100,'show'=>true,'sell'=>true,'renew'=>true,'prices'=>['monthly'=>20,'quarterly'=>55]]);
         $user=$this->account();$user->plan_id=$plan->id;$user->save();
         $oldExpiry=$user->expired_at;
         $headers=$this->headersFor($user);
 
-        DB::table('onenew_ai_config')->insert([
-            'enabled'=>1,
-            'endpoint'=>'https://ai.example.invalid/v1/chat/completions',
-            'model'=>'gpt-vision-test',
-            'token_parameter'=>'max_completion_tokens',
-            'encrypted_key'=>\Illuminate\Support\Facades\Crypt::encryptString('test-secret-key'),
-        ]);
-
-        $pngA='data:image/png;base64,'.base64_encode('fake-png-bytes-a');
-        $pngB='data:image/png;base64,'.base64_encode('fake-png-bytes-b');
-        $pngC='data:image/png;base64,'.base64_encode('fake-png-bytes-c');
-        $pngD='data:image/png;base64,'.base64_encode('fake-png-bytes-d');
-        $pngE='data:image/png;base64,'.base64_encode('fake-png-bytes-e');
-
-        $validTime=\Carbon\CarbonImmutable::now('Asia/Shanghai')->subMinutes(10)->format('Y-m-d H:i:s');
-        $expiredTime=\Carbon\CarbonImmutable::now('Asia/Shanghai')->subMinutes(35)->format('Y-m-d H:i:s');
-
-        $replies=[
-            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'微信支付20元'],
-            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070001','channel'=>'wechat','summary'=>'重复单号'],
-            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$expiredTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070002','channel'=>'wechat','summary'=>'超时付款'],
-            ['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>15,'transaction_id'=>'WX202612070003','channel'=>'alipay','summary'=>'金额不符'],
-            ['is_payment_screenshot'=>true,'direction'=>'incoming','is_red_packet_or_income'=>true,'amount_sign'=>'plus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>20,'transaction_id'=>'WX202612070004','channel'=>'wechat','summary'=>'收到微信红包+20'],
-        ];
-        $idx=0;
-        \Illuminate\Support\Facades\Http::fake(function() use (&$replies,&$idx){
-            $payload=$replies[$idx++] ?? $replies[0];
-            if ($payload === '__timeout__') {
-                throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out');
-            }
-            return \Illuminate\Support\Facades\Http::response([
-                'choices'=>[['message'=>['content'=>json_encode($payload,JSON_UNESCAPED_UNICODE)]]],
-            ],200);
-        });
-
+        // Always enabled without requiring any AI vision config.
         $this->getJson('/api/onenew/user/ai-renew',$headers)->assertOk()->assertJsonPath('enabled',true);
 
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngA],$headers)
+        \Illuminate\Support\Facades\Http::fake(function () {
+            throw new \RuntimeException('External AI HTTP call must never happen in manual renewal mode');
+        });
+
+        $pngA='data:image/png;base64,'.base64_encode('fake-png-bytes-manual-a');
+        $respA=$this->postJson('/api/onenew/user/ai-renew',[
+            'image'=>$pngA,'period'=>'monthly','channel'=>'wechat','transaction_id'=>'WX202612250001','note'=>'张三微信转账',
+        ],$headers)
             ->assertOk()
-            ->assertJsonPath('order.status','approved')
+            ->assertJsonPath('status','pending_review')
             ->assertJsonPath('recognition.period','monthly')
             ->assertJsonPath('recognition.amount_cents',2000);
-        self::assertGreaterThan($oldExpiry,$user->fresh()->expired_at);
+        $ridA=(int)$respA->json('renewal_id');
+        // Expiry unchanged until admin confirms in panel or Telegram.
+        self::assertSame($oldExpiry,$user->fresh()->expired_at);
 
-        // Same image hash is blocked before calling AI again.
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngA],$headers)->assertStatus(409);
-        // Different image with same transaction_id is blocked by payment_fingerprint.
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngB],$headers)->assertStatus(409);
-        // Payment older than 30 minutes Beijing time is rejected.
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngC],$headers)->assertStatus(422);
-        // Amount mismatch is rejected.
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngD],$headers)->assertStatus(422);
-        // Incoming receipt / red packet (+amount) is rejected.
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngE],$headers)->assertStatus(422);
+        // Duplicate screenshot is blocked (409).
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngA,'period'=>'monthly'],$headers)->assertStatus(409);
 
-        // Expired user on a hidden (show=false) renewable plan can still self-renew via AI screenshot.
-        $hiddenPlan=Plan::create(['name'=>'Hidden Renewal Plan','transfer_enable'=>100,'show'=>false,'sell'=>false,'renew'=>true,'prices'=>['monthly'=>25]]);
-        $expiredUser=$this->account();
-        $expiredUser->plan_id=$hiddenPlan->id;
-        $expiredUser->expired_at=time()-86400;
-        $expiredUser->save();
-        $expiredHeaders=$this->headersFor($expiredUser);
-        $pngF='data:image/png;base64,'.base64_encode('fake-png-bytes-f');
-        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>25,'transaction_id'=>'WX202612070005','channel'=>'wechat','summary'=>'过期用户微信续费25元'];
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngF],$expiredHeaders)
+        // Duplicate transaction_id is blocked (409).
+        $pngB='data:image/png;base64,'.base64_encode('fake-png-bytes-manual-b');
+        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngB,'period'=>'monthly','transaction_id'=>'WX202612250001'],$headers)->assertStatus(409);
+
+        // Panel admin can list and approve renewal -> extends expiry.
+        $admin=$this->account();$admin->is_admin=true;$admin->save();
+        $adminHeaders=$this->headersFor($admin);
+        $this->getJson('/api/onenew/admin/renewals?status=pending_review',$adminHeaders)
             ->assertOk()
-            ->assertJsonPath('order.status','approved')
-            ->assertJsonPath('recognition.amount_cents',2500);
-        self::assertGreaterThan(time(),$expiredUser->fresh()->expired_at);
-
-        // Upstream timeout returns friendly 504 instead of 500.
-        $pngTimeout='data:image/png;base64,'.base64_encode('fake-png-bytes-timeout');
-        $replies[]='__timeout__';
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngTimeout],$expiredHeaders)
-            ->assertStatus(504)
-            ->assertJsonPath('message','AI 识别服务响应超时，请稍后重试');
-
-        // Custom months (3 months x 20 = 60) exact match auto-approves and extends expiry by 3 months.
-        $beforeCustom=$user->fresh()->expired_at;
-        $pngCustomOk='data:image/png;base64,'.base64_encode('fake-png-bytes-custom-ok');
-        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>60,'transaction_id'=>'WX202612140001','channel'=>'wechat','summary'=>'自定义3个月60元'];
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngCustomOk,'period'=>'custom_months','months'=>3],$headers)
+            ->assertJsonPath('data.0.id',$ridA)
+            ->assertJsonPath('data.0.has_image',true);
+        $this->get('/api/onenew/admin/renewals/'.$ridA.'/image',$adminHeaders)->assertOk();
+        $this->postJson('/api/onenew/admin/renewals/'.$ridA.'/review',['approve'=>true],$adminHeaders)
             ->assertOk()
-            ->assertJsonPath('status','approved')
-            ->assertJsonPath('recognition.period','custom_3m')
-            ->assertJsonPath('recognition.months',3)
-            ->assertJsonPath('recognition.amount_cents',6000);
-        $afterCustom=$user->fresh()->expired_at;
-        self::assertGreaterThanOrEqual($beforeCustom + 85*86400, $afterCustom);
+            ->assertJsonPath('status','approved');
+        $afterApprove=$user->fresh()->expired_at;
+        self::assertGreaterThan($oldExpiry,$afterApprove);
 
-        // Custom months with amount mismatch (expected 60, paid 55) enters pending_review without extending expiry.
-        $pngCustomMismatch='data:image/png;base64,'.base64_encode('fake-png-bytes-custom-mismatch');
-        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>55,'transaction_id'=>'WX202612140002','channel'=>'alipay','summary'=>'自定义3个月实付55元'];
-        $pendingResp=$this->postJson('/api/onenew/user/ai-renew',['image'=>$pngCustomMismatch,'period'=>'custom_months','months'=>3],$headers)
-            ->assertOk()
-            ->assertJsonPath('status','pending_review')
-            ->assertJsonPath('recognition.amount_cents',5500)
-            ->assertJsonPath('recognition.expected_amount_cents',6000);
-        $pendingId=(int)$pendingResp->json('renewal_id');
-        self::assertSame($afterCustom, $user->fresh()->expired_at);
-
-        // Manual approval credits the custom 3 months and marks the renewal approved.
-        $approved=app(\App\Onenew\AiRenewalService::class)->reviewPending($pendingId, true, 1);
-        self::assertTrue($approved['ok']);
-        self::assertSame('approved', $approved['status']);
-        self::assertGreaterThanOrEqual($afterCustom + 85*86400, $user->fresh()->expired_at);
-
-        // Manual rejection marks rejected and leaves expiry unchanged.
-        $beforeReject=$user->fresh()->expired_at;
-        $pngReject='data:image/png;base64,'.base64_encode('fake-png-bytes-custom-reject');
-        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>10,'transaction_id'=>'WX202612140003','channel'=>'wechat','summary'=>'少付待审'];
-        $rejectId=(int)$this->postJson('/api/onenew/user/ai-renew',['image'=>$pngReject,'period'=>'monthly'],$headers)
-            ->assertOk()
-            ->assertJsonPath('status','pending_review')
-            ->json('renewal_id');
-        $rejected=app(\App\Onenew\AiRenewalService::class)->reviewPending($rejectId, false, 1);
-        self::assertTrue($rejected['ok']);
-        self::assertSame('rejected', $rejected['status']);
-        self::assertSame($beforeReject, $user->fresh()->expired_at);
-
-        // User-specific one-time discount code: preview, wrong-user rejection, one-time consumption.
-        $disc=app(\App\Onenew\UserDiscountService::class)->create($user->id, 'percent', 20, 7, 'VIP20OFF', 'test', 1);
-        self::assertSame('VIP20OFF', $disc['code']);
+        // Custom 3 months + one-time discount code -> pending until approved; reject leaves expiry unchanged & releases code.
+        $disc=app(\App\Onenew\UserDiscountService::class)->create($user->id,'percent',20,7,'VIP20OFF','test',1);
         $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'vip20off','period'=>'custom_months','months'=>3],$headers)
             ->assertOk()
             ->assertJsonPath('code','VIP20OFF')
@@ -353,20 +272,23 @@ final class PortalFeatureTest extends TestCase
             ->assertJsonPath('discount_cents',1200)
             ->assertJsonPath('final_cents',4800);
         // Another user cannot use this user-specific code.
-        $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'VIP20OFF','period'=>'monthly'],$expiredHeaders)
-            ->assertStatus(422);
-        // Designated user pays discounted amount (48 yuan) -> approved & code consumed.
-        $pngDiscOk='data:image/png;base64,'.base64_encode('fake-png-bytes-disc-ok');
-        $replies[]=['is_payment_screenshot'=>true,'direction'=>'outgoing','is_red_packet_or_income'=>false,'amount_sign'=>'minus','paid'=>true,'payment_time_beijing'=>$validTime,'amount_yuan'=>48,'transaction_id'=>'WX202612140004','channel'=>'wechat','summary'=>'折扣码实付48元'];
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngDiscOk,'period'=>'custom_months','months'=>3,'discount_code'=>'VIP20OFF'],$headers)
+        $other=$this->account();$other->plan_id=$plan->id;$other->save();
+        $this->postJson('/api/onenew/user/ai-renew/discount-preview',['code'=>'VIP20OFF','period'=>'monthly'],$this->headersFor($other))->assertStatus(422);
+
+        $ridReject=(int)$this->postJson('/api/onenew/user/ai-renew',[
+            'period'=>'custom_months','months'=>3,'channel'=>'alipay','transaction_id'=>'ALI202612250002','discount_code'=>'VIP20OFF',
+        ],$headers)
             ->assertOk()
-            ->assertJsonPath('status','approved')
-            ->assertJsonPath('recognition.discount_code','VIP20OFF')
-            ->assertJsonPath('recognition.discount_amount_cents',1200)
-            ->assertJsonPath('recognition.amount_cents',4800);
-        // Re-using the one-time code fails immediately before calling AI.
-        $pngDiscReuse='data:image/png;base64,'.base64_encode('fake-png-bytes-disc-reuse');
-        $this->postJson('/api/onenew/user/ai-renew',['image'=>$pngDiscReuse,'period'=>'monthly','discount_code'=>'VIP20OFF'],$headers)
-            ->assertStatus(422);
+            ->assertJsonPath('status','pending_review')
+            ->assertJsonPath('recognition.amount_cents',4800)
+            ->json('renewal_id');
+        $this->postJson('/api/onenew/admin/renewals/'.$ridReject.'/review',['approve'=>false],$adminHeaders)
+            ->assertOk()
+            ->assertJsonPath('status','rejected');
+        self::assertSame($afterApprove,$user->fresh()->expired_at);
+
+        // Clean up temp receipt file written during test.
+        @unlink(\App\Onenew\AiRenewalService::receiptPath($ridA));
+        @unlink(\App\Onenew\AiRenewalService::receiptPath($ridA).'.mime');
     }
 }

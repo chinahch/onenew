@@ -219,20 +219,26 @@ final class PortalController extends Controller
     public function aiRenew(Request $request)
     {
         $input = $request->validate([
-            'image' => 'required|string|max:8000000',
+            'image' => 'nullable|string|max:8000000',
             'period' => 'nullable|string|max:32',
             'months' => 'nullable|integer|min:1|max:36',
             'discount_code' => 'nullable|string|max:32',
+            'channel' => 'nullable|string|in:wechat,alipay,bank,other',
+            'transaction_id' => 'nullable|string|max:80',
+            'note' => 'nullable|string|max:250',
         ]);
         return response()->json(
             app(AiRenewalService::class)->process(
                 $request->user(),
-                $input['image'],
+                $input['image'] ?? null,
                 $input['period'] ?? null,
                 isset($input['months']) ? (int) $input['months'] : null,
                 isset($input['discount_code']) && trim((string) $input['discount_code']) !== ''
                     ? (string) $input['discount_code']
-                    : null
+                    : null,
+                $input['channel'] ?? 'other',
+                $input['transaction_id'] ?? null,
+                $input['note'] ?? null
             )
         );
     }

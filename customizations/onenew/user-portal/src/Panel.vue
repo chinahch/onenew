@@ -30,9 +30,9 @@ function showLogin(){publicView.value='login';history.pushState(null,'','#login'
 function showHome(){publicView.value='home';history.pushState(null,'',location.pathname+location.search)}
 function syncPublicView(){publicView.value=initialPublicView(location.hash,location.search)}
 const customerShell=computed(()=>true)
-const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Receipt},{key:'invite',label:'邀请好友',icon:Users}]
+const customerTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'我的订阅',icon:Link},{key:'ai-renew',label:'续费申请',icon:Receipt},{key:'invite',label:'邀请好友',icon:Users}]
 const moreOptions=[{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
-const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'ai-renew',label:'AI 续费',icon:Receipt},{key:'invite',label:'邀请',icon:Users}]
+const mobileTabs=[{key:'overview',label:'仪表盘',icon:Dashboard},{key:'subscription',label:'订阅',icon:Link},{key:'ai-renew',label:'续费',icon:Receipt},{key:'invite',label:'邀请',icon:Users}]
 const mobileMoreOptions=[{label:'节点在线情况',key:'connectivity'},{label:'流量明细',key:'usage'}]
 const profileOptions=computed(()=>[{label:me.value?.email||'',key:'email',disabled:true},...(me.value?.admin_path?[{label:'管理后台',key:'admin'}]:[]),{label:'退出登录',key:'logout'}])
 function profileAction(key:string){if(key==='logout')logout();else if(key==='admin'&&me.value?.admin_path)location.assign(me.value.admin_path)}

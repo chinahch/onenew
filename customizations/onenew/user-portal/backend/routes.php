@@ -1,4 +1,5 @@
 <?php
+use App\Onenew\AdminRenewalController;
 use App\Onenew\AdminUserDiscountController;
 use App\Onenew\PortalController;
 use Illuminate\Support\Facades\Route;
@@ -26,5 +27,10 @@ Route::prefix('api/onenew')->middleware(['api'])->group(function(){
         Route::get('/',[AdminUserDiscountController::class,'index']);
         Route::post('/',[AdminUserDiscountController::class,'store']);
         Route::post('{id}/revoke',[AdminUserDiscountController::class,'revoke']);
+    });
+    Route::prefix('admin/renewals')->middleware('admin')->group(function(){
+        Route::get('/',[AdminRenewalController::class,'index']);
+        Route::get('{id}/image',[AdminRenewalController::class,'image'])->whereNumber('id');
+        Route::post('{id}/review',[AdminRenewalController::class,'review'])->whereNumber('id');
     });
 });
