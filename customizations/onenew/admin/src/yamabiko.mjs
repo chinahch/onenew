@@ -69,6 +69,7 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
 
   const formalUrl = target.subscribe_url || info?.user?.subscribe_url || '';
   const ymbkSubUrl = info?.user?.yamabiko_sub_url || '';
+  const tsubasaSubUrl = info?.user?.tsubasa_sub_url || (ymbkSubUrl ? `${ymbkSubUrl}?format=tsubasa` : '');
   const kcpSyncCmd = info?.user?.kcp_sync_command || '';
   const nodes = info?.nodes || [];
   const uStatus = info?.user ? userBadge(info.user) : null;
@@ -95,7 +96,8 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
                 h('pre', { className: 'onenew-ymbk-code' }, ymbkSubUrl || '暂无'),
                 h('div', { className: 'onenew-ymbk-actions' },
-                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko/KCP 订阅链接') }, '复制 Yamabiko/KCP 订阅链接')
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko/KCP 订阅链接') }, '复制 Yamabiko/KCP 订阅链接'),
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: !tsubasaSubUrl, onClick: () => copy(tsubasaSubUrl, 'tsubasa:// 订阅链接') }, '复制 tsubasa:// 订阅')
                 ),
                 !nodes.length
                   ? h('div', { className: 'onenew-ymbk-note' }, '该用户权限组暂无启用的 SOCKS 节点，请前往左侧「Yamabiko」→ 新建 SOCKS 节点并勾选该权限组。')
@@ -109,6 +111,8 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
                         h('div', { className: 'onenew-ymbk-actions' },
                           h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => copy(n.install_command, `${n.name} 安装命令`) }, '复制客户端安装命令'),
                           h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(n.socks_link, `${n.name} SOCKS 链接`) }, '复制 SOCKS 链接'),
+                          n.tsubasa_link && h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(n.tsubasa_link, `${n.name} tsubasa:// 链接`) }, '复制 tsubasa://'),
+                          n.tsubasa_tcp_link && h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(n.tsubasa_tcp_link, `${n.name} tsubasa:// (TCP)`) }, '复制 tsubasa:// (TCP)'),
                           h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => copy(n.config_content, `${n.name} 配置`) }, '复制配置')
                         )
                       )
@@ -1089,6 +1093,7 @@ export function YamabikoPage({ react: React, get, post }) {
             h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(nodeLinkModal.clash_yaml || '', 'Clash 片段') }, '复制 Clash 片段')
           )
         ),
+        nodeLinkModal.channel !== 'kcp' && h('p', { className: 'onenew-ymbk-note' }, '提示：tsubasa:// 链接包含专属密码，请在「用户管理 → 复制订阅链接」或「子账号 → 导出」中获取，或直接使用订阅地址附加 ?format=tsubasa。'),
         h('div', { className: 'onenew-ymbk-actions', style: { justifyContent: 'flex-end' } },
           h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setNodeLinkModal(null) }, '关闭')
         )
@@ -1160,6 +1165,14 @@ export function YamabikoPage({ react: React, get, post }) {
           h('pre', { className: 'onenew-ymbk-code' }, exportModal.clash_yaml || ''),
           h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
             h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(exportModal.clash_yaml || '', 'Clash 片段') }, '复制 Clash 片段')
+          )
+        ),
+        exportModal.tsubasa_link && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, 'tsubasa:// 分享链接（原生 Yamabiko / tsb CLI 导入）'),
+          h('pre', { className: 'onenew-ymbk-code' }, exportModal.tsubasa_link),
+          h('div', { className: 'onenew-ymbk-actions', style: { marginTop: '6px' } },
+            h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', onClick: () => handleCopy(exportModal.tsubasa_link, 'tsubasa:// 链接') }, '复制 tsubasa:// 链接'),
+            exportModal.tsubasa_tcp_link && h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => handleCopy(exportModal.tsubasa_tcp_link, 'tsubasa:// TCP 回退链接') }, '复制 TCP 回退链接')
           )
         ),
         h('div', { className: 'onenew-ymbk-field' },

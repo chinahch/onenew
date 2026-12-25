@@ -193,6 +193,13 @@ class YamabikoSyncController extends Controller
         }
         $ua = strtolower((string) $request->userAgent());
         $flag = strtolower((string) $request->query('format', $request->query('flag', '')));
+        if ($flag === 'tsubasa' || $flag === 'tsubasa-b64') {
+            $body = YamabikoService::renderUserTsubasaSubscription($user, $flag === 'tsubasa-b64');
+            return response($body, 200, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
         $asClash = str_contains($flag, 'clash') || str_contains($flag, 'mihomo') || str_contains($flag, 'stash')
             || str_contains($ua, 'clash') || str_contains($ua, 'mihomo') || str_contains($ua, 'stash');
 

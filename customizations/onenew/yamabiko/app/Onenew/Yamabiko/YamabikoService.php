@@ -469,6 +469,113 @@ YAML . "\n";
     }
 
     /**
+     * Render a standard tsubasa:// share URI compatible with official yamabiko and byJoey/tsubasactl.
+     */
+    public static function renderTsubasaUri(object $server, object $peer, ?string $label = null, bool $tcpFallback = false): ?string
+    {
+        $password = trim((string) ($peer->password ?? ''));
+        $host = trim((string) ($server->host ?? ''));
+        if ($password === '' || $host === '') {
+            return null;
+        }
+        $lookMode = strtolower(trim((string) ($server->look_mode ?? 'quic')));
+        $ymbkTr = strtolower(trim((string) ($server->ymbk_transport ?? 'udp')));
+        if (!in_array($ymbkTr, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true)) {
+            $ymbkTr = 'udp';
+        }
+        $sni = trim((string) ($server->look_name ?? '')) ?: self::DEFAULT_LOOK_NAME;
+        $displayName = trim((string) ($label ?? ''));
+        if ($displayName === '') {
+            $displayName = trim((string) ($peer->label ?? '')) !== ''
+                ? trim((string) $peer->label)
+                : ((string) ($server->name ?? 'Tsubasa') . '-' . (string) ($peer->name ?? 'peer'));
+        }
+
+        $query = [];
+        if ($tcpFallback) {
+            $tcpPort = isset($server->tcp_listen_port) ? (int) $server->tcp_listen_port : 0;
+            // tsubasa-tun forbids combining -transport faketcp with -tcp-listen.
+            if ($tcpPort <= 0 || $ymbkTr === 'faketcp') {
+                return null;
+            }
+            $port = max(1, min(65535, $tcpPort));
+            $query['transport'] = 'tcp';
+            if ($lookMode === 'quic') {
+                $query['look'] = 'tls';
+                $query['sni'] = $sni;
+            } elseif ($lookMode === 'obfs') {
+                $query['obfs'] = 'tls';
+            }
+            $displayName .= '-TCP';
+        } else {
+            $port = max(1, min(65535, (int) ($server->udp_port_start ?? 15300)));
+            if ($lookMode === 'quic') {
+                if ($ymbkTr === 'faketcp') {
+                    $query['transport'] = 'faketcp';
+                    $query['look'] = 'tls';
+                    $query['sni'] = $sni;
+                } elseif ($ymbkTr === 'faketcp-auto') {
+                    $query['transport'] = 'faketcp-auto';
+                    $query['look'] = 'quic';
+                    $query['sni'] = $sni;
+                } else {
+                    $query['look'] = 'quic';
+                    $query['sni'] = $sni;
+                }
+            } elseif ($lookMode === 'obfs') {
+                if ($ymbkTr === 'faketcp' || $ymbkTr === 'faketcp-auto') {
+                    $query['transport'] = $ymbkTr;
+                }
+                $query['obfs'] = 'tls';
+            } elseif ($ymbkTr !== 'udp' && $ymbkTr !== 'auto') {
+                $query['transport'] = $ymbkTr;
+            }
+        }
+
+        $userInfo = implode(':', array_map('rawurlencode', explode(':', $password, 2)));
+        $addr = self::formatHostPort($host, $port);
+        $qs = http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        return 'tsubasa://' . $userInfo . '@' . $addr . ($qs !== '' ? '?' . $qs : '') . '#' . rawurlencode($displayName);
+    }
+
+    public static function renderUserTsubasaSubscription(object $user, bool $asBase64 = false): string
+    {
+        if (self::userPeerStatus($user) !== 'active') {
+            return '';
+        }
+        $nodes = array_values(array_filter(self::nodesForUser($user), fn ($n) => (string) $n->channel !== 'kcp'));
+        if (empty($nodes)) {
+            return '';
+        }
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
+        $serverMap = DB::table('v2_onenew_yamabiko_servers')
+            ->whereIn('id', $serverIds)
+            ->get()
+            ->keyBy('id')
+            ->all();
+
+        $links = [];
+        foreach ($nodes as $n) {
+            $srv = $serverMap[(int) $n->server_id] ?? null;
+            if (!$srv) {
+                continue;
+            }
+            $eff = self::effectiveNodeServer($srv, $n);
+            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false);
+            if ($uri !== null) {
+                $links[] = $uri;
+            }
+            $tcpUri = self::renderTsubasaUri($eff, $peer, (string) $n->name, true);
+            if ($tcpUri !== null) {
+                $links[] = $tcpUri;
+            }
+        }
+        $body = implode("\n", $links);
+        return $asBase64 ? base64_encode($body) : $body;
+    }
+
+    /**
      * @return array{toml: string, active_count: int}
      */
     public static function renderPeersToml(object $server, ?int $now = null): array

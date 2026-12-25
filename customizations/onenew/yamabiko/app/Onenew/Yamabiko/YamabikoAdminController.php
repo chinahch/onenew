@@ -454,6 +454,8 @@ class YamabikoAdminController extends Controller
             'server_name' => (string) $server->name,
             'socks_link' => $socksLink,
             'clash_yaml' => $clashYaml,
+            'tsubasa_link' => YamabikoService::renderTsubasaUri($server, $peer, $displayName, false) ?? '',
+            'tsubasa_tcp_link' => YamabikoService::renderTsubasaUri($server, $peer, $displayName, true) ?? '',
             'toml' => YamabikoService::renderClientToml($server, $peer),
             'ps_command' => YamabikoService::renderClientInstallCommand($peer, $panelUrl),
             'ps_uninstall_command' => YamabikoService::renderClientUninstallCommand($peer),
@@ -755,7 +757,8 @@ class YamabikoAdminController extends Controller
                 continue;
             }
             $isKcp = (string) $n->channel === 'kcp';
-            $peer = $isKcp ? null : YamabikoService::buildBoundPeerObject($srv, $user, $n);
+            $effSrv = $isKcp ? $srv : YamabikoService::effectiveNodeServer($srv, $n);
+            $peer = $isKcp ? null : YamabikoService::buildBoundPeerObject($effSrv, $user, $n);
             $nodeItems[] = [
                 'id' => (int) $n->id,
                 'name' => (string) $n->name,
@@ -765,12 +768,14 @@ class YamabikoAdminController extends Controller
                 'port' => (int) $n->port,
                 'socks_link' => YamabikoService::nodeSocksLink($n),
                 'clash_yaml' => YamabikoService::nodeClashSnippet($n),
+                'tsubasa_link' => $isKcp ? '' : (YamabikoService::renderTsubasaUri($effSrv, $peer, (string) $n->name, false) ?? ''),
+                'tsubasa_tcp_link' => $isKcp ? '' : (YamabikoService::renderTsubasaUri($effSrv, $peer, (string) $n->name, true) ?? ''),
                 'install_command' => $isKcp
                     ? YamabikoService::renderNodeClientInstallCommand($srv, $n, $panelUrl)
                     : YamabikoService::renderBoundUserInstallCommand($srv, $user, $panelUrl),
                 'config_content' => $isKcp
                     ? YamabikoService::renderNodeKcpClientYaml($srv, $n)
-                    : YamabikoService::renderClientToml($srv, $peer),
+                    : YamabikoService::renderClientToml($effSrv, $peer),
             ];
         }
 
@@ -783,6 +788,7 @@ class YamabikoAdminController extends Controller
                 'expires_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
                 'subscribe_url' => $formalSubUrl,
                 'yamabiko_sub_url' => $yamabikoSubUrl,
+                'tsubasa_sub_url' => $yamabikoSubUrl . '?format=tsubasa',
                 'kcp_sync_command' => YamabikoService::renderUserKcpSyncCommand($user, $panelUrl),
             ],
             'nodes' => $nodeItems,
