@@ -2186,6 +2186,7 @@ HCBLK;
 
         return <<<'EOF_W'
 #!/usr/bin/env bash
+# ymbk-server-sync-v3
 set -euo pipefail
 umask 077
 if command -v flock >/dev/null 2>&1; then
@@ -2193,6 +2194,7 @@ if command -v flock >/dev/null 2>&1; then
   flock -n 9 || exit 0
 fi
 DIR="/etc/ymbk-server"
+LOG_FILE="/var/log/ymbk-server-__SID__-sync.log"
 CURL_CFG="$DIR/server-__SID__.curl"
 STATE_FILE="$DIR/server-__SID__.nodes"
 NEW_STATE=$(mktemp)
@@ -2202,6 +2204,7 @@ trap 'rm -f "$NEW_STATE" "$MANIFEST"' EXIT
 curl -fsSL --max-time 20 -K "$CURL_CFG" -o "$MANIFEST"
 
 # Apply new or changed nodes (atomic hash update ONLY after install succeeds)
+ANY_FAIL=0
 while read -r NID CH HASH; do
   [ -n "${NID:-}" ] || continue
   printf '%s %s\n' "$NID" "$CH" >> "$NEW_STATE"
@@ -2212,20 +2215,26 @@ while read -r NID CH HASH; do
   fi
   NCFG=$(mktemp)
   NSCR=$(mktemp)
+  NLOG=$(mktemp)
   cat > "$NCFG" <<EOF_NC
 url = "__NODE_BASE__/${NID}/install.sh"
 header = "Authorization: Bearer __TOK__"
 EOF_NC
   chmod 600 "$NCFG"
   if curl -fsSL --max-time 25 -K "$NCFG" -o "$NSCR"; then
-    if YMBK_FROM_SYNC=1 bash "$NSCR" >/dev/null 2>&1; then
+    if YMBK_FROM_SYNC=1 bash "$NSCR" >"$NLOG" 2>&1; then
       printf '%s\n' "$HASH" > "$HASH_FILE.tmp"
       mv -f "$HASH_FILE.tmp" "$HASH_FILE"
     else
-      echo "[sync][WARN] node ${NID} install failed; keeping previous hash for retry" >&2
+      ANY_FAIL=1
+      printf '[%s] [WARN] node %s install failed; keeping previous hash for retry\n' "$(date -u +%FT%TZ)" "$NID" >> "$LOG_FILE"
+      tail -n 20 "$NLOG" >> "$LOG_FILE" 2>/dev/null || true
     fi
+  else
+    ANY_FAIL=1
+    printf '[%s] [WARN] node %s download failed; keeping previous hash for retry\n' "$(date -u +%FT%TZ)" "$NID" >> "$LOG_FILE"
   fi
-  rm -f "$NCFG" "$NSCR"
+  rm -f "$NCFG" "$NSCR" "$NLOG"
 done < "$MANIFEST"
 
 # Remove nodes that were deleted or disabled in the panel
@@ -2257,6 +2266,9 @@ if [ -f "$STATE_FILE" ]; then
   done < "$STATE_FILE"
 fi
 mv "$NEW_STATE" "$STATE_FILE"
+if [ "$ANY_FAIL" -ne 0 ]; then
+  exit 1
+fi
 EOF_W;
     }
 
@@ -2386,7 +2398,7 @@ BASH;
             self::renderMasterSyncWorkerBody($server, $panelUrl)
         );
         $vpsSyncBlock = <<<SBLK
-if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "flock -n 9" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
+if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v3" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
   TMP_MSU=\$(mktemp)
   cat > "\$TMP_MSU" <<'EOF_MSU'
 {$masterWorkerBody}
@@ -2394,7 +2406,7 @@ EOF_MSU
   if bash -n "\$TMP_MSU" 2>/dev/null; then
     chmod 0700 "\$TMP_MSU"
     mv -f "\$TMP_MSU" /usr/local/bin/ymbk-server-{$sid}-sync.sh
-    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (flock + atomic hash)"
+    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v3: flock + atomic hash + fail log)"
   else
     rm -f "\$TMP_MSU"
   fi
@@ -2883,7 +2895,8 @@ if not isinstance(cur, list):
     sys.exit(0)
 
 deltas = []
-next_watermark = {}
+# Preserve previous watermarks for users momentarily omitted by /v1/users so they aren't double-counted.
+next_watermark = dict(watermark)
 for item in cur:
     if not isinstance(item, dict):
         continue
@@ -3445,12 +3458,16 @@ if (-not \$resp -or \$null -eq \$resp.ok -or -not \$resp.ok) {
   Log-Msg "[WARN] 清单响应无效，保留现有节点任务状态"
   exit 0
 }
+\$hasNodesProp = (\$resp.PSObject.Properties.Match('nodes').Count -gt 0) -and (\$null -ne \$resp.nodes)
+\$hasYmbkProp = (\$resp.PSObject.Properties.Match('yamabiko_nodes').Count -gt 0) -and (\$null -ne \$resp.yamabiko_nodes)
+if (-not \$hasNodesProp -or -not \$hasYmbkProp) {
+  Log-Msg "[WARN] 清单缺少 nodes 或 yamabiko_nodes 数组，保留现有节点任务状态"
+  exit 0
+}
 
-\$nodes = @()
-if (\$resp.nodes) { \$nodes = @(\$resp.nodes) }
+\$nodes = @(\$resp.nodes)
 \$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
-\$ymbkNodes = @()
-if (\$resp.yamabiko_nodes) { \$ymbkNodes = @(\$resp.yamabiko_nodes) }
+\$ymbkNodes = @(\$resp.yamabiko_nodes)
 \$activeYmbkIds = @(\$ymbkNodes | ForEach-Object { [int]\$_.id })
 
 # Remove stale KCP node-* tasks/folders no longer allowed

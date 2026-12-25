@@ -256,25 +256,27 @@ final class AiRenewalService
             }
 
             $snapPlanId = isset($row->plan_id) && $row->plan_id !== null ? (int) $row->plan_id : 0;
-            if ($snapPlanId > 0) {
-                if ((int) $lockedUser->plan_id !== $snapPlanId) {
-                    $snapName = (string) ($row->plan_name ?: ('套餐 #' . $snapPlanId));
-                    $curName = (string) ($lockedUser->plan?->name ?: ('套餐 #' . ($lockedUser->plan_id ?? '无')));
-                    return ['ok' => false, 'msg' => "用户当前套餐已变更（申请时为「{$snapName}」，当前为「{$curName}」），请拒绝后让用户重新提交"];
-                }
-                $plan = Plan::find($snapPlanId);
-                if (!$plan) {
-                    return ['ok' => false, 'msg' => '申请关联的原套餐已不存在，请拒绝后让用户重新提交'];
-                }
-                if (!$plan->renew || $lockedUser->expired_at === null) {
-                    return ['ok' => false, 'msg' => '原套餐当前已不支持续期或用户为永久套餐，请人工处理'];
-                }
-            } else {
-                // Historical pending records created before plan_id snapshot existed.
-                $plan = $lockedUser->plan;
-                if (!$plan) {
-                    return ['ok' => false, 'msg' => '用户或关联套餐不存在'];
-                }
+            if ($snapPlanId <= 0) {
+                return ['ok' => false, 'msg' => '该历史申请缺少原套餐快照，请人工核对原交易并拒绝后让用户重新提交'];
+            }
+            if ((int) $lockedUser->plan_id !== $snapPlanId) {
+                $snapName = (string) ($row->plan_name ?: ('套餐 #' . $snapPlanId));
+                $curName = (string) ($lockedUser->plan?->name ?: ('套餐 #' . ($lockedUser->plan_id ?? '无')));
+                return ['ok' => false, 'msg' => "用户当前套餐已变更（申请时为「{$snapName}」，当前为「{$curName}」），请拒绝后让用户重新提交"];
+            }
+            $plan = Plan::find($snapPlanId);
+            if (!$plan) {
+                return ['ok' => false, 'msg' => '申请关联的原套餐已不存在，请拒绝后让用户重新提交'];
+            }
+            if (!$plan->renew || $lockedUser->expired_at === null) {
+                return ['ok' => false, 'msg' => '原套餐当前已不支持续期或用户为永久套餐，请人工处理'];
+            }
+
+            $openOrder = Order::where('user_id', $lockedUser->id)
+                ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+                ->first(['trade_no', 'status']);
+            if ($openOrder) {
+                return ['ok' => false, 'msg' => '该用户存在待支付或开通中的订单（' . $openOrder->trade_no . '），请先处理后再审批'];
             }
 
             $months = $row->months !== null ? (int) $row->months : null;

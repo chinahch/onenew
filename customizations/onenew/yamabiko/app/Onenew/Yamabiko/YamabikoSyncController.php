@@ -436,6 +436,18 @@ class YamabikoSyncController extends Controller
         $updated = 0;
         $dedup = false;
         $maxChunk = 100 * 1024 * 1024 * 1024; // 100 GB sanity cap per single 60s report
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $rawU = (int) ($item['u'] ?? 0);
+            $rawD = (int) ($item['d'] ?? 0);
+            if ($rawU > $maxChunk || $rawD > $maxChunk) {
+                return response(json_encode(['ok' => false, 'message' => 'delta exceeds per-batch limit']), 422, [
+                    'Content-Type' => 'application/json; charset=UTF-8',
+                ]);
+            }
+        }
         $nowTs = time();
         $recordAt = now()->startOfDay()->timestamp;
         DB::transaction(function () use ($id, $batchId, $items, $maxChunk, $nowTs, $recordAt, &$updated, &$dedup) {
@@ -454,10 +466,23 @@ class YamabikoSyncController extends Controller
                         'batch_id' => $batchId,
                         'created_at' => $nowTs,
                     ]);
-                } catch (\Illuminate\Database\QueryException) {
-                    // Unique constraint hit under concurrent retry: treat as already processed.
-                    $dedup = true;
-                    return;
+                } catch (\Illuminate\Database\QueryException $e) {
+                    // Only treat as duplicate if the (node_id, batch_id) row genuinely exists.
+                    // Any other write error (disk full, locked DB, etc.) must roll back and retry.
+                    $nowExists = false;
+                    try {
+                        $nowExists = DB::table('v2_onenew_yamabiko_traffic_batches')
+                            ->where('node_id', $id)
+                            ->where('batch_id', $batchId)
+                            ->exists();
+                    } catch (\Throwable) {
+                        throw $e;
+                    }
+                    if ($nowExists) {
+                        $dedup = true;
+                        return;
+                    }
+                    throw $e;
                 }
             }
             foreach ($items as $item) {
