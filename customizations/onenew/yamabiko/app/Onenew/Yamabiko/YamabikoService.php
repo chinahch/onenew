@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v310.34';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v310.34/yamabiko-310.34-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v312.25';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v312.25/yamabiko-312.25-windows-amd64.zip';
     public const DEFAULT_KCP_VERSION = 'v1.6.3';
     public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-linux-amd64.tar.gz';
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-linux-arm64.tar.gz';
@@ -475,7 +475,10 @@ YAML . "\n";
         }
         $lookMode = strtolower(trim((string) ($server->look_mode ?? 'quic')));
         $ymbkTr = strtolower(trim((string) ($server->ymbk_transport ?? 'udp')));
-        if (!in_array($ymbkTr, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true)) {
+        if ($ymbkTr === 'auto') {
+            $ymbkTr = 'faketcp-auto';
+        }
+        if (!in_array($ymbkTr, ['udp', 'faketcp', 'faketcp-auto'], true)) {
             $ymbkTr = 'udp';
         }
         $sni = trim((string) ($server->look_name ?? '')) ?: self::DEFAULT_LOOK_NAME;
@@ -526,7 +529,7 @@ YAML . "\n";
                 $query['transport'] = $ymbkTr;
             }
             $paths = max(1, min(16, (int) ($server->paths ?? 4)));
-            if ($paths !== 4 && !in_array($ymbkTr, ['faketcp', 'faketcp-auto'], true)) {
+            if ($paths !== 4) {
                 $query['paths'] = (string) $paths;
             }
             $hop = trim((string) ($server->hop_interval ?? ''));
@@ -703,13 +706,13 @@ YAML . "\n";
         $ctrlPort = max(1, min(65535, (int) ($peer->local_control_port ?? 9301)));
         $streamsTcp = ((bool) ($server->streams_tcp ?? true)) ? 'true' : 'false';
         $ymbkTransport = trim((string) ($server->ymbk_transport ?? 'udp'));
-        if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto', 'auto'], true)) {
+        if ($ymbkTransport === 'auto') {
+            $ymbkTransport = 'faketcp-auto';
+        }
+        if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto'], true)) {
             $ymbkTransport = 'udp';
         }
-        // yamabiko rejects paths > 1 on non-UDP transports (faketcp / faketcp-auto).
-        if (in_array($ymbkTransport, ['faketcp', 'faketcp-auto'], true)) {
-            $paths = 1;
-        }
+        // yamabiko 312.25 supports paths > 1 across udp, faketcp, and faketcp-auto.
         $ymbkMaxRateRaw = trim((string) ($server->ymbk_max_rate ?? ''));
         if ($ymbkMaxRateRaw !== '' && ctype_digit($ymbkMaxRateRaw)) {
             $ymbkMaxRateRaw .= 'M';
@@ -856,9 +859,10 @@ YAML . "\n";
             : null;
         $streamsFlag = ((bool) ($server->streams_tcp ?? true)) ? ' -streams' : '';
         $lookFlags = $lookMode === 'quic'
-            ? ' -look quic -look-site ' . escapeshellarg($lookSite)
-            : ' -obfs';
-        $tcpFlag = $tcpPort !== null ? ' -tcp-listen ' . escapeshellarg(":{$tcpPort}") : '';
+            ? ' -look-site ' . escapeshellarg($lookSite)
+            : '';
+        // tsubasa-tun 312.25 removed -tcp-listen.
+        $tcpFlag = '';
         $execStart = "/usr/local/bin/tsubasa-tun -mode server -listen {$listen} -tun-addr "
             . escapeshellarg($tunAddr)
             . " -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag} -control 127.0.0.1:19400 -peers /etc/tsubasa/peers.toml";
@@ -2317,18 +2321,17 @@ SBLK;
                 $lookSite = ($landingCfg !== null)
                     ? ('127.0.0.1:' . self::landingLookBouncePort($nid))
                     : (trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE);
-                $effectiveServerLook = ($ymbkTr === 'faketcp') ? 'tls' : 'quic';
-                $lookFlags = " -look {$effectiveServerLook} -look-site \"{$lookSite}\"";
-            } elseif ($lookMode === 'obfs') {
-                $lookFlags = ' -obfs';
+                $lookFlags = " -look-site \"{$lookSite}\"";
             }
             $streamsFlag = ((bool) ($eff->streams_tcp ?? true)) ? ' -streams' : '';
-            // tsubasa-tun forbids combining -transport faketcp with -tcp-listen.
-            $tcpFlag = ($ymbkTr !== 'faketcp' && !empty($eff->tcp_listen_port)) ? (' -tcp-listen :' . (int) $eff->tcp_listen_port) : '';
+            // tsubasa-tun 312.25 removed -tcp-listen (UDP fallback uses -transport faketcp / auto).
+            $tcpFlag = '';
             $hopFlag = trim((string) ($eff->hop_interval ?? ''));
             $extraFlags = '';
             if ($ymbkTr === 'faketcp') {
                 $extraFlags .= ' -transport faketcp';
+            } elseif ($ymbkTr === 'faketcp-auto' || $ymbkTr === 'auto') {
+                $extraFlags .= ' -transport auto';
             }
             $ymbkRate = trim((string) ($eff->ymbk_max_rate ?? ''));
             if ($ymbkRate !== '' && ctype_digit($ymbkRate)) {
