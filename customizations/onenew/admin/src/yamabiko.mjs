@@ -266,6 +266,8 @@ export function YamabikoPage({ react: React, get, post }) {
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [selectedServerId, setSelectedServerId] = React.useState(null);
+  const [dragNodeIdx, setDragNodeIdx] = React.useState(null);
+  const [dropNodeIdx, setDropNodeIdx] = React.useState(null);
 
   const [serverModal, setServerModal] = React.useState(null);
   const [nodeModal, setNodeModal] = React.useState(null);
@@ -506,18 +508,21 @@ export function YamabikoPage({ react: React, get, post }) {
     }
   };
 
-  const moveNode = async (index, dir) => {
-    const target = index + dir;
-    if (target < 0 || target >= allNodes.length) return;
-    const ids = allNodes.map(n => n.id);
-    [ids[index], ids[target]] = [ids[target], ids[index]];
+  const reorderNodes = async (fromIdx, toIdx) => {
+    if (fromIdx === null || toIdx === null || fromIdx === toIdx) return;
+    if (fromIdx < 0 || fromIdx >= allNodes.length || toIdx < 0 || toIdx >= allNodes.length) return;
+    const nextNodes = [...allNodes];
+    const [moved] = nextNodes.splice(fromIdx, 1);
+    nextNodes.splice(toIdx, 0, moved);
+    const ids = nextNodes.map(n => n.id);
+    setData(prev => ({ ...prev, nodes: nextNodes }));
     setBusy(true);
     try {
       await post(`${API}/nodes/reorder`, { ids }, { baseURL: '/' });
-      await load();
       flash('节点顺序已更新');
     } catch (err) {
       setError(err?.message || '调整节点顺序失败');
+      await load();
     } finally {
       setBusy(false);
     }
@@ -738,6 +743,7 @@ export function YamabikoPage({ react: React, get, post }) {
             h('table', { className: 'onenew-ymbk-table' },
               h('thead', null,
                 h('tr', null,
+                  h('th', { style: { width: '32px' }, title: '拖动调整顺序' }, ''),
                   h('th', null, '节点名称'),
                   h('th', null, '通道'),
                   h('th', null, '权限组'),
@@ -750,7 +756,44 @@ export function YamabikoPage({ react: React, get, post }) {
               ),
               h('tbody', null,
                 allNodes.map((n, idx) =>
-                  h('tr', { key: n.id },
+                  h('tr', {
+                    key: n.id,
+                    draggable: !busy,
+                    className: [
+                      'onenew-ymbk-drag-row',
+                      dragNodeIdx === idx ? 'is-dragging' : '',
+                      dropNodeIdx === idx && dragNodeIdx !== null && dragNodeIdx !== idx
+                        ? (dragNodeIdx < idx ? 'is-drop-after' : 'is-drop-before')
+                        : '',
+                    ].filter(Boolean).join(' '),
+                    onDragStart: e => {
+                      setDragNodeIdx(idx);
+                      setDropNodeIdx(idx);
+                      if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = 'move';
+                        try { e.dataTransfer.setData('text/plain', String(n.id)); } catch {}
+                      }
+                    },
+                    onDragOver: e => {
+                      if (dragNodeIdx === null) return;
+                      e.preventDefault();
+                      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                      if (dropNodeIdx !== idx) setDropNodeIdx(idx);
+                    },
+                    onDrop: e => {
+                      if (dragNodeIdx === null) return;
+                      e.preventDefault();
+                      const from = dragNodeIdx;
+                      setDragNodeIdx(null);
+                      setDropNodeIdx(null);
+                      reorderNodes(from, idx);
+                    },
+                    onDragEnd: () => {
+                      setDragNodeIdx(null);
+                      setDropNodeIdx(null);
+                    },
+                  },
+                    h('td', { className: 'onenew-ymbk-drag-handle', title: '按住拖动调整顺序', 'aria-label': '拖动排序' }, '⋮⋮'),
                     h('td', { style: { fontWeight: 600 } }, n.name),
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.channel === 'kcp' ? 'warn' : 'ok'}` }, n.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko')),
                     h('td', { className: 'onenew-ymbk-note' }, (n.group_ids || []).length ? n.group_ids.map(id => groupNameMap[id] || `#${id}`).join('、') : '未选择'),
@@ -785,8 +828,6 @@ export function YamabikoPage({ react: React, get, post }) {
                     })()),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: busy || idx === 0, title: '上移', onClick: () => moveNode(idx, -1) }, '↑'),
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: busy || idx === allNodes.length - 1, title: '下移', onClick: () => moveNode(idx, 1) }, '↓'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n, kcp_bandwidth_mbps: n.kcp_bandwidth_mbps ? String(n.kcp_bandwidth_mbps) : '' }) }, '编辑'),
