@@ -12,7 +12,7 @@ final class YamabikoService
     public const DEFAULT_KCP_LINUX_AMD64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-linux-amd64.tar.gz';
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-linux-arm64.tar.gz';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-windows-amd64.zip';
-    public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
+    public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-amd64';
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-arm64';
     public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
@@ -794,6 +794,8 @@ YAML . "\n";
                     'tag' => 'ymbk-redirect',
                     'listen' => '::',
                     'listen_port' => self::LANDING_REDIRECT_PORT,
+                    'sniff' => true,
+                    'sniff_override_destination' => true,
                 ],
             ],
             'outbounds' => [
@@ -802,7 +804,6 @@ YAML . "\n";
             ],
             'route' => [
                 'rules' => [
-                    ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
                     ['ip_is_private' => true, 'outbound' => 'direct'],
                 ],
                 'final' => 'landing',
@@ -1684,10 +1685,6 @@ PS;
         $selectors = [];
         $emittedTags = [];
         $groups = [];
-        $sniffInbounds = ['ymbk-node-redirect'];
-        if ($meterSocksPort > 0) {
-            $sniffInbounds[] = 'ymbk-meter-socks';
-        }
         $useLookBounce = ($lookSite !== '' && $nid > 0 && (string) ($node->channel ?? 'yamabiko') === 'yamabiko');
         $rules = [];
         if ($useLookBounce) {
@@ -1695,7 +1692,6 @@ PS;
             // cannot turn -tcp-listen into an open SNI proxy through the residential landing.
             $rules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
         }
-        $rules[] = ['inbound' => $sniffInbounds, 'action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']];
         $rules[] = ['ip_is_private' => true, 'outbound' => 'direct'];
 
         $hasGlobal = false;
@@ -1782,6 +1778,8 @@ PS;
                 'tag' => 'ymbk-node-redirect',
                 'listen' => '::',
                 'listen_port' => $redirPort,
+                'sniff' => true,
+                'sniff_override_destination' => true,
             ],
         ];
         if ($meterSocksPort > 0) {
@@ -1790,6 +1788,8 @@ PS;
                 'tag' => 'ymbk-meter-socks',
                 'listen' => '127.0.0.1',
                 'listen_port' => $meterSocksPort,
+                'sniff' => true,
+                'sniff_override_destination' => true,
             ];
         }
         if ($useLookBounce) {
@@ -1799,6 +1799,7 @@ PS;
                 'tag' => 'ymbk-look-bounce',
                 'listen' => '127.0.0.1',
                 'listen_port' => self::landingLookBouncePort($nid),
+                'sniff' => false,
                 'override_address' => $lookHost,
                 'override_port' => $lookPort,
             ];
