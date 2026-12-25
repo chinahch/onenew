@@ -431,7 +431,7 @@ class YamabikoSyncController extends Controller
                 'Content-Type' => 'application/json; charset=UTF-8',
             ]);
         }
-        $rawBatchId = trim((string) ($payload['batch_id'] ?? ''));
+        $rawBatchId = trim((string) $request->input('batch_id', ''));
         $batchId = ($rawBatchId !== '' && preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $rawBatchId)) ? $rawBatchId : '';
         $updated = 0;
         $dedup = false;
