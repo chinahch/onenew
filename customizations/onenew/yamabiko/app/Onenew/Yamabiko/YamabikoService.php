@@ -2411,6 +2411,39 @@ EOF_MSU
     rm -f "\$TMP_MSU"
   fi
 fi
+if [ -f /usr/local/bin/{$syncUnit}.sh ] && ! grep -q "yamabiko-node-sync-v2" /usr/local/bin/{$syncUnit}.sh 2>/dev/null; then
+  TMP_NSU=\$(mktemp)
+  cat > "\$TMP_NSU" <<'EOF_NSU'
+#!/usr/bin/env bash
+# yamabiko-node-sync-v2
+set -euo pipefail
+umask 077
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/{$syncUnit}.lock
+  flock -n 9 || exit 0
+fi
+TMP=\$(mktemp)
+trap 'rm -f "\$TMP"' EXIT
+curl -fsSL --max-time 20 -K {$nodeCurlCfg} -o "\$TMP"
+NEW_HASH=\$(sha256sum "\$TMP" | awk '{print \$1}')
+OLD_HASH=\$(cat "{$hashFile}" 2>/dev/null || echo "")
+if [ "\$NEW_HASH" = "\$OLD_HASH" ]; then
+  exit 0
+fi
+if YMBK_FROM_SYNC=1 bash "\$TMP"; then
+  printf '%s\n' "\$NEW_HASH" > "{$hashFile}.tmp"
+  mv -f "{$hashFile}.tmp" "{$hashFile}"
+else
+  exit 1
+fi
+EOF_NSU
+  if bash -n "\$TMP_NSU" 2>/dev/null; then
+    chmod 0700 "\$TMP_NSU"
+    mv -f "\$TMP_NSU" /usr/local/bin/{$syncUnit}.sh
+  else
+    rm -f "\$TMP_NSU"
+  fi
+fi
 if [ "\${YMBK_FROM_SYNC:-0}" != "1" ]; then
   mkdir -p {$hashDir}
   chmod 0700 {$hashDir}
@@ -2421,6 +2454,7 @@ EOF_NC
   chmod 0600 {$nodeCurlCfg}
   cat > /usr/local/bin/{$syncUnit}.sh <<'EOF_SY'
 #!/usr/bin/env bash
+# yamabiko-node-sync-v2
 set -euo pipefail
 umask 077
 if command -v flock >/dev/null 2>&1; then
@@ -2879,12 +2913,24 @@ else:
     watermark = raw_state if isinstance(raw_state, dict) else {}
     pending = None
 
+MAX_CHUNK = 100 * 1024 * 1024 * 1024
+
 # Retry persisted unconfirmed batch FIRST using the exact same batch_id and deltas.
+# If a legacy persisted batch exceeded MAX_CHUNK (server rejects with 422 before commit),
+# discard only the uncommitted pending wrapper and keep watermark so it re-chunks cleanly.
 if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
-    if post_batch(pending["batch_id"], pending["users"]):
-        watermark = pending.get("next_watermark") if isinstance(pending.get("next_watermark"), dict) else watermark
+    oversized = any(
+        int(x.get("u") or 0) > MAX_CHUNK or int(x.get("d") or 0) > MAX_CHUNK
+        for x in pending["users"] if isinstance(x, dict)
+    )
+    if oversized:
+        pending = None
         save_state({"version": 2, "watermark": watermark, "pending": None})
-    sys.exit(0)
+    else:
+        if post_batch(pending["batch_id"], pending["users"]):
+            watermark = pending.get("next_watermark") if isinstance(pending.get("next_watermark"), dict) else watermark
+            save_state({"version": 2, "watermark": watermark, "pending": None})
+        sys.exit(0)
 
 try:
     with urllib.request.urlopen(CTRL_URL, timeout=5) as r:
@@ -2908,16 +2954,20 @@ for item in cur:
     since = str(item.get("since", ""))
     bu = max(0, int(item.get("bytes_from_client") or 0))
     bd = max(0, int(item.get("bytes_to_client") or 0))
-    next_watermark[name] = {"since": since, "u": bu, "d": bd}
     p = watermark.get(name) if isinstance(watermark.get(name), dict) else None
     if p and p.get("since") == since and bu >= int(p.get("u", 0)) and bd >= int(p.get("d", 0)):
-        du = bu - int(p.get("u", 0))
-        dd = bd - int(p.get("d", 0))
+        base_u = int(p.get("u", 0))
+        base_d = int(p.get("d", 0))
     else:
-        du = bu
-        dd = bd
-    if du > 0 or dd > 0:
-        deltas.append({"user_id": uid, "u": du, "d": dd})
+        base_u = 0
+        base_d = 0
+    du = bu - base_u
+    dd = bd - base_d
+    send_u = min(du, MAX_CHUNK)
+    send_d = min(dd, MAX_CHUNK)
+    next_watermark[name] = {"since": since, "u": base_u + send_u, "d": base_d + send_d}
+    if send_u > 0 or send_d > 0:
+        deltas.append({"user_id": uid, "u": send_u, "d": send_d})
 
 if not deltas:
     save_state({"version": 2, "watermark": next_watermark, "pending": None})
@@ -3458,16 +3508,28 @@ if (-not \$resp -or \$null -eq \$resp.ok -or -not \$resp.ok) {
   Log-Msg "[WARN] 清单响应无效，保留现有节点任务状态"
   exit 0
 }
-\$hasNodesProp = (\$resp.PSObject.Properties.Match('nodes').Count -gt 0) -and (\$null -ne \$resp.nodes)
-\$hasYmbkProp = (\$resp.PSObject.Properties.Match('yamabiko_nodes').Count -gt 0) -and (\$null -ne \$resp.yamabiko_nodes)
+\$hasNodesProp = (\$resp.PSObject.Properties.Match('nodes').Count -gt 0) -and (\$resp.nodes -is [System.Collections.IList])
+\$hasYmbkProp = (\$resp.PSObject.Properties.Match('yamabiko_nodes').Count -gt 0) -and (\$resp.yamabiko_nodes -is [System.Collections.IList])
 if (-not \$hasNodesProp -or -not \$hasYmbkProp) {
-  Log-Msg "[WARN] 清单缺少 nodes 或 yamabiko_nodes 数组，保留现有节点任务状态"
+  Log-Msg "[WARN] 清单缺少有效的 nodes 或 yamabiko_nodes 数组，保留现有节点任务状态"
   exit 0
 }
 
 \$nodes = @(\$resp.nodes)
-\$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
 \$ymbkNodes = @(\$resp.yamabiko_nodes)
+foreach (\$el in \$nodes) {
+  if (\$null -eq \$el -or \$el.PSObject.Properties.Match('id').Count -eq 0 -or [int]\$el.id -le 0) {
+    Log-Msg "[WARN] 清单 nodes 项缺少有效 id，保留现有节点任务状态"
+    exit 0
+  }
+}
+foreach (\$el in \$ymbkNodes) {
+  if (\$null -eq \$el -or \$el.PSObject.Properties.Match('id').Count -eq 0 -or [int]\$el.id -le 0) {
+    Log-Msg "[WARN] 清单 yamabiko_nodes 项缺少有效 id，保留现有节点任务状态"
+    exit 0
+  }
+}
+\$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
 \$activeYmbkIds = @(\$ymbkNodes | ForEach-Object { [int]\$_.id })
 
 # Remove stale KCP node-* tasks/folders no longer allowed

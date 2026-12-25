@@ -17,12 +17,15 @@ final class AdminRenewalController extends Controller
             ->leftJoin('v2_user as u', 'u.id', '=', 'r.user_id')
             ->leftJoin('v2_plan as p', 'p.id', '=', 'u.plan_id')
             ->select([
-                'r.id', 'r.user_id', 'r.trade_no', 'r.payment_time_beijing',
-                'r.amount_cents', 'r.expected_amount_cents', 'r.discount_code',
+                'r.id', 'r.user_id', 'r.plan_id', 'r.trade_no', 'r.payment_time_beijing',
+                'r.amount_cents', 'r.expected_amount_cents', 'r.period_price_cents', 'r.discount_code',
                 'r.discount_amount_cents', 'r.channel', 'r.transaction_id',
                 'r.period', 'r.months', 'r.status', 'r.ai_summary',
                 'r.mismatch_reason', 'r.created_at',
-                'u.email', 'p.name as plan_name',
+                'u.email',
+                'r.plan_name as snapshot_plan_name',
+                'p.name as current_plan_name',
+                DB::raw('COALESCE(r.plan_name, p.name) as plan_name'),
             ])
             ->orderByDesc('r.id');
 
