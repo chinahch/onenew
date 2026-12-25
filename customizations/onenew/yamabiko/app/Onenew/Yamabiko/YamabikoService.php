@@ -375,6 +375,7 @@ MBLK;
         $node = DB::table('v2_onenew_yamabiko_nodes')
             ->where('server_id', (int) $server->id)
             ->where('channel', 'yamabiko')
+            ->whereNull('alias_of')
             ->where('enabled', true)
             ->orderBy('sort')
             ->orderBy('id')
@@ -405,6 +406,32 @@ MBLK;
         return "- name: \"{$name}\"\n  type: socks5\n  server: {$host}\n  port: {$port}";
     }
 
+    public static function resolveNodeAlias(object $row, array $byId, bool $requireEnabledTarget = true): ?object
+    {
+        $aliasOf = isset($row->alias_of) ? (int) $row->alias_of : 0;
+        if ($aliasOf <= 0) {
+            return $row;
+        }
+        $target = $byId[$aliasOf] ?? null;
+        if (!$target || !empty($target->alias_of)) {
+            return null;
+        }
+        if ($requireEnabledTarget && !((bool) ($target->enabled ?? false))) {
+            return null;
+        }
+        $merged = clone $target;
+        $merged->id = $row->id;
+        $merged->name = $row->name;
+        $merged->group_ids = $row->group_ids;
+        $merged->enabled = $row->enabled;
+        $merged->sort = $row->sort;
+        $merged->remarks = $row->remarks ?? '';
+        $merged->alias_of = $aliasOf;
+        $merged->created_at = $row->created_at ?? $target->created_at ?? null;
+        $merged->updated_at = $row->updated_at ?? $target->updated_at ?? null;
+        return $merged;
+    }
+
     public static function nodesForUser(object $user): array
     {
         $gid = (int) ($user->group_id ?? 0);
@@ -412,14 +439,24 @@ MBLK;
             return [];
         }
         $rows = DB::table('v2_onenew_yamabiko_nodes')
-            ->where('enabled', true)
             ->orderBy('sort')
             ->orderBy('id')
             ->get();
+        $byId = [];
+        foreach ($rows as $row) {
+            $byId[(int) $row->id] = $row;
+        }
         $matched = [];
         foreach ($rows as $row) {
-            if (in_array($gid, self::parseGroupIds($row->group_ids ?? null), true)) {
-                $matched[] = $row;
+            if (!((bool) ($row->enabled ?? false))) {
+                continue;
+            }
+            if (!in_array($gid, self::parseGroupIds($row->group_ids ?? null), true)) {
+                continue;
+            }
+            $resolved = self::resolveNodeAlias($row, $byId, true);
+            if ($resolved !== null) {
+                $matched[] = $resolved;
             }
         }
         return $matched;
@@ -2111,6 +2148,7 @@ HCBLK;
     {
         $rows = DB::table('v2_onenew_yamabiko_nodes')
             ->where('server_id', (int) $server->id)
+            ->whereNull('alias_of')
             ->where('enabled', true)
             ->orderBy('sort')
             ->orderBy('id')

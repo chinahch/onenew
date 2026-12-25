@@ -417,6 +417,8 @@ export function YamabikoPage({ react: React, get, post }) {
     try {
       const base = {
         id: nodeModal.id,
+        id: nodeModal.id || undefined,
+        alias_of: nodeModal.alias_of ? Number(nodeModal.alias_of) : null,
         name: nodeModal.name,
         channel: nodeModal.channel,
         server_id: Number(nodeModal.server_id),
@@ -794,19 +796,24 @@ export function YamabikoPage({ react: React, get, post }) {
                     },
                   },
                     h('td', { className: 'onenew-ymbk-drag-handle', title: '按住拖动调整顺序', 'aria-label': '拖动排序' }, '⋮⋮'),
-                    h('td', { style: { fontWeight: 600 } }, n.name),
+                    h('td', { style: { fontWeight: 600 } },
+                      n.name,
+                      n.alias_of ? h('span', { className: 'onenew-ymbk-badge muted', style: { marginLeft: '6px', fontSize: '11px' } }, '复用') : null),
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.channel === 'kcp' ? 'warn' : 'ok'}` }, n.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko')),
                     h('td', { className: 'onenew-ymbk-note' }, (n.group_ids || []).length ? n.group_ids.map(id => groupNameMap[id] || `#${id}`).join('、') : '未选择'),
                     h('td', { className: 'onenew-ymbk-meta' }, `${n.host}:${n.port}`),
                     h('td', { className: 'onenew-ymbk-note' }, serverNameMap[n.server_id] || `#${n.server_id}`),
                     h('td', null,
-                      n.landing_enabled && n.landing_id
-                        ? h('span', { className: 'onenew-ymbk-badge warn' }, (allLandings.find(l => l.id === n.landing_id)?.name) || `#${n.landing_id}`)
-                        : h('span', { className: 'onenew-ymbk-badge muted' }, '直连'),
-                      (Array.isArray(n.landing_rules) && n.landing_rules.length > 0)
+                      n.alias_of
+                        ? h('span', { className: `onenew-ymbk-badge ${n.alias_target_enabled ? 'ok' : 'err'}` }, `→ ${n.alias_target_name || `#${n.alias_of}`}${n.alias_target_enabled ? '' : '（原停用）'}`)
+                        : (n.landing_enabled && n.landing_id
+                          ? h('span', { className: 'onenew-ymbk-badge warn' }, (allLandings.find(l => l.id === n.landing_id)?.name) || `#${n.landing_id}`)
+                          : h('span', { className: 'onenew-ymbk-badge muted' }, '直连')),
+                      (!n.alias_of && Array.isArray(n.landing_rules) && n.landing_rules.length > 0)
                         ? h('span', { className: 'onenew-ymbk-badge ok', style: { marginLeft: '4px' } }, `+${n.landing_rules.length}分流`)
                         : null,
                       (() => {
+                        if (n.alias_of) return null;
                         const g = n.landing_health?.groups?.global;
                         if (!g) return null;
                         const age = Math.floor(Date.now() / 1000) - Number(n.landing_health?.updated_at || 0);
@@ -818,6 +825,7 @@ export function YamabikoPage({ react: React, get, post }) {
                       })()),
                     h('td', null, (() => {
                       if (!n.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '停用');
+                      if (n.alias_of) return n.alias_target_enabled ? h('span', { className: 'onenew-ymbk-badge ok' }, '启用 · 复用中') : h('span', { className: 'onenew-ymbk-badge err' }, '原节点已停用');
                       const last = Number(n.server_last_sync_at || 0);
                       const upd = Number(n.updated_ts || 0);
                       if (!last) return h('span', { className: 'onenew-ymbk-badge muted' }, '启用 · 未同步');
@@ -828,7 +836,8 @@ export function YamabikoPage({ react: React, get, post }) {
                     })()),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
-                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
+                        !n.alias_of && h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n, id: undefined, name: `${n.name}-副本`, alias_of: n.alias_of || n.id, alias_target_name: n.alias_target_name || n.name, enabled: true, group_ids: [...(n.group_ids || [])], kcp_bandwidth_mbps: n.kcp_bandwidth_mbps ? String(n.kcp_bandwidth_mbps) : '' }) }, '复制'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n, kcp_bandwidth_mbps: n.kcp_bandwidth_mbps ? String(n.kcp_bandwidth_mbps) : '' }) }, '编辑'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => deleteNode(n) }, '删除')
@@ -865,10 +874,23 @@ export function YamabikoPage({ react: React, get, post }) {
     nodeModal && h('div', backdropClose(() => setNodeModal(null)),
       h('form', { className: 'onenew-ymbk-modal', onSubmit: submitNode, onClick: e => e.stopPropagation() },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
-          h('h3', null, nodeModal.id ? '编辑 SOCKS 节点' : '新建 SOCKS 节点'),
-          h('span', { className: 'onenew-ymbk-badge ok' }, 'SOCKS')
+          h('h3', null, nodeModal.alias_of ? (nodeModal.id ? '编辑别名节点' : '复制为别名节点') : (nodeModal.id ? '编辑 SOCKS 节点' : '新建 SOCKS 节点')),
+          h('span', { className: `onenew-ymbk-badge ${nodeModal.alias_of ? 'warn' : 'ok'}` }, nodeModal.alias_of ? '复用原节点' : 'SOCKS')
         ),
-        h('div', { className: 'onenew-ymbk-grid' },
+        nodeModal.alias_of
+          ? h('div', { className: 'onenew-ymbk-note', style: { marginBottom: '10px', padding: '8px 10px', background: 'rgba(59,130,246,0.08)', borderRadius: '6px' } },
+              `复用原节点「${nodeModal.alias_target_name || `#${nodeModal.alias_of}`}」：不会在服务器上新建进程或占用新端口，彻底避免冲突。只需改名称 / 权限组即可。`)
+          : null,
+        nodeModal.alias_of
+          ? h('div', { className: 'onenew-ymbk-grid' },
+              h('label', { className: 'onenew-ymbk-field' }, '节点名称',
+                h('input', { required: true, autoFocus: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '如：ATT住宅可订制（独享）' })),
+              h('label', { className: 'onenew-ymbk-field' }, '排序',
+                h('input', { type: 'number', value: nodeModal.sort ?? 0, onChange: e => setNodeModal({ ...nodeModal, sort: e.target.value }) })),
+              h('label', { className: 'onenew-ymbk-field', style: { flexDirection: 'row', alignItems: 'center', gap: '8px' } },
+                h('input', { type: 'checkbox', style: { width: 'auto' }, checked: !!nodeModal.enabled, onChange: e => setNodeModal({ ...nodeModal, enabled: e.target.checked }) }),
+                '启用'))
+          : h('div', { className: 'onenew-ymbk-grid' },
           h('label', { className: 'onenew-ymbk-field' }, '节点名称',
             h('input', { required: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '家人云 / 家人云-KCP' })),
           h('label', { className: 'onenew-ymbk-field' }, '通道类型',
@@ -909,7 +931,7 @@ export function YamabikoPage({ react: React, get, post }) {
               h('option', { value: 'v4' }, 'IPv4 优先'),
               h('option', { value: 'v6' }, 'IPv6 优先')))
         ),
-        (() => {
+        !nodeModal.alias_of && (() => {
           const rules = Array.isArray(nodeModal.landing_rules) ? nodeModal.landing_rules : [];
           const setRules = next => setNodeModal({ ...nodeModal, landing_rules: next });
           const splitDomains = txt => [...new Set(String(txt || '').split(/[\s,，]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
@@ -963,7 +985,7 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('textarea', { rows: 3, value: rDomains.join('\n'), onChange: e => patchRule({ domains: splitDomains(e.target.value) }), placeholder: 'facebook.com\ninstagram.com\nmeta.com' })));
             }));
         })(),
-        nodeModal.channel === 'kcp'
+        !nodeModal.alias_of && (nodeModal.channel === 'kcp'
           ? (() => {
               const srv = (data.servers || []).find(s => Number(s.id) === Number(nodeModal.server_id));
               const effHost = (nodeModal.kcp_ipv4 || srv?.host || '').trim();
@@ -1062,7 +1084,7 @@ export function YamabikoPage({ react: React, get, post }) {
                       h('option', { value: '1' }, '开启（降高丢包尾延迟）')))
                 )
               );
-            })(),
+            })()),
         h('div', { className: 'onenew-ymbk-field' },
           h('strong', null, '权限组'),
           !allGroups.length

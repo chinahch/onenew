@@ -78,58 +78,71 @@ class YamabikoAdminController extends Controller
             ->map(fn ($g) => ['id' => (int) $g->id, 'name' => (string) $g->name])
             ->values();
 
-        $nodes = DB::table('v2_onenew_yamabiko_nodes')
+        $rawNodes = DB::table('v2_onenew_yamabiko_nodes')
             ->orderBy('sort')
             ->orderBy('id')
-            ->get()
-            ->map(function ($n) use ($panelUrl, $servers) {
-                $srv = $servers->firstWhere('id', (int) $n->server_id);
+            ->get();
+        $nodeById = [];
+        foreach ($rawNodes as $rn) {
+            $nodeById[(int) $rn->id] = $rn;
+        }
+        $nodes = $rawNodes
+            ->map(function ($n) use ($panelUrl, $servers, $nodeById) {
+                $aliasOf = isset($n->alias_of) && (int) $n->alias_of > 0 ? (int) $n->alias_of : null;
+                $target = $aliasOf ? ($nodeById[$aliasOf] ?? null) : null;
+                $eff = $target ?: $n;
+                $srv = $servers->firstWhere('id', (int) $eff->server_id);
                 $srvObj = $srv ? (object) $srv : null;
-                $uninstall = YamabikoService::renderNodeUninstallCommands($n);
+                $uninstall = YamabikoService::renderNodeUninstallCommands($eff);
+                $linkNode = clone $eff;
+                $linkNode->name = (string) $n->name;
                 return [
                     'id' => (int) $n->id,
                     'name' => (string) $n->name,
-                    'channel' => (string) $n->channel,
-                    'server_id' => (int) $n->server_id,
+                    'alias_of' => $aliasOf,
+                    'alias_target_name' => $target ? (string) $target->name : '',
+                    'alias_target_enabled' => $target ? (bool) $target->enabled : null,
+                    'channel' => (string) $eff->channel,
+                    'server_id' => (int) $eff->server_id,
                     'group_ids' => YamabikoService::parseGroupIds($n->group_ids ?? null),
-                    'host' => (string) $n->host,
-                    'port' => (int) $n->port,
-                    'kcp_public_port' => isset($n->kcp_public_port) && $n->kcp_public_port !== null ? (int) $n->kcp_public_port : null,
-                    'kcp_ipv4' => (string) ($n->kcp_ipv4 ?? ($srv['kcp_ipv4'] ?? '')),
-                    'kcp_sni' => (string) ($n->kcp_sni ?? ($srv['kcp_sni'] ?? 'www.microsoft.com')),
-                    'kcp_bandwidth_mbps' => (!empty($n->kcp_bandwidth_mbps) && (int) $n->kcp_bandwidth_mbps > 0) ? (int) $n->kcp_bandwidth_mbps : null,
-                    'kcp_auto_fec' => $n->kcp_auto_fec !== null ? (bool) $n->kcp_auto_fec : (bool) ($srv['kcp_auto_fec'] ?? false),
-                    'kcp_auto_tune' => isset($n->kcp_auto_tune) && $n->kcp_auto_tune !== null ? (bool) $n->kcp_auto_tune : false,
-                    'kcp_brutal_max_loss' => isset($n->kcp_brutal_max_loss) && $n->kcp_brutal_max_loss !== null ? (float) $n->kcp_brutal_max_loss : 0.25,
-                    'udp_port_start' => (int) ($n->udp_port_start ?? ($srv['udp_port_start'] ?? 15300)),
-                    'udp_port_end' => (int) ($n->udp_port_end ?? ($srv['udp_port_end'] ?? 15331)),
-                    'tcp_listen_port' => $n->tcp_listen_port !== null ? (int) $n->tcp_listen_port : ($srv['tcp_listen_port'] ?? null),
-                    'look_mode' => (string) ($n->look_mode ?? ($srv['look_mode'] ?? 'quic')),
-                    'look_site' => (string) ($n->look_site ?? ($srv['look_site'] ?? YamabikoService::DEFAULT_LOOK_SITE)),
-                    'look_name' => (string) ($n->look_name ?? ($srv['look_name'] ?? YamabikoService::DEFAULT_LOOK_NAME)),
-                    'hop_interval' => (string) ($n->hop_interval ?? ($srv['hop_interval'] ?? '3m')),
-                    'paths' => (int) ($n->paths ?? ($srv['paths'] ?? 4)),
-                    'streams_tcp' => $n->streams_tcp !== null ? (bool) $n->streams_tcp : (bool) ($srv['streams_tcp'] ?? true),
-                    'ymbk_transport' => (string) ($n->ymbk_transport ?? 'udp'),
-                    'ymbk_max_rate' => (string) ($n->ymbk_max_rate ?? ''),
-                    'ymbk_window' => (string) ($n->ymbk_window ?? ''),
-                    'ymbk_fec_target' => isset($n->ymbk_fec_target) && $n->ymbk_fec_target !== null ? (float) $n->ymbk_fec_target : null,
-                    'ymbk_tail_repair' => isset($n->ymbk_tail_repair) && $n->ymbk_tail_repair !== null ? (bool) $n->ymbk_tail_repair : false,
-                    'landing_enabled' => (bool) ($n->landing_enabled ?? false),
-                    'landing_id' => $n->landing_id !== null ? (int) $n->landing_id : null,
-                    'landing_backup_id' => isset($n->landing_backup_id) && $n->landing_backup_id !== null ? (int) $n->landing_backup_id : null,
-                    'landing_rules' => YamabikoService::parseLandingRules($n->landing_rules ?? null),
-                    'landing_health' => \Illuminate\Support\Facades\Cache::get('onenew:ymbk:landing_health:' . (int) $n->id),
-                    'ip_prefer' => in_array((string) ($n->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $n->ip_prefer : '',
+                    'host' => (string) $eff->host,
+                    'port' => (int) $eff->port,
+                    'kcp_public_port' => isset($eff->kcp_public_port) && $eff->kcp_public_port !== null ? (int) $eff->kcp_public_port : null,
+                    'kcp_ipv4' => (string) ($eff->kcp_ipv4 ?? ($srv['kcp_ipv4'] ?? '')),
+                    'kcp_sni' => (string) ($eff->kcp_sni ?? ($srv['kcp_sni'] ?? 'www.microsoft.com')),
+                    'kcp_bandwidth_mbps' => (!empty($eff->kcp_bandwidth_mbps) && (int) $eff->kcp_bandwidth_mbps > 0) ? (int) $eff->kcp_bandwidth_mbps : null,
+                    'kcp_auto_fec' => $eff->kcp_auto_fec !== null ? (bool) $eff->kcp_auto_fec : (bool) ($srv['kcp_auto_fec'] ?? false),
+                    'kcp_auto_tune' => isset($eff->kcp_auto_tune) && $eff->kcp_auto_tune !== null ? (bool) $eff->kcp_auto_tune : false,
+                    'kcp_brutal_max_loss' => isset($eff->kcp_brutal_max_loss) && $eff->kcp_brutal_max_loss !== null ? (float) $eff->kcp_brutal_max_loss : 0.25,
+                    'udp_port_start' => (int) ($eff->udp_port_start ?? ($srv['udp_port_start'] ?? 15300)),
+                    'udp_port_end' => (int) ($eff->udp_port_end ?? ($srv['udp_port_end'] ?? 15331)),
+                    'tcp_listen_port' => $eff->tcp_listen_port !== null ? (int) $eff->tcp_listen_port : ($srv['tcp_listen_port'] ?? null),
+                    'look_mode' => (string) ($eff->look_mode ?? ($srv['look_mode'] ?? 'quic')),
+                    'look_site' => (string) ($eff->look_site ?? ($srv['look_site'] ?? YamabikoService::DEFAULT_LOOK_SITE)),
+                    'look_name' => (string) ($eff->look_name ?? ($srv['look_name'] ?? YamabikoService::DEFAULT_LOOK_NAME)),
+                    'hop_interval' => (string) ($eff->hop_interval ?? ($srv['hop_interval'] ?? '3m')),
+                    'paths' => (int) ($eff->paths ?? ($srv['paths'] ?? 4)),
+                    'streams_tcp' => $eff->streams_tcp !== null ? (bool) $eff->streams_tcp : (bool) ($srv['streams_tcp'] ?? true),
+                    'ymbk_transport' => (string) ($eff->ymbk_transport ?? 'udp'),
+                    'ymbk_max_rate' => (string) ($eff->ymbk_max_rate ?? ''),
+                    'ymbk_window' => (string) ($eff->ymbk_window ?? ''),
+                    'ymbk_fec_target' => isset($eff->ymbk_fec_target) && $eff->ymbk_fec_target !== null ? (float) $eff->ymbk_fec_target : null,
+                    'ymbk_tail_repair' => isset($eff->ymbk_tail_repair) && $eff->ymbk_tail_repair !== null ? (bool) $eff->ymbk_tail_repair : false,
+                    'landing_enabled' => (bool) ($eff->landing_enabled ?? false),
+                    'landing_id' => $eff->landing_id !== null ? (int) $eff->landing_id : null,
+                    'landing_backup_id' => isset($eff->landing_backup_id) && $eff->landing_backup_id !== null ? (int) $eff->landing_backup_id : null,
+                    'landing_rules' => YamabikoService::parseLandingRules($eff->landing_rules ?? null),
+                    'landing_health' => \Illuminate\Support\Facades\Cache::get('onenew:ymbk:landing_health:' . (int) $eff->id),
+                    'ip_prefer' => in_array((string) ($eff->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $eff->ip_prefer : '',
                     'enabled' => (bool) $n->enabled,
                     'updated_ts' => $n->updated_at ? strtotime((string) $n->updated_at) : null,
                     'server_last_sync_at' => $srv && $srv['last_sync_at'] !== null ? (int) $srv['last_sync_at'] : null,
                     'sort' => (int) $n->sort,
                     'remarks' => (string) ($n->remarks ?? ''),
-                    'socks_link' => YamabikoService::nodeSocksLink($n),
-                    'clash_yaml' => YamabikoService::nodeClashSnippet($n),
-                    'vps_uninstall_command' => $uninstall['vps'],
-                    'windows_uninstall_command' => $uninstall['windows'],
+                    'socks_link' => YamabikoService::nodeSocksLink($linkNode),
+                    'clash_yaml' => YamabikoService::nodeClashSnippet($linkNode),
+                    'vps_uninstall_command' => $aliasOf ? '' : $uninstall['vps'],
+                    'windows_uninstall_command' => $aliasOf ? '' : $uninstall['windows'],
                 ];
             })
             ->values();
@@ -467,6 +480,7 @@ class YamabikoAdminController extends Controller
     {
         $data = $request->validate([
             'id' => 'nullable|integer|min:1',
+            'alias_of' => 'nullable|integer|min:1',
             'name' => 'required|string|max:100',
             'channel' => 'required|in:yamabiko,kcp',
             'server_id' => 'required|integer|min:1',
@@ -508,6 +522,50 @@ class YamabikoAdminController extends Controller
             'sort' => 'nullable|integer',
             'remarks' => 'nullable|string|max:500',
         ]);
+
+        $aliasOf = !empty($data['alias_of']) ? (int) $data['alias_of'] : null;
+        if ($aliasOf !== null) {
+            if (!empty($data['id']) && (int) $data['id'] === $aliasOf) {
+                return response()->json(['message' => '不能复用自身作为别名'], 422);
+            }
+            $target = DB::table('v2_onenew_yamabiko_nodes')->where('id', $aliasOf)->first();
+            if (!$target) {
+                return response()->json(['message' => '要复用的原节点不存在'], 404);
+            }
+            if (!empty($target->alias_of)) {
+                return response()->json(['message' => '不能多层嵌套复用，请直接复用原始节点'], 422);
+            }
+            $id = $data['id'] ?? null;
+            $payload = [
+                'name' => trim($data['name']),
+                'alias_of' => $aliasOf,
+                'channel' => (string) $target->channel,
+                'server_id' => (int) $target->server_id,
+                'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
+                'host' => (string) $target->host,
+                'port' => (int) $target->port,
+                'landing_enabled' => false,
+                'landing_id' => null,
+                'landing_backup_id' => null,
+                'landing_rules' => null,
+                'ip_prefer' => null,
+                'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
+                'sort' => (int) ($data['sort'] ?? 0),
+                'remarks' => trim((string) ($data['remarks'] ?? '')),
+                'updated_at' => now(),
+            ];
+            if ($id) {
+                $childCount = DB::table('v2_onenew_yamabiko_nodes')->where('alias_of', (int) $id)->count();
+                if ($childCount > 0) {
+                    return response()->json(['message' => '该节点已被其他别名复用，不能改为别名节点'], 422);
+                }
+                DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $id)->update($payload);
+            } else {
+                $payload['created_at'] = now();
+                $id = DB::table('v2_onenew_yamabiko_nodes')->insertGetId($payload);
+            }
+            return response()->json(['ok' => true, 'id' => (int) $id]);
+        }
 
         $server = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $data['server_id'])->first();
         if (!$server) {
@@ -562,6 +620,7 @@ class YamabikoAdminController extends Controller
         $channel = (string) $data['channel'];
         $payload = [
             'name' => trim($data['name']),
+            'alias_of' => null,
             'channel' => $channel,
             'server_id' => (int) $data['server_id'],
             'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
@@ -690,6 +749,9 @@ class YamabikoAdminController extends Controller
         if (!$node) {
             return response()->json(['message' => 'SOCKS 节点不存在'], 404);
         }
+        if (!empty($node->alias_of)) {
+            return response()->json(['message' => '该节点为别名复用节点，不会单独运行服务端，无需安装命令'], 422);
+        }
         $server = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $node->server_id)->first();
         if (!$server) {
             return response()->json(['message' => '绑定的服务器不存在'], 404);
@@ -714,7 +776,12 @@ class YamabikoAdminController extends Controller
     public function deleteNode(Request $request): JsonResponse
     {
         $data = $request->validate(['id' => 'required|integer|min:1']);
-        DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $data['id'])->delete();
+        $id = (int) $data['id'];
+        $aliases = DB::table('v2_onenew_yamabiko_nodes')->where('alias_of', $id)->pluck('name')->all();
+        if (!empty($aliases)) {
+            return response()->json(['message' => '请先删除复用此节点的别名：' . implode('、', $aliases)], 422);
+        }
+        DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->delete();
         return response()->json(['ok' => true]);
     }
 
