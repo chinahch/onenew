@@ -506,6 +506,23 @@ export function YamabikoPage({ react: React, get, post }) {
     }
   };
 
+  const moveNode = async (index, dir) => {
+    const target = index + dir;
+    if (target < 0 || target >= allNodes.length) return;
+    const ids = allNodes.map(n => n.id);
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    setBusy(true);
+    try {
+      await post(`${API}/nodes/reorder`, { ids }, { baseURL: '/' });
+      await load();
+      flash('节点顺序已更新');
+    } catch (err) {
+      setError(err?.message || '调整节点顺序失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const deleteNode = async node => {
     if (!window.confirm(`确定删除 SOCKS 节点「${node.name}」吗？`)) return;
     setBusy(true);
@@ -732,7 +749,7 @@ export function YamabikoPage({ react: React, get, post }) {
                 )
               ),
               h('tbody', null,
-                allNodes.map(n =>
+                allNodes.map((n, idx) =>
                   h('tr', { key: n.id },
                     h('td', { style: { fontWeight: 600 } }, n.name),
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.channel === 'kcp' ? 'warn' : 'ok'}` }, n.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko')),
@@ -768,6 +785,8 @@ export function YamabikoPage({ react: React, get, post }) {
                     })()),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: busy || idx === 0, title: '上移', onClick: () => moveNode(idx, -1) }, '↑'),
+                        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: busy || idx === allNodes.length - 1, title: '下移', onClick: () => moveNode(idx, 1) }, '↓'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeLinkModal(n) }, '链接'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => toggleNode(n) }, n.enabled ? '停用' : '启用'),
                         h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setNodeModal({ ...emptyNode(n.server_id, n.channel), ...n, kcp_bandwidth_mbps: n.kcp_bandwidth_mbps ? String(n.kcp_bandwidth_mbps) : '' }) }, '编辑'),

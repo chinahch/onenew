@@ -425,12 +425,54 @@ MBLK;
         return $matched;
     }
 
+    /**
+     * Build the 2 subscription info display names prepended before real nodes.
+     * Matches native Xboard ClientController wording.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public static function subscriptionInfoLabels(object $user): array
+    {
+        $used = max(0, (int) ($user->u ?? 0)) + max(0, (int) ($user->d ?? 0));
+        $total = (int) ($user->transfer_enable ?? 0);
+        if ($total > 0) {
+            $remaining = \App\Utils\Helper::trafficConvert(max(0, $total - $used));
+        } else {
+            $remaining = '不限';
+        }
+        $expiredAt = isset($user->expired_at) && $user->expired_at !== null ? (int) $user->expired_at : 0;
+        $expiredDate = $expiredAt > 0 ? date('Y-m-d', $expiredAt) : '长期有效';
+        return [
+            "剩余流量：{$remaining}",
+            "套餐到期：{$expiredDate}",
+        ];
+    }
+
+    public static function subscriptionUserInfoHeader(object $user): string
+    {
+        $u = max(0, (int) ($user->u ?? 0));
+        $d = max(0, (int) ($user->d ?? 0));
+        $total = max(0, (int) ($user->transfer_enable ?? 0));
+        $expire = isset($user->expired_at) && $user->expired_at !== null ? max(0, (int) $user->expired_at) : 0;
+        return "upload={$u}; download={$d}; total={$total}; expire={$expire}";
+    }
+
     public static function renderUserSocksSubscription(object $user, bool $asClash): string
     {
         $nodes = self::nodesForUser($user);
+        $infoLabels = self::subscriptionInfoLabels($user);
         if ($asClash) {
             $proxies = [];
             $names = [];
+            if (!empty($nodes)) {
+                $firstHost = trim((string) ($nodes[0]->host ?: '127.0.0.1'), '[]');
+                $firstPort = max(1, min(65535, (int) ($nodes[0]->port ?: 1084)));
+                foreach ($infoLabels as $label) {
+                    $safe = str_replace(['"', "\r", "\n"], ['\\"', '', ''], $label);
+                    $proxies[] = "  - name: \"{$safe}\"\n    type: socks5\n    server: {$firstHost}\n    port: {$firstPort}";
+                    $names[] = "      - \"{$safe}\"";
+                }
+            }
             foreach ($nodes as $node) {
                 $host = trim((string) ($node->host ?: '127.0.0.1'), '[]');
                 $port = max(1, min(65535, (int) ($node->port ?: 1084)));
@@ -460,6 +502,14 @@ YAML . "\n";
         }
 
         $links = array_map(fn ($n) => self::nodeSocksLink($n), $nodes);
+        if (!empty($links)) {
+            $firstBase = explode('#', $links[0], 2)[0];
+            array_unshift(
+                $links,
+                $firstBase . '#' . rawurlencode($infoLabels[0]),
+                $firstBase . '#' . rawurlencode($infoLabels[1])
+            );
+        }
         return base64_encode(implode("\n", $links));
     }
 
@@ -589,6 +639,15 @@ YAML . "\n";
             if ($uri !== null) {
                 $links[] = $uri;
             }
+        }
+        if (!empty($links)) {
+            $firstBase = explode('#', $links[0], 2)[0];
+            $infoLabels = self::subscriptionInfoLabels($user);
+            array_unshift(
+                $links,
+                $firstBase . '#' . rawurlencode($infoLabels[0]),
+                $firstBase . '#' . rawurlencode($infoLabels[1])
+            );
         }
         $body = implode("\n", $links);
         return $asBase64 ? base64_encode($body) : $body;

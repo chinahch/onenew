@@ -731,6 +731,23 @@ class YamabikoAdminController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    public function reorderNodes(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'ids' => 'required|array|min:1|max:500',
+            'ids.*' => 'required|integer|min:1',
+        ]);
+        $ids = array_values(array_unique(array_map('intval', $data['ids'])));
+        DB::transaction(function () use ($ids) {
+            foreach ($ids as $index => $nodeId) {
+                DB::table('v2_onenew_yamabiko_nodes')
+                    ->where('id', $nodeId)
+                    ->update(['sort' => $index]);
+            }
+        });
+        return response()->json(['ok' => true]);
+    }
+
     public function userLinks(Request $request, int $userId): JsonResponse
     {
         $user = DB::table('v2_user')->where('id', $userId)->first();

@@ -16,6 +16,7 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/yamabiko')->group
     Route::post('/nodes/save', [YamabikoAdminController::class, 'saveNode']);
     Route::post('/nodes/delete', [YamabikoAdminController::class, 'deleteNode']);
     Route::post('/nodes/toggle', [YamabikoAdminController::class, 'toggleNode']);
+    Route::post('/nodes/reorder', [YamabikoAdminController::class, 'reorderNodes']);
     Route::get('/nodes/{id}/install-command', [YamabikoAdminController::class, 'nodeInstallCommand'])->whereNumber('id');
     Route::get('/user/{userId}/links', [YamabikoAdminController::class, 'userLinks'])->whereNumber('userId');
 

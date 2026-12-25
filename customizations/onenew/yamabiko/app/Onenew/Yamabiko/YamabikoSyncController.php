@@ -192,12 +192,15 @@ class YamabikoSyncController extends Controller
             return response('Not found', 404);
         }
         $ua = strtolower((string) $request->userAgent());
+        $userInfoHeader = YamabikoService::subscriptionUserInfoHeader($user);
         $flag = strtolower((string) $request->query('format', $request->query('flag', '')));
         if ($flag === 'tsubasa' || $flag === 'tsubasa-b64') {
             $body = YamabikoService::renderUserTsubasaSubscription($user, $flag === 'tsubasa-b64');
             return response($body, 200, [
                 'Content-Type' => 'text/plain; charset=UTF-8',
                 'Cache-Control' => 'no-store',
+                'subscription-userinfo' => $userInfoHeader,
+                'profile-update-interval' => '1',
             ]);
         }
         $asClash = str_contains($flag, 'clash') || str_contains($flag, 'mihomo') || str_contains($flag, 'stash')
@@ -207,6 +210,8 @@ class YamabikoSyncController extends Controller
         return response($body, 200, [
             'Content-Type' => $asClash ? 'text/yaml; charset=UTF-8' : 'text/plain; charset=UTF-8',
             'Cache-Control' => 'no-store',
+            'subscription-userinfo' => $userInfoHeader,
+            'profile-update-interval' => '1',
         ]);
     }
 
