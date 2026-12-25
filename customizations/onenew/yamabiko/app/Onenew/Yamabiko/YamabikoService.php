@@ -1425,7 +1425,7 @@ PS;
 
     /**
      * Parse and sanitize Yamabiko per-node domain landing rules.
-     * Each rule: ['landing_id' => int, 'domains' => string[]]
+     * Each rule: ['landing_id' => int, 'backup_landing_id' => ?int, 'domains' => string[]]
      */
     public static function parseLandingRules(mixed $raw): array
     {
@@ -1449,6 +1449,12 @@ PS;
             if ($lid <= 0) {
                 continue;
             }
+            $bid = isset($item['backup_landing_id']) && $item['backup_landing_id'] !== null && (int) $item['backup_landing_id'] > 0
+                ? (int) $item['backup_landing_id']
+                : null;
+            if ($bid === $lid) {
+                $bid = null;
+            }
             $domains = [];
             foreach ((array) ($item['domains'] ?? []) as $d) {
                 $d = strtolower(trim((string) $d));
@@ -1463,15 +1469,29 @@ PS;
             if (!$domains) {
                 continue;
             }
-            $out[] = [
+            $entry = [
                 'landing_id' => $lid,
                 'domains' => array_values(array_slice($domains, 0, 500)),
             ];
+            if ($bid !== null) {
+                $entry['backup_landing_id'] = $bid;
+            }
+            $out[] = $entry;
             if (count($out) >= 20) {
                 break;
             }
         }
         return $out;
+    }
+
+    public static function landingClashPort(int $nid): int
+    {
+        return 29500 + ($nid % 500);
+    }
+
+    public static function landingClashSecret(object $server, int $nid): string
+    {
+        return substr(hash_hmac('sha256', "ymbk-landing-clash:{$nid}", (string) ($server->sync_token ?? '')), 0, 32);
     }
 
     private static function buildSingleSingboxOutbound(int $landingId, string $tag, string $ipPrefer = ''): ?array
@@ -1505,17 +1525,26 @@ PS;
         return $outbound;
     }
 
-    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0): ?array
+    /**
+     * Build sing-box config for a Yamabiko/kcp node with optional global + domain rules,
+     * selector-based strict primary-priority failover (with backup -> never direct; without backup -> direct),
+     * and loopback Clash API for zero-restart health probing & switching.
+     */
+    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0, ?array &$healthGroups = null, string $clashSecret = ''): ?array
     {
+        $nid = (int) ($node->id ?? 0);
         $ipPrefer = (string) ($node->ip_prefer ?? '');
         $outbounds = [];
+        $selectors = [];
         $emittedTags = [];
+        $groups = [];
         $rules = [
             ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
             ['ip_is_private' => true, 'outbound' => 'direct'],
         ];
 
         $hasGlobal = false;
+        $finalTag = 'direct';
         if ((bool) ($node->landing_enabled ?? false)) {
             $globalId = (int) ($node->landing_id ?? 0);
             $globalOut = self::buildSingleSingboxOutbound($globalId, 'landing', $ipPrefer);
@@ -1523,33 +1552,74 @@ PS;
                 $outbounds[] = $globalOut;
                 $emittedTags['landing'] = true;
                 $hasGlobal = true;
+                $globalBackupId = isset($node->landing_backup_id) && (int) $node->landing_backup_id > 0 && (int) $node->landing_backup_id !== $globalId
+                    ? (int) $node->landing_backup_id
+                    : 0;
+                $backupOut = $globalBackupId > 0 ? self::buildSingleSingboxOutbound($globalBackupId, 'landing_backup', $ipPrefer) : null;
+                if ($backupOut !== null) {
+                    $outbounds[] = $backupOut;
+                    $emittedTags['landing_backup'] = true;
+                    // With backup: strictly NEVER include 'direct' in selector.
+                    $selectors[] = ['type' => 'selector', 'tag' => 'landing_sel', 'outbounds' => ['landing', 'landing_backup'], 'default' => 'landing'];
+                    $groups[] = ['key' => 'global', 'sel' => 'landing_sel', 'primary' => 'landing', 'backup' => 'landing_backup', 'primary_id' => $globalId, 'backup_id' => $globalBackupId];
+                } else {
+                    // Without backup: allow fallback to 'direct', strict failback to 'landing'.
+                    $selectors[] = ['type' => 'selector', 'tag' => 'landing_sel', 'outbounds' => ['landing', 'direct'], 'default' => 'landing'];
+                    $groups[] = ['key' => 'global', 'sel' => 'landing_sel', 'primary' => 'landing', 'backup' => '', 'primary_id' => $globalId, 'backup_id' => 0];
+                }
+                $finalTag = 'landing_sel';
             }
         }
 
         $hasRules = false;
-        foreach (self::parseLandingRules($node->landing_rules ?? null) as $rule) {
+        foreach (self::parseLandingRules($node->landing_rules ?? null) as $rIdx => $rule) {
             $lid = $rule['landing_id'];
-            $tag = 'landing_r_' . $lid;
-            if (!isset($emittedTags[$tag])) {
-                $rOut = self::buildSingleSingboxOutbound($lid, $tag, $ipPrefer);
+            $pTag = 'landing_r_' . $lid;
+            if (!isset($emittedTags[$pTag])) {
+                $rOut = self::buildSingleSingboxOutbound($lid, $pTag, $ipPrefer);
                 if ($rOut === null) {
                     continue;
                 }
                 $outbounds[] = $rOut;
-                $emittedTags[$tag] = true;
+                $emittedTags[$pTag] = true;
+            }
+            $bid = (int) ($rule['backup_landing_id'] ?? 0);
+            $bTag = '';
+            if ($bid > 0 && $bid !== $lid) {
+                $candTag = 'landing_r_' . $bid;
+                if (!isset($emittedTags[$candTag])) {
+                    $bOut = self::buildSingleSingboxOutbound($bid, $candTag, $ipPrefer);
+                    if ($bOut !== null) {
+                        $outbounds[] = $bOut;
+                        $emittedTags[$candTag] = true;
+                        $bTag = $candTag;
+                    }
+                } else {
+                    $bTag = $candTag;
+                }
+            }
+            $selTag = 'landing_r_sel_' . $rIdx;
+            if ($bTag !== '') {
+                $selectors[] = ['type' => 'selector', 'tag' => $selTag, 'outbounds' => [$pTag, $bTag], 'default' => $pTag];
+                $groups[] = ['key' => 'rule_' . $rIdx, 'sel' => $selTag, 'primary' => $pTag, 'backup' => $bTag, 'primary_id' => $lid, 'backup_id' => $bid];
+            } else {
+                $selectors[] = ['type' => 'selector', 'tag' => $selTag, 'outbounds' => [$pTag, 'direct'], 'default' => $pTag];
+                $groups[] = ['key' => 'rule_' . $rIdx, 'sel' => $selTag, 'primary' => $pTag, 'backup' => '', 'primary_id' => $lid, 'backup_id' => 0];
             }
             $rules[] = [
                 'domain_suffix' => $rule['domains'],
-                'outbound' => $tag,
+                'outbound' => $selTag,
             ];
             $hasRules = true;
         }
 
         if (!$hasGlobal && !$hasRules) {
+            $healthGroups = [];
             return null;
         }
 
-        $outbounds[] = ['type' => 'direct', 'tag' => 'direct'];
+        $healthGroups = $groups;
+        $outbounds = array_merge($selectors, $outbounds, [['type' => 'direct', 'tag' => 'direct']]);
 
         $inbounds = [
             [
@@ -1568,15 +1638,214 @@ PS;
             ];
         }
 
-        return [
+        $cfg = [
             'log' => ['level' => 'warn', 'timestamp' => true],
             'inbounds' => $inbounds,
             'outbounds' => $outbounds,
             'route' => [
                 'rules' => $rules,
-                'final' => $hasGlobal ? 'landing' : 'direct',
+                'final' => $finalTag,
             ],
         ];
+        if ($clashSecret !== '' && $nid > 0) {
+            $cfg['experimental'] = [
+                'clash_api' => [
+                    'external_controller' => '127.0.0.1:' . self::landingClashPort($nid),
+                    'secret' => $clashSecret,
+                ],
+            ];
+        }
+        return $cfg;
+    }
+
+    private static function renderLandingHealthInstallBlock(int $nid, string $panelUrl, object $server, array $healthGroups, string $clashSecret): string
+    {
+        if (!$healthGroups || $clashSecret === '') {
+            return '';
+        }
+        $clashPort = self::landingClashPort($nid);
+        $reportUrl = rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node/' . $nid . '/landing-health';
+        $syncToken = (string) ($server->sync_token ?? '');
+        $unit = "tsubasa-landing-health-node-{$nid}";
+        $scriptPath = "/usr/local/bin/{$unit}.sh";
+        $clashCurl = "/etc/tsubasa/landing-health-node-{$nid}.curl";
+        $reportCurl = "/etc/tsubasa/landing-health-node-{$nid}-report.curl";
+        $stateFile = "/run/{$unit}.state";
+        $lines = [];
+        foreach ($healthGroups as $g) {
+            $lines[] = implode('|', [$g['key'], $g['sel'], $g['primary'], $g['backup'], (int) $g['primary_id'], (int) $g['backup_id']]);
+        }
+        $groupsText = implode("\n", $lines);
+
+        return <<<HBLK
+cat > {$clashCurl} <<'EOF_HC'
+header = "Authorization: Bearer {$clashSecret}"
+EOF_HC
+chmod 600 {$clashCurl}
+cat > {$reportCurl} <<'EOF_HR'
+url = "{$reportUrl}"
+header = "Authorization: Bearer {$syncToken}"
+header = "Content-Type: application/json"
+EOF_HR
+chmod 600 {$reportCurl}
+cat > {$scriptPath} <<'EOF_HS'
+#!/usr/bin/env bash
+set -euo pipefail
+CLASH_PORT="{$clashPort}"
+CLASH_CURL="{$clashCurl}"
+REPORT_CURL="{$reportCurl}"
+STATE_FILE="{$stateFile}"
+GROUPS='{$groupsText}'
+PROBE_URL="https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204"
+
+probe_delay() {
+  local tag="\$1"
+  local out
+  out=\$(curl -fsS --max-time 8 -K "\$CLASH_CURL" "http://127.0.0.1:\${CLASH_PORT}/proxies/\${tag}/delay?url=\${PROBE_URL}&timeout=5000" 2>/dev/null || true)
+  echo "\$out" | sed -n 's/.*"delay"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 || true
+}
+
+get_now() {
+  local sel="\$1"
+  local out
+  out=\$(curl -fsS --max-time 4 -K "\$CLASH_CURL" "http://127.0.0.1:\${CLASH_PORT}/proxies/\${sel}" 2>/dev/null || true)
+  echo "\$out" | sed -n 's/.*"now"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true
+}
+
+switch_to() {
+  local sel="\$1"
+  local target="\$2"
+  curl -fsS --max-time 5 -K "\$CLASH_CURL" -X PUT -H 'Content-Type: application/json' -d "{\"name\":\"\${target}\"}" "http://127.0.0.1:\${CLASH_PORT}/proxies/\${sel}" >/dev/null 2>&1 || true
+}
+
+TMP_STATE=\$(mktemp)
+trap 'rm -f "\$TMP_STATE"' EXIT
+JSON_ITEMS=""
+
+while IFS='|' read -r KEY SEL PRIMARY BACKUP PID BID; do
+  [ -z "\$KEY" ] && continue
+  FAIL=0; OK=0
+  if [ -f "\$STATE_FILE" ]; then
+    OLD=\$(grep "^\${KEY}|" "\$STATE_FILE" | head -n1 || true)
+    if [ -n "\$OLD" ]; then
+      FAIL=\$(echo "\$OLD" | cut -d'|' -f3)
+      OK=\$(echo "\$OLD" | cut -d'|' -f4)
+    fi
+  fi
+  FAIL=\${FAIL:-0}; OK=\${OK:-0}
+  ACTUAL=\$(get_now "\$SEL")
+  ACTIVE="\${ACTUAL:-\$PRIMARY}"
+
+  PDELAY=\$(probe_delay "\$PRIMARY")
+  POK="false"; PMS="null"
+  if [ -n "\$PDELAY" ] && [ "\$PDELAY" -gt 0 ] 2>/dev/null; then
+    POK="true"; PMS="\$PDELAY"
+  fi
+
+  BOK="null"; BMS="null"
+  if [ -n "\$BACKUP" ]; then
+    BDELAY=\$(probe_delay "\$BACKUP")
+    if [ -n "\$BDELAY" ] && [ "\$BDELAY" -gt 0 ] 2>/dev/null; then
+      BOK="true"; BMS="\$BDELAY"
+    else
+      BOK="false"; BMS="null"
+    fi
+  fi
+
+  if [ "\$POK" = "true" ]; then
+    FAIL=0
+    OK=\$((OK + 1))
+    if [ "\$ACTIVE" != "\$PRIMARY" ] && [ "\$OK" -ge 2 ]; then
+      switch_to "\$SEL" "\$PRIMARY"
+      ACTIVE="\$PRIMARY"
+    fi
+  else
+    OK=0
+    FAIL=\$((FAIL + 1))
+    if [ "\$ACTIVE" = "\$PRIMARY" ] && [ "\$FAIL" -ge 2 ]; then
+      if [ -n "\$BACKUP" ]; then
+        if [ "\$BOK" = "true" ]; then
+          switch_to "\$SEL" "\$BACKUP"
+          ACTIVE="\$BACKUP"
+        fi
+      else
+        switch_to "\$SEL" "direct"
+        ACTIVE="direct"
+      fi
+    fi
+  fi
+
+  ROLE="primary"
+  if [ "\$ACTIVE" = "direct" ]; then
+    ROLE="direct"
+  elif [ -n "\$BACKUP" ] && [ "\$ACTIVE" = "\$BACKUP" ]; then
+    ROLE="backup"
+  fi
+
+  echo "\${KEY}|\${ROLE}|\${FAIL}|\${OK}" >> "\$TMP_STATE"
+  ITEM="\"\${KEY}\":{\"active\":\"\${ROLE}\",\"primary_id\":\${PID},\"backup_id\":\${BID},\"primary_ok\":\${POK},\"primary_ms\":\${PMS},\"backup_ok\":\${BOK},\"backup_ms\":\${BMS},\"fail_streak\":\${FAIL},\"ok_streak\":\${OK}}"
+  if [ -z "\$JSON_ITEMS" ]; then
+    JSON_ITEMS="\$ITEM"
+  else
+    JSON_ITEMS="\${JSON_ITEMS},\${ITEM}"
+  fi
+done <<< "\$GROUPS"
+
+mv -f "\$TMP_STATE" "\$STATE_FILE"
+if [ -n "\$JSON_ITEMS" ]; then
+  curl -fsS --max-time 10 -K "\$REPORT_CURL" -X POST -d "{\"groups\":{\${JSON_ITEMS}}}" >/dev/null 2>&1 || true
+fi
+EOF_HS
+chmod 0700 {$scriptPath}
+if [ "\$INIT_SYS" = "systemd" ]; then
+  cat > /etc/systemd/system/{$unit}.service <<'EOF_HUS'
+[Unit]
+Description=Landing Health Probe ({$nid})
+After=network-online.target tsubasa-landing-node-{$nid}.service
+
+[Service]
+Type=oneshot
+ExecStart={$scriptPath}
+EOF_HUS
+  cat > /etc/systemd/system/{$unit}.timer <<'EOF_HUT'
+[Unit]
+Description=Landing Health Probe Timer ({$nid})
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+EOF_HUT
+  systemctl daemon-reload
+  systemctl enable --now {$unit}.timer
+  systemctl start {$unit}.service >/dev/null 2>&1 || true
+else
+  mkdir -p /etc/crontabs
+  touch /etc/crontabs/root
+  sed -i '/{$unit}\.sh/d' /etc/crontabs/root
+  echo "* * * * * {$scriptPath} >/dev/null 2>&1" >> /etc/crontabs/root
+  rc-service crond restart >/dev/null 2>&1 || rc-service crond start >/dev/null 2>&1 || true
+fi
+HBLK;
+    }
+
+    private static function renderLandingHealthCleanupBlock(int $nid): string
+    {
+        $unit = "tsubasa-landing-health-node-{$nid}";
+        return <<<HCBLK
+if [ "\$INIT_SYS" = "systemd" ]; then
+  systemctl disable --now {$unit}.timer {$unit}.service 2>/dev/null || true
+  rm -f /etc/systemd/system/{$unit}.timer /etc/systemd/system/{$unit}.service
+else
+  if [ -f /etc/crontabs/root ]; then
+    sed -i '/{$unit}\.sh/d' /etc/crontabs/root
+  fi
+fi
+rm -f /usr/local/bin/{$unit}.sh /etc/tsubasa/landing-health-node-{$nid}.curl /etc/tsubasa/landing-health-node-{$nid}-report.curl /run/{$unit}.state
+HCBLK;
     }
 
     /**
@@ -1757,7 +2026,11 @@ BASH;
         $meterSocksPort = 22350 + ($nid % 10000);
         $landingUnit = "tsubasa-landing-node-{$nid}.service";
         $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
-        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort);
+        $healthGroups = [];
+        $clashSecret = self::landingClashSecret($server, $nid);
+        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret);
+        $healthInstallBlock = self::renderLandingHealthInstallBlock($nid, $panelUrl, $server, $healthGroups, $clashSecret);
+        $healthCleanupBlock = self::renderLandingHealthCleanupBlock($nid);
         $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl, $landingCfg !== null ? $meterSocksPort : 0);
         $sbVer = ltrim(self::DEFAULT_SINGBOX_VERSION, 'v');
         $syncUnit = "yamabiko-node-{$nid}-sync";
@@ -1958,9 +2231,11 @@ EOF_RC_L
   rc-service {$rcLandingUnit} restart
 fi
 echo "[landing] {$rcLandingUnit} active on :{$redirPort} for {$tunName}."
+{$healthInstallBlock}
 LBLK;
             } else {
                 $landingBlock = <<<LBLK
+{$healthCleanupBlock}
 if [ "\$INIT_SYS" = "systemd" ]; then
   systemctl disable --now {$landingUnit} 2>/dev/null || true
   rm -f /etc/systemd/system/{$landingUnit}
@@ -2245,12 +2520,14 @@ EOF_KU
   systemctl enable --now {$landingUnit}
   systemctl restart {$landingUnit}
   echo "[landing] {$landingUnit} active on :{$redirPort} for {$unit}."
+{$healthInstallBlock}
 else
   echo "[landing] WARN: KCP-TCP per-node landing forwarder requires systemd cgroupv2; skipping on \$INIT_SYS." >&2
 fi
 KBLK;
         } else {
             $kcpLandingBlock = <<<KBLK
+{$healthCleanupBlock}
 if [ "\$INIT_SYS" = "systemd" ]; then
   systemctl disable --now {$landingUnit} 2>/dev/null || true
   rm -f /etc/systemd/system/{$landingUnit}

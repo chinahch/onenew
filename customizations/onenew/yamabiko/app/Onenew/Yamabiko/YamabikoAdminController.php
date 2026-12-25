@@ -117,7 +117,9 @@ class YamabikoAdminController extends Controller
                     'ymbk_tail_repair' => isset($n->ymbk_tail_repair) && $n->ymbk_tail_repair !== null ? (bool) $n->ymbk_tail_repair : false,
                     'landing_enabled' => (bool) ($n->landing_enabled ?? false),
                     'landing_id' => $n->landing_id !== null ? (int) $n->landing_id : null,
+                    'landing_backup_id' => isset($n->landing_backup_id) && $n->landing_backup_id !== null ? (int) $n->landing_backup_id : null,
                     'landing_rules' => YamabikoService::parseLandingRules($n->landing_rules ?? null),
+                    'landing_health' => \Illuminate\Support\Facades\Cache::get('onenew:ymbk:landing_health:' . (int) $n->id),
                     'ip_prefer' => in_array((string) ($n->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $n->ip_prefer : '',
                     'enabled' => (bool) $n->enabled,
                     'updated_ts' => $n->updated_at ? strtotime((string) $n->updated_at) : null,
@@ -494,8 +496,10 @@ class YamabikoAdminController extends Controller
             'ymbk_tail_repair' => 'nullable|boolean',
             'landing_enabled' => 'nullable|boolean',
             'landing_id' => 'nullable|integer|min:1',
+            'landing_backup_id' => 'nullable|integer|min:1',
             'landing_rules' => 'nullable|array|max:20',
             'landing_rules.*.landing_id' => 'required|integer|min:1',
+            'landing_rules.*.backup_landing_id' => 'nullable|integer|min:1',
             'landing_rules.*.domains' => 'required|array|min:1|max:500',
             'landing_rules.*.domains.*' => 'required|string|max:253',
             'ip_prefer' => 'nullable|in:,v4,v6',
@@ -534,9 +538,25 @@ class YamabikoAdminController extends Controller
                 if (!$doms) {
                     return response()->json(['message' => '第 ' . ($idx + 1) . ' 条分流规则缺少有效域名'], 422);
                 }
-                $landingRules[] = ['landing_id' => $lid, 'domains' => array_values($doms)];
+                $bid = isset($rule['backup_landing_id']) && $rule['backup_landing_id'] !== null && (int) $rule['backup_landing_id'] > 0
+                    ? (int) $rule['backup_landing_id']
+                    : null;
+                if ($bid !== null && $bid === $lid) {
+                    return response()->json(['message' => '第 ' . ($idx + 1) . ' 条分流规则的备用落地不能与主落地相同'], 422);
+                }
+                $entry = ['landing_id' => $lid, 'domains' => array_values($doms)];
+                if ($bid !== null) {
+                    $entry['backup_landing_id'] = $bid;
+                }
+                $landingRules[] = $entry;
             }
         }
+
+        $landingEnabled = !empty($data['landing_enabled']) && !empty($data['landing_id']);
+        $landingId = $landingEnabled ? (int) $data['landing_id'] : null;
+        $landingBackupId = ($landingEnabled && !empty($data['landing_backup_id']) && (int) $data['landing_backup_id'] !== $landingId)
+            ? (int) $data['landing_backup_id']
+            : null;
 
         $channel = (string) $data['channel'];
         $payload = [
@@ -546,8 +566,9 @@ class YamabikoAdminController extends Controller
             'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
             'host' => trim($data['host']),
             'port' => (int) $data['port'],
-            'landing_enabled' => !empty($data['landing_enabled']) && !empty($data['landing_id']),
-            'landing_id' => (!empty($data['landing_enabled']) && !empty($data['landing_id'])) ? (int) $data['landing_id'] : null,
+            'landing_enabled' => $landingEnabled,
+            'landing_id' => $landingId,
+            'landing_backup_id' => $landingBackupId,
             'landing_rules' => $landingRules ? json_encode($landingRules) : null,
             'ip_prefer' => in_array((string) ($data['ip_prefer'] ?? ''), ['v4', 'v6'], true) ? (string) $data['ip_prefer'] : null,
             'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,

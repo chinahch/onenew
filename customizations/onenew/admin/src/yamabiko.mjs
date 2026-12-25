@@ -224,6 +224,7 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   ymbk_tail_repair: false,
   landing_enabled: false,
   landing_id: '',
+  landing_backup_id: '',
   landing_rules: [],
   ip_prefer: '',
   sort: 0,
@@ -408,11 +409,18 @@ export function YamabikoPage({ react: React, get, post }) {
         port: Number(nodeModal.port),
         landing_enabled: !!(nodeModal.landing_enabled && nodeModal.landing_id),
         landing_id: (nodeModal.landing_enabled && nodeModal.landing_id) ? Number(nodeModal.landing_id) : null,
+        landing_backup_id: (nodeModal.landing_enabled && nodeModal.landing_id && nodeModal.landing_backup_id && Number(nodeModal.landing_backup_id) !== Number(nodeModal.landing_id)) ? Number(nodeModal.landing_backup_id) : null,
         landing_rules: (Array.isArray(nodeModal.landing_rules) ? nodeModal.landing_rules : [])
-          .map(r => ({
-            landing_id: Number(r?.landing_id || 0),
-            domains: [...new Set((Array.isArray(r?.domains) ? r.domains : String(r?.domains || '').split(/[\s,，]+/)).map(x => String(x).trim().toLowerCase()).filter(Boolean))],
-          }))
+          .map(r => {
+            const lid = Number(r?.landing_id || 0);
+            const bid = r?.backup_landing_id ? Number(r.backup_landing_id) : 0;
+            const out = {
+              landing_id: lid,
+              domains: [...new Set((Array.isArray(r?.domains) ? r.domains : String(r?.domains || '').split(/[\s,，]+/)).map(x => String(x).trim().toLowerCase()).filter(Boolean))],
+            };
+            if (bid > 0 && bid !== lid) out.backup_landing_id = bid;
+            return out;
+          })
           .filter(r => r.landing_id > 0 && r.domains.length > 0),
         ip_prefer: nodeModal.ip_prefer || '',
         sort: Number(nodeModal.sort || 0),
@@ -723,7 +731,17 @@ export function YamabikoPage({ react: React, get, post }) {
                         : h('span', { className: 'onenew-ymbk-badge muted' }, '直连'),
                       (Array.isArray(n.landing_rules) && n.landing_rules.length > 0)
                         ? h('span', { className: 'onenew-ymbk-badge ok', style: { marginLeft: '4px' } }, `+${n.landing_rules.length}分流`)
-                        : null),
+                        : null,
+                      (() => {
+                        const g = n.landing_health?.groups?.global;
+                        if (!g) return null;
+                        const age = Math.floor(Date.now() / 1000) - Number(n.landing_health?.updated_at || 0);
+                        if (age > 180) return h('span', { className: 'onenew-ymbk-badge muted', style: { marginLeft: '4px' } }, '探测离线');
+                        if (g.active === 'backup') return h('span', { className: 'onenew-ymbk-badge warn', style: { marginLeft: '4px' } }, '备用');
+                        if (g.active === 'direct') return h('span', { className: 'onenew-ymbk-badge warn', style: { marginLeft: '4px' } }, '兜底直连');
+                        if (g.primary_ok) return h('span', { className: 'onenew-ymbk-badge ok', style: { marginLeft: '4px' } }, g.primary_ms ? `${g.primary_ms}ms` : '主正常');
+                        return h('span', { className: 'onenew-ymbk-badge err', style: { marginLeft: '4px' } }, `主故障${g.fail_streak ? ` ${g.fail_streak}/2` : ''}`);
+                      })()),
                     h('td', null, (() => {
                       if (!n.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '停用');
                       const last = Number(n.server_last_sync_at || 0);
@@ -797,11 +815,20 @@ export function YamabikoPage({ react: React, get, post }) {
               value: nodeModal.landing_enabled && nodeModal.landing_id ? String(nodeModal.landing_id) : '',
               onChange: e => {
                 const v = e.target.value;
-                setNodeModal({ ...nodeModal, landing_enabled: !!v, landing_id: v ? Number(v) : null });
+                const clearBak = !v || Number(v) === Number(nodeModal.landing_backup_id || 0);
+                setNodeModal({ ...nodeModal, landing_enabled: !!v, landing_id: v ? Number(v) : null, landing_backup_id: clearBak ? '' : nodeModal.landing_backup_id });
               },
             },
               h('option', { value: '' }, '直连（不启用落地）'),
               allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`)))),
+          h('label', { className: 'onenew-ymbk-field' }, '全局备用落地（主故障自动切换，恢复切回）',
+            h('select', {
+              disabled: !(nodeModal.landing_enabled && nodeModal.landing_id),
+              value: nodeModal.landing_backup_id ? String(nodeModal.landing_backup_id) : '',
+              onChange: e => setNodeModal({ ...nodeModal, landing_backup_id: e.target.value ? Number(e.target.value) : '' }),
+            },
+              h('option', { value: '' }, '不设置备用（主故障自动切直连）'),
+              allLandings.filter(l => l.id !== Number(nodeModal.landing_id || 0)).map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`)))),
           h('label', { className: 'onenew-ymbk-field' }, '出口 IP 优先',
             h('select', { value: nodeModal.ip_prefer || '', onChange: e => setNodeModal({ ...nodeModal, ip_prefer: e.target.value }) },
               h('option', { value: '' }, '默认（跟随系统）'),
@@ -812,21 +839,36 @@ export function YamabikoPage({ react: React, get, post }) {
           const rules = Array.isArray(nodeModal.landing_rules) ? nodeModal.landing_rules : [];
           const setRules = next => setNodeModal({ ...nodeModal, landing_rules: next });
           const splitDomains = txt => [...new Set(String(txt || '').split(/[\s,，]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
+          const healthGroups = nodeModal.landing_health?.groups || {};
+          const renderHealthTag = (g, hasBak) => {
+            if (!g) return null;
+            const label = g.active === 'backup' ? '当前：备用（主故障，恢复自动切回）'
+              : g.active === 'direct' ? '当前：直连（主故障兜底，恢复自动切回）'
+              : hasBak ? '当前：主（备用待命，主备全挂断连）' : '当前：主（故障自动切直连）';
+            const cls = g.active === 'primary' ? (g.primary_ok === false ? 'err' : 'ok') : 'warn';
+            return h('span', { className: `onenew-ymbk-badge ${cls}`, style: { fontSize: '11px' } }, `${label}${g.primary_ms ? ` · ${g.primary_ms}ms` : ''}${g.fail_streak > 0 && g.active === 'primary' ? ` · 失败 ${g.fail_streak}/2` : ''}${g.ok_streak > 0 && g.active !== 'primary' ? ` · 恢复 ${g.ok_streak}/2` : ''}`);
+          };
           return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+            healthGroups.global ? h('div', { style: { marginBottom: '6px' } }, h('span', { style: { fontSize: '12px', marginRight: '6px' } }, '全局落地健康：'), renderHealthTag(healthGroups.global, !!nodeModal.landing_backup_id)) : null,
             h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
               h('span', { style: { fontSize: '13px', fontWeight: 600 } }, '落地域名分流（优先于独立全局落地，如单独分流 Meta 防判 CN）'),
-              h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules([...rules, { landing_id: '', domains: [...(catalog['7'] || [])] }]) }, '添加分流规则')),
+              h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules([...rules, { landing_id: '', backup_landing_id: '', domains: [...(catalog['7'] || [])] }]) }, '添加分流规则')),
             ...rules.map((rule, rIdx) => {
               const rDomains = Array.isArray(rule.domains) ? rule.domains : splitDomains(rule.domains);
               const patchRule = patch => setRules(rules.map((it, idx) => idx === rIdx ? { ...it, ...patch } : it));
+              const rBak = rule.backup_landing_id ? String(rule.backup_landing_id) : '';
               return h('div', { key: rIdx, style: { border: '1px solid var(--border, #e5e7eb)', borderRadius: '6px', padding: '8px', marginBottom: '6px' } },
                 h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap' } },
-                  h('select', { value: rule.landing_id ? String(rule.landing_id) : '', onChange: e => patchRule({ landing_id: e.target.value ? Number(e.target.value) : '' }), style: { flex: 1, minWidth: '140px' } },
-                    h('option', { value: '' }, '请选择分流落地'),
+                  h('select', { value: rule.landing_id ? String(rule.landing_id) : '', onChange: e => { const v = e.target.value ? Number(e.target.value) : ''; patchRule({ landing_id: v, ...(Number(v) === Number(rule.backup_landing_id || 0) ? { backup_landing_id: '' } : {}) }); }, style: { flex: 1, minWidth: '130px' } },
+                    h('option', { value: '' }, '请选择主落地'),
                     allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))),
+                  h('select', { value: rBak, onChange: e => patchRule({ backup_landing_id: e.target.value ? Number(e.target.value) : '' }), style: { flex: 1, minWidth: '130px' } },
+                    h('option', { value: '' }, '无备（故障切直连）'),
+                    allLandings.filter(l => l.id !== Number(rule.landing_id || 0)).map(l => h('option', { key: l.id, value: String(l.id) }, `备：${l.name}`))),
                   h('button', { type: 'button', className: 'onenew-ymbk-btn', disabled: rIdx === 0, onClick: () => { const next = [...rules]; [next[rIdx - 1], next[rIdx]] = [next[rIdx], next[rIdx - 1]]; setRules(next); } }, '上移'),
                   h('button', { type: 'button', className: 'onenew-ymbk-btn', disabled: rIdx === rules.length - 1, onClick: () => { const next = [...rules]; [next[rIdx + 1], next[rIdx]] = [next[rIdx], next[rIdx + 1]]; setRules(next); } }, '下移'),
                   h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules(rules.filter((_, idx) => idx !== rIdx)) }, '移除')),
+                healthGroups[`rule_${rIdx}`] ? h('div', { style: { marginBottom: '6px' } }, renderHealthTag(healthGroups[`rule_${rIdx}`], !!rBak)) : null,
                 h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 10px', marginBottom: '6px', fontSize: '12px' } },
                   ...['7', 'a', '1', '4', '5', '6', '8', '9', '12'].filter(k => catalog[k] && serviceLabels[k]).map(k =>
                     h('label', { key: k, style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },

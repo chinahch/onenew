@@ -449,6 +449,56 @@ class YamabikoSyncController extends Controller
         ]);
     }
 
+    public function nodeLandingHealthReport(Request $request, int $id): Response
+    {
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
+        if (!$node) {
+            return response(json_encode(['ok' => false, 'message' => 'node not found']), 404, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+            ]);
+        }
+        $server = $this->authenticateServer($request, (int) $node->server_id);
+        if (!$server) {
+            return response(json_encode(['ok' => false, 'message' => 'unauthorized']), 403, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+            ]);
+        }
+        $groups = $request->input('groups');
+        if (!is_array($groups) || count($groups) > 25) {
+            return response(json_encode(['ok' => false, 'message' => 'invalid groups']), 422, [
+                'Content-Type' => 'application/json; charset=UTF-8',
+            ]);
+        }
+        $clean = [];
+        foreach ($groups as $key => $g) {
+            if (!is_string($key) || !preg_match('/^(global|rule_[0-9]{1,2})$/', $key) || !is_array($g)) {
+                continue;
+            }
+            $active = (string) ($g['active'] ?? 'primary');
+            if (!in_array($active, ['primary', 'backup', 'direct'], true)) {
+                $active = 'primary';
+            }
+            $clean[$key] = [
+                'active' => $active,
+                'primary_id' => max(0, (int) ($g['primary_id'] ?? 0)),
+                'backup_id' => max(0, (int) ($g['backup_id'] ?? 0)),
+                'primary_ok' => array_key_exists('primary_ok', $g) && $g['primary_ok'] !== null ? (bool) $g['primary_ok'] : null,
+                'primary_ms' => isset($g['primary_ms']) && is_numeric($g['primary_ms']) ? max(0, min(60000, (int) $g['primary_ms'])) : null,
+                'backup_ok' => array_key_exists('backup_ok', $g) && $g['backup_ok'] !== null ? (bool) $g['backup_ok'] : null,
+                'backup_ms' => isset($g['backup_ms']) && is_numeric($g['backup_ms']) ? max(0, min(60000, (int) $g['backup_ms'])) : null,
+                'fail_streak' => max(0, (int) ($g['fail_streak'] ?? 0)),
+                'ok_streak' => max(0, (int) ($g['ok_streak'] ?? 0)),
+            ];
+        }
+        \Illuminate\Support\Facades\Cache::put('onenew:ymbk:landing_health:' . $id, [
+            'updated_at' => now()->timestamp,
+            'groups' => $clean,
+        ], 86400);
+        return response(json_encode(['ok' => true, 'count' => count($clean)]), 200, [
+            'Content-Type' => 'application/json; charset=UTF-8',
+        ]);
+    }
+
     private function authenticateServer(Request $request, int $id): ?object
     {
         $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $id)->first();
