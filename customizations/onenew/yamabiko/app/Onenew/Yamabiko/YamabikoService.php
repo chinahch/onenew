@@ -1694,22 +1694,22 @@ set -euo pipefail
 CLASH_PORT="{$clashPort}"
 CLASH_CURL="{$clashCurl}"
 REPORT_CURL="{$reportCurl}"
-STATE_FILE="{$stateFile}"
-GROUPS='{$groupsText}'
+STATE_FILE="/run/tsubasa-landing-health-node-{$nid}.state"
+LANDING_GROUPS='{$groupsText}'
 PROBE_URL="https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204"
 
 probe_delay() {
   local tag="\$1"
   local out
   out=\$(curl -fsS --max-time 8 -K "\$CLASH_CURL" "http://127.0.0.1:\${CLASH_PORT}/proxies/\${tag}/delay?url=\${PROBE_URL}&timeout=5000" 2>/dev/null || true)
-  echo "\$out" | sed -n 's/.*"delay"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 || true
+  echo "\$out" | sed -n 's/.*"delay"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' | head -n1 || true
 }
 
 get_now() {
   local sel="\$1"
   local out
   out=\$(curl -fsS --max-time 4 -K "\$CLASH_CURL" "http://127.0.0.1:\${CLASH_PORT}/proxies/\${sel}" 2>/dev/null || true)
-  echo "\$out" | sed -n 's/.*"now"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true
+  echo "\$out" | sed -n 's/.*"now"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n1 || true
 }
 
 switch_to() {
@@ -1722,7 +1722,9 @@ TMP_STATE=\$(mktemp)
 trap 'rm -f "\$TMP_STATE"' EXIT
 JSON_ITEMS=""
 
-while IFS='|' read -r KEY SEL PRIMARY BACKUP PID BID; do
+for ROW in \$LANDING_GROUPS; do
+  [ -z "\$ROW" ] && continue
+  IFS='|' read -r KEY SEL PRIMARY BACKUP PID BID <<< "\$ROW"
   [ -z "\$KEY" ] && continue
   FAIL=0; OK=0
   if [ -f "\$STATE_FILE" ]; then
@@ -1789,7 +1791,7 @@ while IFS='|' read -r KEY SEL PRIMARY BACKUP PID BID; do
   else
     JSON_ITEMS="\${JSON_ITEMS},\${ITEM}"
   fi
-done <<< "\$GROUPS"
+done
 
 mv -f "\$TMP_STATE" "\$STATE_FILE"
 if [ -n "\$JSON_ITEMS" ]; then
@@ -2191,6 +2193,7 @@ cat > {$landingJsonPath} <<'EOF_L'
 EOF_L
 chmod 600 {$landingJsonPath}
 NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
+NFT_APPLY_SYS='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
 if [ "\$INIT_SYS" = "systemd" ]; then
   cat > /etc/systemd/system/{$landingUnit} <<EOF_U
 [Unit]
@@ -2201,7 +2204,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/sing-box-ymbk run -c {$landingJsonPath}
-ExecStartPost=/bin/sh -c '\${NFT_APPLY}'
+ExecStartPost=/bin/sh -c '\${NFT_APPLY_SYS}'
 ExecStopPost=/bin/sh -c 'nft delete table inet {$nftTable} 2>/dev/null || true'
 Restart=always
 RestartSec=3
