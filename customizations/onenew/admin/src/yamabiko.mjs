@@ -848,33 +848,45 @@ export function YamabikoPage({ react: React, get, post }) {
             const cls = g.active === 'primary' ? (g.primary_ok === false ? 'err' : 'ok') : 'warn';
             return h('span', { className: `onenew-ymbk-badge ${cls}`, style: { fontSize: '11px' } }, `${label}${g.primary_ms ? ` · ${g.primary_ms}ms` : ''}${g.fail_streak > 0 && g.active === 'primary' ? ` · 失败 ${g.fail_streak}/2` : ''}${g.ok_streak > 0 && g.active !== 'primary' ? ` · 恢复 ${g.ok_streak}/2` : ''}`);
           };
-          return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
-            healthGroups.global ? h('div', { style: { marginBottom: '6px' } }, h('span', { style: { fontSize: '12px', marginRight: '6px' } }, '全局落地健康：'), renderHealthTag(healthGroups.global, !!nodeModal.landing_backup_id)) : null,
-            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
-              h('span', { style: { fontSize: '13px', fontWeight: 600 } }, '落地域名分流（优先于独立全局落地，如单独分流 Meta 防判 CN）'),
-              h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules([...rules, { landing_id: '', backup_landing_id: '', domains: [...(catalog['7'] || [])] }]) }, '添加分流规则')),
+          return h('div', { className: 'onenew-ymbk-rules-section' },
+            healthGroups.global ? h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, h('span', { className: 'onenew-ymbk-note' }, '全局落地状态：'), renderHealthTag(healthGroups.global, !!nodeModal.landing_backup_id)) : null,
+            h('div', { className: 'onenew-ymbk-rules-head' },
+              h('div', null,
+                h('div', { className: 'onenew-ymbk-rules-title' }, '落地域名分流'),
+                h('div', { className: 'onenew-ymbk-rules-sub' }, '优先于独立全局落地；未命中规则的流量走全局落地（未设全局则直连）')),
+              h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => setRules([...rules, { landing_id: '', backup_landing_id: '', domains: [...(catalog['7'] || [])] }]) }, '+ 添加分流规则')),
             ...rules.map((rule, rIdx) => {
               const rDomains = Array.isArray(rule.domains) ? rule.domains : splitDomains(rule.domains);
               const patchRule = patch => setRules(rules.map((it, idx) => idx === rIdx ? { ...it, ...patch } : it));
               const rBak = rule.backup_landing_id ? String(rule.backup_landing_id) : '';
-              return h('div', { key: rIdx, style: { border: '1px solid var(--border, #e5e7eb)', borderRadius: '6px', padding: '8px', marginBottom: '6px' } },
-                h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap' } },
-                  h('select', { value: rule.landing_id ? String(rule.landing_id) : '', onChange: e => { const v = e.target.value ? Number(e.target.value) : ''; patchRule({ landing_id: v, ...(Number(v) === Number(rule.backup_landing_id || 0) ? { backup_landing_id: '' } : {}) }); }, style: { flex: 1, minWidth: '130px' } },
-                    h('option', { value: '' }, '请选择主落地'),
-                    allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))),
-                  h('select', { value: rBak, onChange: e => patchRule({ backup_landing_id: e.target.value ? Number(e.target.value) : '' }), style: { flex: 1, minWidth: '130px' } },
-                    h('option', { value: '' }, '无备（故障切直连）'),
-                    allLandings.filter(l => l.id !== Number(rule.landing_id || 0)).map(l => h('option', { key: l.id, value: String(l.id) }, `备：${l.name}`))),
-                  h('button', { type: 'button', className: 'onenew-ymbk-btn', disabled: rIdx === 0, onClick: () => { const next = [...rules]; [next[rIdx - 1], next[rIdx]] = [next[rIdx], next[rIdx - 1]]; setRules(next); } }, '上移'),
-                  h('button', { type: 'button', className: 'onenew-ymbk-btn', disabled: rIdx === rules.length - 1, onClick: () => { const next = [...rules]; [next[rIdx + 1], next[rIdx]] = [next[rIdx], next[rIdx + 1]]; setRules(next); } }, '下移'),
-                  h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules(rules.filter((_, idx) => idx !== rIdx)) }, '移除')),
-                healthGroups[`rule_${rIdx}`] ? h('div', { style: { marginBottom: '6px' } }, renderHealthTag(healthGroups[`rule_${rIdx}`], !!rBak)) : null,
-                h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 10px', marginBottom: '6px', fontSize: '12px' } },
-                  ...['7', 'a', '1', '4', '5', '6', '8', '9', '12'].filter(k => catalog[k] && serviceLabels[k]).map(k =>
-                    h('label', { key: k, style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
-                      h('input', { type: 'checkbox', checked: catalog[k].every(d => rDomains.includes(d)), onChange: e => patchRule({ domains: toggleLandingService(rDomains, k, e.target.checked) }) }),
-                      serviceLabels[k]))),
-                h('textarea', { rows: 2, value: rDomains.join('\n'), onChange: e => patchRule({ domains: splitDomains(e.target.value) }), placeholder: 'facebook.com\ninstagram.com\nmeta.com', style: { width: '100%', fontSize: '12px' } }));
+              return h('div', { key: rIdx, className: 'onenew-ymbk-rule-card' },
+                h('div', { className: 'onenew-ymbk-rule-top' },
+                  h('div', { className: 'onenew-ymbk-rule-title' },
+                    h('span', null, `规则 #${rIdx + 1}`),
+                    h('span', { className: 'onenew-ymbk-badge muted' }, `${rDomains.length} 域名`),
+                    healthGroups[`rule_${rIdx}`] ? renderHealthTag(healthGroups[`rule_${rIdx}`], !!rBak) : null),
+                  h('div', { className: 'onenew-ymbk-actions', style: { gap: '4px' } },
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: rIdx === 0, onClick: () => { const next = [...rules]; [next[rIdx - 1], next[rIdx]] = [next[rIdx], next[rIdx - 1]]; setRules(next); } }, '上移'),
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: rIdx === rules.length - 1, onClick: () => { const next = [...rules]; [next[rIdx + 1], next[rIdx]] = [next[rIdx], next[rIdx + 1]]; setRules(next); } }, '下移'),
+                    h('button', { type: 'button', className: 'onenew-ymbk-btn sm danger', onClick: () => setRules(rules.filter((_, idx) => idx !== rIdx)) }, '移除'))),
+                h('div', { className: 'onenew-ymbk-grid' },
+                  h('label', { className: 'onenew-ymbk-field' }, '主落地',
+                    h('select', { value: rule.landing_id ? String(rule.landing_id) : '', onChange: e => { const v = e.target.value ? Number(e.target.value) : ''; patchRule({ landing_id: v, ...(Number(v) === Number(rule.backup_landing_id || 0) ? { backup_landing_id: '' } : {}) }); } },
+                      h('option', { value: '' }, '请选择分流落地'),
+                      allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`)))),
+                  h('label', { className: 'onenew-ymbk-field' }, '备用落地（无备则故障切直连）',
+                    h('select', { value: rBak, onChange: e => patchRule({ backup_landing_id: e.target.value ? Number(e.target.value) : '' }) },
+                      h('option', { value: '' }, '不设置备用（故障切直连）'),
+                      allLandings.filter(l => l.id !== Number(rule.landing_id || 0)).map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))))),
+                h('div', { className: 'onenew-ymbk-chips' },
+                  ...['7', 'a', '1', '4', '5', '6', '8', '9', '12'].filter(k => catalog[k] && serviceLabels[k]).map(k => {
+                    const checked = catalog[k].every(d => rDomains.includes(d));
+                    return h('label', { key: k, className: `onenew-ymbk-chip${checked ? ' is-on' : ''}` },
+                      h('input', { type: 'checkbox', checked, onChange: e => patchRule({ domains: toggleLandingService(rDomains, k, e.target.checked) }) }),
+                      serviceLabels[k]);
+                  })),
+                h('label', { className: 'onenew-ymbk-field' }, '域名后缀（每行一个）',
+                  h('textarea', { rows: 3, value: rDomains.join('\n'), onChange: e => patchRule({ domains: splitDomains(e.target.value) }), placeholder: 'facebook.com\ninstagram.com\nmeta.com' })));
             }));
         })(),
         nodeModal.channel === 'kcp'

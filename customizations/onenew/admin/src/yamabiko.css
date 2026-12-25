@@ -247,3 +247,123 @@
   color: #dc2626;
   margin: 0;
 }
+
+.onenew-ymbk-rules-section {
+  border-top: 1px solid rgba(148, 163, 184, 0.28);
+  padding-top: 12px;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onenew-ymbk-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.onenew-ymbk-rules-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.onenew-ymbk-rules-sub {
+  font-size: 11px;
+  opacity: 0.68;
+  margin-top: 2px;
+}
+
+.onenew-ymbk-rule-card {
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  border-radius: 10px;
+  padding: 12px;
+  background: rgba(148, 163, 184, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dark .onenew-ymbk-rule-card {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(148, 163, 184, 0.26);
+}
+
+.onenew-ymbk-rule-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.onenew-ymbk-rule-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.onenew-ymbk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.onenew-ymbk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.25;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.onenew-ymbk-chip:hover {
+  border-color: #2563eb;
+}
+
+.onenew-ymbk-chip.is-on {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.dark .onenew-ymbk-chip {
+  background: #1f2937;
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.32);
+}
+
+.dark .onenew-ymbk-chip.is-on {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.onenew-ymbk-chip input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 0;
+  height: 0;
+}
+
+.onenew-ymbk-rule-card textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 68px;
+}
