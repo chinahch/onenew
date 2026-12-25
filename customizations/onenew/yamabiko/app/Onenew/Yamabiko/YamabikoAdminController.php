@@ -455,7 +455,6 @@ class YamabikoAdminController extends Controller
             'socks_link' => $socksLink,
             'clash_yaml' => $clashYaml,
             'tsubasa_link' => YamabikoService::renderTsubasaUri($server, $peer, $displayName, false) ?? '',
-            'tsubasa_tcp_link' => YamabikoService::renderTsubasaUri($server, $peer, $displayName, true) ?? '',
             'toml' => YamabikoService::renderClientToml($server, $peer),
             'ps_command' => YamabikoService::renderClientInstallCommand($peer, $panelUrl),
             'ps_uninstall_command' => YamabikoService::renderClientUninstallCommand($peer),
@@ -769,7 +768,6 @@ class YamabikoAdminController extends Controller
                 'socks_link' => YamabikoService::nodeSocksLink($n),
                 'clash_yaml' => YamabikoService::nodeClashSnippet($n),
                 'tsubasa_link' => $isKcp ? '' : (YamabikoService::renderTsubasaUri($effSrv, $peer, (string) $n->name, false) ?? ''),
-                'tsubasa_tcp_link' => $isKcp ? '' : (YamabikoService::renderTsubasaUri($effSrv, $peer, (string) $n->name, true) ?? ''),
                 'install_command' => $isKcp
                     ? YamabikoService::renderNodeClientInstallCommand($srv, $n, $panelUrl)
                     : YamabikoService::renderBoundUserInstallCommand($srv, $user, $panelUrl),

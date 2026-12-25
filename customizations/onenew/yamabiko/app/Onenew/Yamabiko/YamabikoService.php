@@ -566,10 +566,6 @@ YAML . "\n";
             if ($uri !== null) {
                 $links[] = $uri;
             }
-            $tcpUri = self::renderTsubasaUri($eff, $peer, (string) $n->name, true);
-            if ($tcpUri !== null) {
-                $links[] = $tcpUri;
-            }
         }
         $body = implode("\n", $links);
         return $asBase64 ? base64_encode($body) : $body;
