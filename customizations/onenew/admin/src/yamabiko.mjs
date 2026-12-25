@@ -416,7 +416,6 @@ export function YamabikoPage({ react: React, get, post }) {
     setError('');
     try {
       const base = {
-        id: nodeModal.id,
         id: nodeModal.id || undefined,
         alias_of: nodeModal.alias_of ? Number(nodeModal.alias_of) : null,
         name: nodeModal.name,
@@ -696,7 +695,9 @@ export function YamabikoPage({ react: React, get, post }) {
                   onClick: () => setSelectedServerId(server.id),
                 },
                   h('div', { className: 'onenew-ymbk-server-top' },
-                    h('span', { className: 'onenew-ymbk-server-name' }, server.name),
+                    h('span', { className: 'onenew-ymbk-server-name' },
+                      h('span', { className: 'onenew-ymbk-badge muted', style: { marginRight: '6px', fontSize: '11px', fontFamily: 'monospace' } }, `#${server.id}`),
+                      server.name),
                     (() => {
                       if (!server.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '已停用');
                       const ts = Number(server.last_sync_at || 0);
@@ -746,6 +747,7 @@ export function YamabikoPage({ react: React, get, post }) {
               h('thead', null,
                 h('tr', null,
                   h('th', { style: { width: '32px' }, title: '拖动调整顺序' }, ''),
+                  h('th', { style: { width: '56px' } }, 'ID'),
                   h('th', null, '节点名称'),
                   h('th', null, '通道'),
                   h('th', null, '权限组'),
@@ -796,13 +798,14 @@ export function YamabikoPage({ react: React, get, post }) {
                     },
                   },
                     h('td', { className: 'onenew-ymbk-drag-handle', title: '按住拖动调整顺序', 'aria-label': '拖动排序' }, '⋮⋮'),
+                    h('td', { className: 'onenew-ymbk-meta', style: { whiteSpace: 'nowrap' } }, `#${n.id}`),
                     h('td', { style: { fontWeight: 600 } },
                       n.name,
                       n.alias_of ? h('span', { className: 'onenew-ymbk-badge muted', style: { marginLeft: '6px', fontSize: '11px' } }, '复用') : null),
                     h('td', null, h('span', { className: `onenew-ymbk-badge ${n.channel === 'kcp' ? 'warn' : 'ok'}` }, n.channel === 'kcp' ? 'kcp-over-tcp' : 'Yamabiko')),
                     h('td', { className: 'onenew-ymbk-note' }, (n.group_ids || []).length ? n.group_ids.map(id => groupNameMap[id] || `#${id}`).join('、') : '未选择'),
                     h('td', { className: 'onenew-ymbk-meta' }, `${n.host}:${n.port}`),
-                    h('td', { className: 'onenew-ymbk-note' }, serverNameMap[n.server_id] || `#${n.server_id}`),
+                    h('td', { className: 'onenew-ymbk-note' }, serverNameMap[n.server_id] ? `#${n.server_id} · ${serverNameMap[n.server_id]}` : `#${n.server_id}`),
                     h('td', null,
                       n.alias_of
                         ? h('span', { className: `onenew-ymbk-badge ${n.alias_target_enabled ? 'ok' : 'err'}` }, `→ ${n.alias_target_name || `#${n.alias_of}`}${n.alias_target_enabled ? '' : '（原停用）'}`)
@@ -903,7 +906,7 @@ export function YamabikoPage({ react: React, get, post }) {
             h('input', { required: true, type: 'number', min: 1, max: 65535, value: nodeModal.port, onChange: e => setNodeModal({ ...nodeModal, port: e.target.value }) })),
           h('label', { className: 'onenew-ymbk-field' }, '绑定服务器（已安装 Yamabiko + kcp-over-tcp）',
             h('select', { required: true, value: nodeModal.server_id, onChange: e => setNodeModal({ ...nodeModal, server_id: Number(e.target.value) }) },
-              (data.servers || []).map(s => h('option', { key: s.id, value: s.id }, `${s.name} (${s.host})`)))),
+              (data.servers || []).map(s => h('option', { key: s.id, value: s.id }, `#${s.id} · ${s.name} (${s.host})`)))),
           h('label', { className: 'onenew-ymbk-field' }, '排序',
             h('input', { type: 'number', value: nodeModal.sort ?? 0, onChange: e => setNodeModal({ ...nodeModal, sort: e.target.value }) })),
           h('label', { className: 'onenew-ymbk-field' }, '独立落地出口',
