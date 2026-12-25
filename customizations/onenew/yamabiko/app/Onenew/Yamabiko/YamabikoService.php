@@ -1423,12 +1423,59 @@ PS;
         ];
     }
 
-    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0): ?array
+    /**
+     * Parse and sanitize Yamabiko per-node domain landing rules.
+     * Each rule: ['landing_id' => int, 'domains' => string[]]
+     */
+    public static function parseLandingRules(mixed $raw): array
     {
-        if (!((bool) ($node->landing_enabled ?? false))) {
-            return null;
+        if (is_string($raw)) {
+            $raw = trim($raw);
+            if ($raw === '') {
+                return [];
+            }
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
         }
-        $landingId = (int) ($node->landing_id ?? 0);
+        if (!is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $lid = (int) ($item['landing_id'] ?? 0);
+            if ($lid <= 0) {
+                continue;
+            }
+            $domains = [];
+            foreach ((array) ($item['domains'] ?? []) as $d) {
+                $d = strtolower(trim((string) $d));
+                if ($d === '' || strlen($d) > 253) {
+                    continue;
+                }
+                if (!preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/D', $d)) {
+                    continue;
+                }
+                $domains[$d] = $d;
+            }
+            if (!$domains) {
+                continue;
+            }
+            $out[] = [
+                'landing_id' => $lid,
+                'domains' => array_values(array_slice($domains, 0, 500)),
+            ];
+            if (count($out) >= 20) {
+                break;
+            }
+        }
+        return $out;
+    }
+
+    private static function buildSingleSingboxOutbound(int $landingId, string $tag, string $ipPrefer = ''): ?array
+    {
         if ($landingId <= 0) {
             return null;
         }
@@ -1448,13 +1495,61 @@ PS;
         if (empty($outbound['type']) && !empty($variant['protocol'])) {
             $outbound['type'] = (string) $variant['protocol'];
         }
-        $outbound['tag'] = 'landing';
-        $prefVal = strtolower(trim((string) ($node->ip_prefer ?? '')));
+        $outbound['tag'] = $tag;
+        $prefVal = strtolower(trim($ipPrefer));
         if ($prefVal === 'v4') {
             $outbound['domain_strategy'] = 'prefer_ipv4';
         } elseif ($prefVal === 'v6') {
             $outbound['domain_strategy'] = 'prefer_ipv6';
         }
+        return $outbound;
+    }
+
+    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0): ?array
+    {
+        $ipPrefer = (string) ($node->ip_prefer ?? '');
+        $outbounds = [];
+        $emittedTags = [];
+        $rules = [
+            ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
+            ['ip_is_private' => true, 'outbound' => 'direct'],
+        ];
+
+        $hasGlobal = false;
+        if ((bool) ($node->landing_enabled ?? false)) {
+            $globalId = (int) ($node->landing_id ?? 0);
+            $globalOut = self::buildSingleSingboxOutbound($globalId, 'landing', $ipPrefer);
+            if ($globalOut !== null) {
+                $outbounds[] = $globalOut;
+                $emittedTags['landing'] = true;
+                $hasGlobal = true;
+            }
+        }
+
+        $hasRules = false;
+        foreach (self::parseLandingRules($node->landing_rules ?? null) as $rule) {
+            $lid = $rule['landing_id'];
+            $tag = 'landing_r_' . $lid;
+            if (!isset($emittedTags[$tag])) {
+                $rOut = self::buildSingleSingboxOutbound($lid, $tag, $ipPrefer);
+                if ($rOut === null) {
+                    continue;
+                }
+                $outbounds[] = $rOut;
+                $emittedTags[$tag] = true;
+            }
+            $rules[] = [
+                'domain_suffix' => $rule['domains'],
+                'outbound' => $tag,
+            ];
+            $hasRules = true;
+        }
+
+        if (!$hasGlobal && !$hasRules) {
+            return null;
+        }
+
+        $outbounds[] = ['type' => 'direct', 'tag' => 'direct'];
 
         $inbounds = [
             [
@@ -1476,16 +1571,10 @@ PS;
         return [
             'log' => ['level' => 'warn', 'timestamp' => true],
             'inbounds' => $inbounds,
-            'outbounds' => [
-                $outbound,
-                ['type' => 'direct', 'tag' => 'direct'],
-            ],
+            'outbounds' => $outbounds,
             'route' => [
-                'rules' => [
-                    ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
-                    ['ip_is_private' => true, 'outbound' => 'direct'],
-                ],
-                'final' => 'landing',
+                'rules' => $rules,
+                'final' => $hasGlobal ? 'landing' : 'direct',
             ],
         ];
     }

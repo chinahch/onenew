@@ -117,6 +117,7 @@ class YamabikoAdminController extends Controller
                     'ymbk_tail_repair' => isset($n->ymbk_tail_repair) && $n->ymbk_tail_repair !== null ? (bool) $n->ymbk_tail_repair : false,
                     'landing_enabled' => (bool) ($n->landing_enabled ?? false),
                     'landing_id' => $n->landing_id !== null ? (int) $n->landing_id : null,
+                    'landing_rules' => YamabikoService::parseLandingRules($n->landing_rules ?? null),
                     'ip_prefer' => in_array((string) ($n->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $n->ip_prefer : '',
                     'enabled' => (bool) $n->enabled,
                     'updated_ts' => $n->updated_at ? strtotime((string) $n->updated_at) : null,
@@ -493,6 +494,10 @@ class YamabikoAdminController extends Controller
             'ymbk_tail_repair' => 'nullable|boolean',
             'landing_enabled' => 'nullable|boolean',
             'landing_id' => 'nullable|integer|min:1',
+            'landing_rules' => 'nullable|array|max:20',
+            'landing_rules.*.landing_id' => 'required|integer|min:1',
+            'landing_rules.*.domains' => 'required|array|min:1|max:500',
+            'landing_rules.*.domains.*' => 'required|string|max:253',
             'ip_prefer' => 'nullable|in:,v4,v6',
             'enabled' => 'nullable|boolean',
             'sort' => 'nullable|integer',
@@ -502,6 +507,35 @@ class YamabikoAdminController extends Controller
         $server = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $data['server_id'])->first();
         if (!$server) {
             return response()->json(['message' => '绑定的服务器不存在'], 404);
+        }
+
+        $landingRules = [];
+        if (!empty($data['landing_rules'])) {
+            $seenDomains = [];
+            foreach ($data['landing_rules'] as $idx => $rule) {
+                $lid = (int) ($rule['landing_id'] ?? 0);
+                $doms = [];
+                foreach ((array) ($rule['domains'] ?? []) as $d) {
+                    $d = strtolower(trim((string) $d));
+                    if ($d === '') {
+                        continue;
+                    }
+                    if (!preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/D', $d)) {
+                        return response()->json(['message' => '域名格式无效（请填写小写域名后缀，不含协议/端口/通配符）：' . $d], 422);
+                    }
+                    foreach ($seenDomains as $prev => $owner) {
+                        if ($owner !== $lid && ($d === $prev || str_ends_with($d, '.' . $prev) || str_ends_with($prev, '.' . $d))) {
+                            return response()->json(['message' => '不同分流规则的域名重叠：' . $d . ' / ' . $prev], 422);
+                        }
+                    }
+                    $seenDomains[$d] = $lid;
+                    $doms[$d] = $d;
+                }
+                if (!$doms) {
+                    return response()->json(['message' => '第 ' . ($idx + 1) . ' 条分流规则缺少有效域名'], 422);
+                }
+                $landingRules[] = ['landing_id' => $lid, 'domains' => array_values($doms)];
+            }
         }
 
         $channel = (string) $data['channel'];
@@ -514,6 +548,7 @@ class YamabikoAdminController extends Controller
             'port' => (int) $data['port'],
             'landing_enabled' => !empty($data['landing_enabled']) && !empty($data['landing_id']),
             'landing_id' => (!empty($data['landing_enabled']) && !empty($data['landing_id'])) ? (int) $data['landing_id'] : null,
+            'landing_rules' => $landingRules ? json_encode($landingRules) : null,
             'ip_prefer' => in_array((string) ($data['ip_prefer'] ?? ''), ['v4', 'v6'], true) ? (string) $data['ip_prefer'] : null,
             'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
             'sort' => (int) ($data['sort'] ?? 0),

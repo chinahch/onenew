@@ -1,4 +1,7 @@
 import { formatDateTimeInput, parseDateTimeInput } from './datetime-input.mjs';
+import { serviceLabels } from './rules.mjs';
+import catalog from './catalog.json' with { type: 'json' };
+import { toggleLandingService } from './landing-library.mjs';
 
 const API = '/api/onenew/admin/yamabiko';
 
@@ -221,6 +224,7 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   ymbk_tail_repair: false,
   landing_enabled: false,
   landing_id: '',
+  landing_rules: [],
   ip_prefer: '',
   sort: 0,
   enabled: true,
@@ -404,6 +408,12 @@ export function YamabikoPage({ react: React, get, post }) {
         port: Number(nodeModal.port),
         landing_enabled: !!(nodeModal.landing_enabled && nodeModal.landing_id),
         landing_id: (nodeModal.landing_enabled && nodeModal.landing_id) ? Number(nodeModal.landing_id) : null,
+        landing_rules: (Array.isArray(nodeModal.landing_rules) ? nodeModal.landing_rules : [])
+          .map(r => ({
+            landing_id: Number(r?.landing_id || 0),
+            domains: [...new Set((Array.isArray(r?.domains) ? r.domains : String(r?.domains || '').split(/[\s,，]+/)).map(x => String(x).trim().toLowerCase()).filter(Boolean))],
+          }))
+          .filter(r => r.landing_id > 0 && r.domains.length > 0),
         ip_prefer: nodeModal.ip_prefer || '',
         sort: Number(nodeModal.sort || 0),
         enabled: !!nodeModal.enabled,
@@ -710,7 +720,10 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('td', null,
                       n.landing_enabled && n.landing_id
                         ? h('span', { className: 'onenew-ymbk-badge warn' }, (allLandings.find(l => l.id === n.landing_id)?.name) || `#${n.landing_id}`)
-                        : h('span', { className: 'onenew-ymbk-badge muted' }, '直连')),
+                        : h('span', { className: 'onenew-ymbk-badge muted' }, '直连'),
+                      (Array.isArray(n.landing_rules) && n.landing_rules.length > 0)
+                        ? h('span', { className: 'onenew-ymbk-badge ok', style: { marginLeft: '4px' } }, `+${n.landing_rules.length}分流`)
+                        : null),
                     h('td', null, (() => {
                       if (!n.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '停用');
                       const last = Number(n.server_last_sync_at || 0);
@@ -795,6 +808,33 @@ export function YamabikoPage({ react: React, get, post }) {
               h('option', { value: 'v4' }, 'IPv4 优先'),
               h('option', { value: 'v6' }, 'IPv6 优先')))
         ),
+        (() => {
+          const rules = Array.isArray(nodeModal.landing_rules) ? nodeModal.landing_rules : [];
+          const setRules = next => setNodeModal({ ...nodeModal, landing_rules: next });
+          const splitDomains = txt => [...new Set(String(txt || '').split(/[\s,，]+/).map(x => x.trim().toLowerCase()).filter(Boolean))];
+          return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
+              h('span', { style: { fontSize: '13px', fontWeight: 600 } }, '落地域名分流（优先于独立全局落地，如单独分流 Meta 防判 CN）'),
+              h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules([...rules, { landing_id: '', domains: [...(catalog['7'] || [])] }]) }, '添加分流规则')),
+            ...rules.map((rule, rIdx) => {
+              const rDomains = Array.isArray(rule.domains) ? rule.domains : splitDomains(rule.domains);
+              const patchRule = patch => setRules(rules.map((it, idx) => idx === rIdx ? { ...it, ...patch } : it));
+              return h('div', { key: rIdx, style: { border: '1px solid var(--border, #e5e7eb)', borderRadius: '6px', padding: '8px', marginBottom: '6px' } },
+                h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap' } },
+                  h('select', { value: rule.landing_id ? String(rule.landing_id) : '', onChange: e => patchRule({ landing_id: e.target.value ? Number(e.target.value) : '' }), style: { flex: 1, minWidth: '140px' } },
+                    h('option', { value: '' }, '请选择分流落地'),
+                    allLandings.map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`))),
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn', disabled: rIdx === 0, onClick: () => { const next = [...rules]; [next[rIdx - 1], next[rIdx]] = [next[rIdx], next[rIdx - 1]]; setRules(next); } }, '上移'),
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn', disabled: rIdx === rules.length - 1, onClick: () => { const next = [...rules]; [next[rIdx + 1], next[rIdx]] = [next[rIdx], next[rIdx + 1]]; setRules(next); } }, '下移'),
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn', onClick: () => setRules(rules.filter((_, idx) => idx !== rIdx)) }, '移除')),
+                h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 10px', marginBottom: '6px', fontSize: '12px' } },
+                  ...['7', 'a', '1', '4', '5', '6', '8', '9', '12'].filter(k => catalog[k] && serviceLabels[k]).map(k =>
+                    h('label', { key: k, style: { display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                      h('input', { type: 'checkbox', checked: catalog[k].every(d => rDomains.includes(d)), onChange: e => patchRule({ domains: toggleLandingService(rDomains, k, e.target.checked) }) }),
+                      serviceLabels[k]))),
+                h('textarea', { rows: 2, value: rDomains.join('\n'), onChange: e => patchRule({ domains: splitDomains(e.target.value) }), placeholder: 'facebook.com\ninstagram.com\nmeta.com', style: { width: '100%', fontSize: '12px' } }));
+            }));
+        })(),
         nodeModal.channel === 'kcp'
           ? (() => {
               const srv = (data.servers || []).find(s => Number(s.id) === Number(nodeModal.server_id));
