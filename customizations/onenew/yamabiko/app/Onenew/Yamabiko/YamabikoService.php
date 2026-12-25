@@ -1499,6 +1499,35 @@ PS;
         return 29500 + ($nid % 500);
     }
 
+    public static function landingLookBouncePort(int $nid): int
+    {
+        return 28000 + ($nid % 1000);
+    }
+
+    private static function parseLookSiteHostPort(string $lookSite): array
+    {
+        $raw = trim($lookSite);
+        if ($raw === '') {
+            $raw = self::DEFAULT_LOOK_SITE;
+        }
+        if (str_starts_with($raw, '[')) {
+            $end = strpos($raw, ']');
+            if ($end !== false) {
+                $host = substr($raw, 1, $end - 1);
+                $rest = substr($raw, $end + 1);
+                $port = (str_starts_with($rest, ':') && ctype_digit(substr($rest, 1))) ? (int) substr($rest, 1) : 443;
+                return [$host !== '' ? $host : self::DEFAULT_LOOK_NAME, max(1, min(65535, $port))];
+            }
+        }
+        $pos = strrpos($raw, ':');
+        if ($pos !== false && ctype_digit(substr($raw, $pos + 1))) {
+            $host = trim(substr($raw, 0, $pos));
+            $port = (int) substr($raw, $pos + 1);
+            return [$host !== '' ? $host : self::DEFAULT_LOOK_NAME, max(1, min(65535, $port))];
+        }
+        return [$raw, 443];
+    }
+
     public static function landingClashSecret(object $server, int $nid): string
     {
         return substr(hash_hmac('sha256', "ymbk-landing-clash:{$nid}", (string) ($server->sync_token ?? '')), 0, 32);
@@ -1540,7 +1569,7 @@ PS;
      * selector-based strict primary-priority failover (with backup -> never direct; without backup -> direct),
      * and loopback Clash API for zero-restart health probing & switching.
      */
-    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0, ?array &$healthGroups = null, string $clashSecret = ''): ?array
+    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0, ?array &$healthGroups = null, string $clashSecret = '', string $lookSite = ''): ?array
     {
         $nid = (int) ($node->id ?? 0);
         $ipPrefer = (string) ($node->ip_prefer ?? '');
@@ -1548,10 +1577,19 @@ PS;
         $selectors = [];
         $emittedTags = [];
         $groups = [];
-        $rules = [
-            ['action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']],
-            ['ip_is_private' => true, 'outbound' => 'direct'],
-        ];
+        $sniffInbounds = ['ymbk-node-redirect'];
+        if ($meterSocksPort > 0) {
+            $sniffInbounds[] = 'ymbk-meter-socks';
+        }
+        $useLookBounce = ($lookSite !== '' && $nid > 0 && (string) ($node->channel ?? 'yamabiko') === 'yamabiko');
+        $rules = [];
+        if ($useLookBounce) {
+            // Keep unauthenticated -look-site fallback strictly direct and unsniffed so redirect sniffing
+            // cannot turn -tcp-listen into an open SNI proxy through the residential landing.
+            $rules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
+        }
+        $rules[] = ['inbound' => $sniffInbounds, 'action' => 'sniff', 'sniffer' => ['http', 'tls', 'quic']];
+        $rules[] = ['ip_is_private' => true, 'outbound' => 'direct'];
 
         $hasGlobal = false;
         $finalTag = 'direct';
@@ -1645,6 +1683,17 @@ PS;
                 'tag' => 'ymbk-meter-socks',
                 'listen' => '127.0.0.1',
                 'listen_port' => $meterSocksPort,
+            ];
+        }
+        if ($useLookBounce) {
+            [$lookHost, $lookPort] = self::parseLookSiteHostPort($lookSite);
+            $inbounds[] = [
+                'type' => 'direct',
+                'tag' => 'ymbk-look-bounce',
+                'listen' => '127.0.0.1',
+                'listen_port' => self::landingLookBouncePort($nid),
+                'override_address' => $lookHost,
+                'override_port' => $lookPort,
             ];
         }
 
@@ -2040,7 +2089,10 @@ BASH;
         $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
         $healthGroups = [];
         $clashSecret = self::landingClashSecret($server, $nid);
-        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret);
+        $lookSiteForBounce = ((string) ($node->channel ?? 'yamabiko') === 'yamabiko' && (string) ($eff->look_mode ?? 'quic') === 'quic')
+            ? (trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE)
+            : '';
+        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret, $lookSiteForBounce);
         $healthInstallBlock = self::renderLandingHealthInstallBlock($nid, $panelUrl, $server, $healthGroups, $clashSecret);
         $healthCleanupBlock = self::renderLandingHealthCleanupBlock($nid);
         $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl, $landingCfg !== null ? $meterSocksPort : 0);
@@ -2132,7 +2184,9 @@ SBLK;
             $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
             $lookFlags = '';
             if ($lookMode === 'quic') {
-                $lookSite = trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE;
+                $lookSite = ($landingCfg !== null)
+                    ? ('127.0.0.1:' . self::landingLookBouncePort($nid))
+                    : (trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE);
                 $effectiveServerLook = ($ymbkTr === 'faketcp') ? 'tls' : 'quic';
                 $lookFlags = " -look {$effectiveServerLook} -look-site \"{$lookSite}\"";
             } elseif ($lookMode === 'obfs') {
