@@ -42,6 +42,11 @@ final class Library
         }
         return ['link'=>$link,'variants'=>$variants];
     }
+    private static function metricCore(?array $m): ?string {
+        $time=$m['updated_at']??null;
+        if(!is_numeric($time) || (int)$time<now()->timestamp-600 || (int)$time>now()->timestamp+60)return null;
+        return match($m['kernel_type']??null){'singbox'=>'singbox','xray'=>($m['onenew_runtime']??false)===true?'xray-caddy':'xray',default=>null};
+    }
     public static function core(Server $node): string {
         $m=$node->metrics??[];
         if(empty($m) && $node->exists && ($node->isDirty('type') || $node->isDirty('parent_id'))){
@@ -52,9 +57,16 @@ final class Library
             }
         }
         $time=$m['updated_at']??null;
-        abort_unless(is_numeric($time) && (int)$time>=now()->timestamp-600 && (int)$time<=now()->timestamp+60,422,'节点 '.$node->id.' 缺少最新内核上报');
-        $core=match($m['kernel_type']??null){'singbox'=>'singbox','xray'=>($m['onenew_runtime']??false)===true?'xray-caddy':'xray',default=>null};
-        abort_unless($core,422,'节点 '.$node->id.' 内核未知');
+        $core=self::metricCore($m);
+        if(!$core && (!is_numeric($time) || (int)$time<now()->timestamp-600 || (int)$time>now()->timestamp+60) && $node->machine_id){
+            $siblingCores=[];
+            foreach(Server::where('machine_id',$node->machine_id)->where('id','!=',$node->id?:0)->get() as $sibling){
+                $sc=self::metricCore($sibling->metrics??[]);
+                if($sc)$siblingCores[$sc]=true;
+            }
+            if(count($siblingCores)===1)$core=array_key_first($siblingCores);
+        }
+        abort_unless($core!==null,422,'节点 '.$node->id.' '.((!is_numeric($time) || (int)$time<now()->timestamp-600 || (int)$time>now()->timestamp+60)?'缺少最新内核上报':'内核未知'));
         abort_if($core==='singbox' && in_array(data_get($node->protocol_settings,'network'),['xhttp','splithttp'],true),422,'传输方式与实际上报内核不一致，请等待运行内核更新');
         return $core;
     }

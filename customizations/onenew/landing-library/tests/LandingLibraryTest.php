@@ -153,4 +153,28 @@ class LandingLibraryTest extends TestCase
         $this->assertArrayHasKey('servers',$restored->custom_outbounds[0]['settings']);
     }
 
+    public function test_reenabling_node_with_landing_falls_back_to_unanimous_machine_sibling_kernel(): void {
+        $this->admin();
+        $id=$this->postJson(self::URL,$this->draft())->assertOk()->json('id');
+        $machine=\App\Models\ServerMachine::create(['name'=>'Shared','token'=>bin2hex(random_bytes(16)),'is_active'=>true]);
+        $sibling=Server::create(['name'=>'Sibling','type'=>'vless','host'=>'s.example','port'=>443,'server_port'=>443,'rate'=>1,'group_ids'=>[],'machine_id'=>$machine->id,'enabled'=>true]);
+        ServerService::updateMetrics($sibling,['kernel_type'=>'singbox','onenew_runtime'=>true]);
+        $stopped=Server::create(['name'=>'Stopped','type'=>'vless','host'=>'x.example','port'=>8443,'server_port'=>8443,'rate'=>1,'group_ids'=>[],'machine_id'=>$machine->id,'enabled'=>false]);
+        // No metrics on $stopped itself, but unanimous fresh sibling reports singbox.
+        $stopped->enabled=true;
+        $stopped->onenew_landing_bindings=[['landing_id'=>$id,'global'=>false,'domains'=>['ai.example'],'fallback_to_direct'=>false]];
+        $stopped->save();
+        $fresh=$stopped->fresh();
+        $this->assertTrue((bool)$fresh->enabled);
+        $this->assertSame('landing_'.$id,$fresh->custom_outbounds[0]['tag']);
+        $this->assertSame('exit.example',$fresh->custom_outbounds[0]['settings']['server']);
+
+        // Mixed sibling kernels must still be rejected.
+        $xraySibling=Server::create(['name'=>'XraySibling','type'=>'vless','host'=>'x2.example','port'=>444,'server_port'=>444,'rate'=>1,'group_ids'=>[],'machine_id'=>$machine->id,'enabled'=>true]);
+        ServerService::updateMetrics($xraySibling,['kernel_type'=>'xray','onenew_runtime'=>false]);
+        $stopped2=Server::create(['name'=>'Stopped2','type'=>'vless','host'=>'x3.example','port'=>8444,'server_port'=>8444,'rate'=>1,'group_ids'=>[],'machine_id'=>$machine->id,'enabled'=>false]);
+        try{$stopped2->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];$stopped2->save();$this->fail('Ambiguous sibling kernel accepted');}
+        catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){$this->assertSame(422,$e->getStatusCode());}
+    }
+
 }
