@@ -872,8 +872,6 @@ YAML . "\n";
                     'tag' => 'ymbk-redirect',
                     'listen' => '::',
                     'listen_port' => self::LANDING_REDIRECT_PORT,
-                    'sniff' => true,
-                    'sniff_override_destination' => true,
                 ],
             ],
             'outbounds' => [
@@ -882,6 +880,7 @@ YAML . "\n";
             ],
             'route' => [
                 'rules' => [
+                    ['inbound' => ['ymbk-redirect'], 'action' => 'sniff'],
                     ['ip_is_private' => true, 'outbound' => 'direct'],
                 ],
                 'final' => 'landing',
@@ -1857,19 +1856,17 @@ PS;
                 'tag' => 'ymbk-node-redirect',
                 'listen' => '::',
                 'listen_port' => $redirPort,
-                'sniff' => true,
-                'sniff_override_destination' => true,
             ],
         ];
+        $sniffInbounds = ['ymbk-node-redirect'];
         if ($meterSocksPort > 0) {
             $inbounds[] = [
                 'type' => 'socks',
                 'tag' => 'ymbk-meter-socks',
                 'listen' => '127.0.0.1',
                 'listen_port' => $meterSocksPort,
-                'sniff' => true,
-                'sniff_override_destination' => true,
             ];
+            $sniffInbounds[] = 'ymbk-meter-socks';
         }
         if ($useLookBounce) {
             [$lookHost, $lookPort] = self::parseLookSiteHostPort($lookSite);
@@ -1878,11 +1875,11 @@ PS;
                 'tag' => 'ymbk-look-bounce',
                 'listen' => '127.0.0.1',
                 'listen_port' => self::landingLookBouncePort($nid),
-                'sniff' => false,
                 'override_address' => $lookHost,
                 'override_port' => $lookPort,
             ];
         }
+        array_unshift($rules, ['inbound' => $sniffInbounds, 'action' => 'sniff']);
 
         $cfg = [
             'log' => ['level' => 'warn', 'timestamp' => true],
