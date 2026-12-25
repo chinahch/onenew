@@ -47,6 +47,13 @@ final class LandingFailover
             : 0;
     }
 
+    private static function bindingFallbackToDirect(array $binding): bool
+    {
+        return !array_key_exists('fallback_to_direct', $binding) || $binding['fallback_to_direct'] === null
+            ? true
+            : (bool) $binding['fallback_to_direct'];
+    }
+
     /** @return array<int, string> Maps primary landing_id => 'backup'|'direct' for currently matching bindings. */
     public static function activeMap(Server $node): array
     {
@@ -65,6 +72,7 @@ final class LandingFailover
                 continue;
             }
             $backupId = self::bindingBackupId($binding);
+            $fallbackToDirect = self::bindingFallbackToDirect($binding);
             $entry = $state[$primaryId] ?? null;
             if (!is_array($entry) || (int) ($entry['backup_id'] ?? 0) !== $backupId) {
                 continue;
@@ -72,7 +80,7 @@ final class LandingFailover
             $active = $entry['active'] ?? 'primary';
             if ($backupId > 0 && $active === 'backup') {
                 $map[$primaryId] = 'backup';
-            } elseif ($backupId === 0 && $active === 'direct') {
+            } elseif ($backupId === 0 && $fallbackToDirect && $active === 'direct') {
                 $map[$primaryId] = 'direct';
             }
         }
@@ -94,10 +102,12 @@ final class LandingFailover
                 continue;
             }
             $backupId = self::bindingBackupId($binding);
+            $fallbackToDirect = self::bindingFallbackToDirect($binding);
             $entry = $state[$primaryId] ?? null;
             if (!is_array($entry) || (int) ($entry['backup_id'] ?? 0) !== $backupId) {
                 $result[(string) $primaryId] = [
                     'backup_id' => $backupId,
+                    'fallback_to_direct' => $fallbackToDirect,
                     'active' => 'primary',
                     'fail_streak' => 0,
                     'ok_streak' => 0,
@@ -112,11 +122,12 @@ final class LandingFailover
                 continue;
             }
             $active = $entry['active'] ?? 'primary';
-            if (!in_array($active, ['primary', 'backup', 'direct'], true)) {
+            if (!in_array($active, ['primary', 'backup', 'direct'], true) || ($backupId === 0 && !$fallbackToDirect && $active === 'direct')) {
                 $active = 'primary';
             }
             $result[(string) $primaryId] = [
                 'backup_id' => $backupId,
+                'fallback_to_direct' => $fallbackToDirect,
                 'active' => $active,
                 'fail_streak' => (int) ($entry['fail_streak'] ?? 0),
                 'ok_streak' => (int) ($entry['ok_streak'] ?? 0),
@@ -147,13 +158,20 @@ final class LandingFailover
         foreach (is_array($node->onenew_landing_bindings) ? $node->onenew_landing_bindings : [] as $binding) {
             $primaryId = (int) ($binding['landing_id'] ?? 0);
             if ($primaryId > 0) {
-                $valid[$primaryId] = self::bindingBackupId($binding);
+                $valid[$primaryId] = [
+                    'backup_id' => self::bindingBackupId($binding),
+                    'fallback_to_direct' => self::bindingFallbackToDirect($binding),
+                ];
             }
         }
         $next = [];
         foreach ($state as $primaryId => $entry) {
             $pid = (int) $primaryId;
-            if (array_key_exists($pid, $valid) && is_array($entry) && (int) ($entry['backup_id'] ?? 0) === $valid[$pid]) {
+            if (array_key_exists($pid, $valid) && is_array($entry) && (int) ($entry['backup_id'] ?? 0) === $valid[$pid]['backup_id']) {
+                if ($valid[$pid]['backup_id'] === 0 && !$valid[$pid]['fallback_to_direct'] && ($entry['active'] ?? '') === 'direct') {
+                    $entry['active'] = 'primary';
+                    $entry['last_reason'] = 'fallback_to_direct_disabled';
+                }
                 $next[$pid] = $entry;
             }
         }
@@ -183,6 +201,7 @@ final class LandingFailover
             if ($primaryId > 0) {
                 $pairs[$primaryId] = [
                     'backup_id' => self::bindingBackupId($binding),
+                    'fallback_to_direct' => self::bindingFallbackToDirect($binding),
                     'global' => (bool) ($binding['global'] ?? false),
                 ];
             }
@@ -274,13 +293,16 @@ final class LandingFailover
                             $switched = true;
                             $logs[] = "node={$nodeId} primary={$primaryId} backup={$backupId} -> backup (primary_failed:{$pRes['error_code']})";
                         }
-                    } else {
-                        // No backup configured: fall back to direct until primary recovers.
+                    } elseif ($meta['fallback_to_direct']) {
+                        // No backup configured & fallback_to_direct enabled: fall back to direct until primary recovers.
                         $entry['active'] = 'direct';
                         $entry['switched_at'] = $ts;
                         $entry['last_reason'] = 'primary_failed_direct';
                         $switched = true;
                         $logs[] = "node={$nodeId} primary={$primaryId} backup=0 -> direct (primary_failed:{$pRes['error_code']})";
+                    } else {
+                        // No backup configured & fallback_to_direct disabled: stay on primary (disconnect, never leak direct).
+                        $entry['last_reason'] = 'primary_failed_hold_primary';
                     }
                 }
             }

@@ -26,5 +26,9 @@ $directDomain=Compiler::compile([['landing_id'=>1,'global'=>false,'domains'=>['e
 if($directDomain['custom_routes']!==[['outbound'=>'direct','domain_suffix'=>['example.com']],['outbound'=>'landing_2']])throw new \RuntimeException('direct domain routing failed');
 $directIgnoredWithBackup=Compiler::compile([['landing_id'=>1,'backup_landing_id'=>2,'global'=>true,'domains'=>[]]],'singbox',$resolve,[1=>'direct']);
 if($directIgnoredWithBackup['custom_routes']!==[['outbound'=>'landing_1']])throw new \RuntimeException('binding with backup must never fall back to direct');
+$directDisabled=Compiler::compile([['landing_id'=>1,'fallback_to_direct'=>false,'global'=>true,'domains'=>[]]],'singbox',$resolve,[1=>'direct']);
+if($directDisabled['custom_routes']!==[['outbound'=>'landing_1']])throw new \RuntimeException('binding with fallback_to_direct=false must stay on primary');
+$directEnabled=Compiler::compile([['landing_id'=>1,'fallback_to_direct'=>true,'global'=>true,'domains'=>[]]],'singbox',$resolve,[1=>'direct']);
+if($directEnabled['custom_routes']!==[])throw new \RuntimeException('binding with fallback_to_direct=true should fall back to direct');
 echo "landing compiler: pass\n";
 }

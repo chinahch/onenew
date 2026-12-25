@@ -530,6 +530,31 @@ YAML . "\n";
             } elseif ($ymbkTr !== 'udp' && $ymbkTr !== 'auto') {
                 $query['transport'] = $ymbkTr;
             }
+            $paths = max(1, min(16, (int) ($server->paths ?? 4)));
+            if ($paths !== 4 && !in_array($ymbkTr, ['faketcp', 'faketcp-auto'], true)) {
+                $query['paths'] = (string) $paths;
+            }
+            $hop = trim((string) ($server->hop_interval ?? ''));
+            if ($hop !== '' && $hop !== '10m') {
+                $query['hop'] = $hop;
+            }
+            $maxRate = trim((string) ($server->ymbk_max_rate ?? ''));
+            if ($maxRate !== '') {
+                if (ctype_digit($maxRate)) {
+                    $maxRate .= 'M';
+                }
+                $query['max-rate'] = $maxRate;
+            }
+            $window = trim((string) ($server->ymbk_window ?? ''));
+            if ($window !== '') {
+                $query['window'] = $window;
+            }
+            if (isset($server->ymbk_fec_target) && $server->ymbk_fec_target !== null && (float) $server->ymbk_fec_target > 0) {
+                $query['fec-target'] = rtrim(rtrim(number_format((float) $server->ymbk_fec_target, 4, '.', ''), '0'), '.');
+            }
+            if (isset($server->streams_tcp) && !((bool) $server->streams_tcp)) {
+                $query['streams'] = '0';
+            }
         }
 
         $userInfo = implode(':', array_map('rawurlencode', explode(':', $password, 2)));

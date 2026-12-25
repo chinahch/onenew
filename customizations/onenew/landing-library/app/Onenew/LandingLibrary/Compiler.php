@@ -9,9 +9,11 @@ final class Compiler
         abort_unless(array_is_list($bindings) && count($bindings)<=50,422,'落地绑定最多 50 项');
         $ids=[];$domains=[];$globals=0;
         foreach($bindings as $index=>$binding){
-            abort_unless(is_array($binding) && !array_diff(array_keys($binding),['landing_id','backup_landing_id','global','domains']) &&
+            abort_unless(is_array($binding) && !array_diff(array_keys($binding),['landing_id','backup_landing_id','fallback_to_direct','global','domains']) &&
                 is_int($binding['landing_id']??null) && $binding['landing_id']>0 && is_bool($binding['global']??null) &&
                 is_array($binding['domains']??null) && array_is_list($binding['domains']) && count($binding['domains'])<=500,422,'落地绑定格式无效');
+            $fallbackToDirect=$binding['fallback_to_direct']??true;
+            abort_unless(is_bool($fallbackToDirect),422,'落地失败切直连参数无效');
             $backup=$binding['backup_landing_id']??null;
             abort_unless($backup===null || (is_int($backup) && $backup>0),422,'备用落地格式无效');
             abort_if($backup!==null && $backup===$binding['landing_id'],422,'备用落地不能与主落地相同');
@@ -53,7 +55,8 @@ final class Compiler
             $backupId=$binding['backup_landing_id']??null;
             $backupTag=$backupId!==null?$emit($backupId,'备用落地'):null;
             $role=$activeRoles[$primaryId]??'primary';
-            if($backupTag===null && $role==='direct'){
+            $fallbackToDirect=($binding['fallback_to_direct']??true)!==false;
+            if($backupTag===null && $fallbackToDirect && $role==='direct'){
                 // Keep primary outbound emitted for ongoing probes.
                 // Global fallback omits the catch-all rule so traffic uses kernel default direct;
                 // domain fallback explicitly targets built-in 'direct' so it doesn't fall into a global landing.
