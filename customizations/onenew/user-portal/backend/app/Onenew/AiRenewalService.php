@@ -200,7 +200,7 @@ final class AiRenewalService
         return [
             'status' => 'pending_review',
             'renewal_id' => $renewalId,
-            'message' => '续费申请已提交，等待管理员在面板或 Telegram 确认收款。',
+            'message' => '续费申请已提交，等待管理员确认。',
             'expires_at' => PortalData::iso($pendingResult['user']->expired_at),
             'recognition' => [
                 'payment_time_beijing' => $nowBeijing->format('Y-m-d H:i:s'),

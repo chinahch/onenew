@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { NAlert, NButton, NIcon, NInputNumber, NSelect, NTag, useMessage } from 'naive-ui'
-import { Clock, Receipt, Send } from '@vicons/tabler'
+import { Clock, Send } from '@vicons/tabler'
 import { api, stamp } from '../api'
 import { energy, energyName } from '../energy'
 
@@ -120,10 +120,6 @@ onMounted(load)
       <h1>续费申请</h1>
       <p>选择续期时间后提交申请，管理员确认后即可开通。</p>
     </div>
-    <n-tag round :bordered="false" type="success">
-      <template #icon><n-icon :component="Receipt" /></template>
-      面板 / TG 确认
-    </n-tag>
   </div>
 
   <n-alert v-if="!loading && (!plan?.renew || !expiresAt)" type="info" class="space-bottom">
