@@ -181,7 +181,10 @@ final class LandingFailover
         foreach ($bindings as $binding) {
             $primaryId = (int) ($binding['landing_id'] ?? 0);
             if ($primaryId > 0) {
-                $pairs[$primaryId] = self::bindingBackupId($binding);
+                $pairs[$primaryId] = [
+                    'backup_id' => self::bindingBackupId($binding),
+                    'global' => (bool) ($binding['global'] ?? false),
+                ];
             }
         }
         if (!$pairs) {
@@ -191,10 +194,7 @@ final class LandingFailover
         if (!is_array($stages) || !is_array($stages['landings'] ?? null)) {
             return false;
         }
-        // If the node's own entry listener failed, do not blame the landing.
-        if (self::executedFailure($stages['entry'] ?? null)) {
-            return false;
-        }
+        $entryFailed = self::executedFailure($stages['entry'] ?? null);
         $byTag = [];
         foreach ($stages['landings'] as $row) {
             if (is_array($row) && is_string($row['id'] ?? null)) {
@@ -210,7 +210,9 @@ final class LandingFailover
         $next = [];
         $switched = false;
         $logs = [];
-        foreach ($pairs as $primaryId => $backupId) {
+        foreach ($pairs as $primaryId => $meta) {
+            $backupId = $meta['backup_id'];
+            $isGlobal = $meta['global'];
             $prev = $state[$primaryId] ?? null;
             $entry = (is_array($prev) && (int) ($prev['backup_id'] ?? 0) === $backupId) ? $prev : [
                 'backup_id' => $backupId,
@@ -240,6 +242,8 @@ final class LandingFailover
             $entry['last_probe_at'] = $ts;
 
             if ($pRes['state'] === 'succeeded') {
+                // Independent landing probe succeeded: count recovery even if entry failed
+                // (e.g. when currently routed via a dead backup or entry listener restarted).
                 $entry['fail_streak'] = 0;
                 $entry['ok_streak'] = (int) $entry['ok_streak'] + 1;
                 if ($entry['active'] !== 'primary' && $entry['ok_streak'] >= self::RECOVER_THRESHOLD) {
@@ -250,6 +254,13 @@ final class LandingFailover
                     $logs[] = "node={$nodeId} primary={$primaryId} backup={$backupId} -> primary (recovered)";
                 }
             } elseif (self::executedFailure($pRes)) {
+                // For a non-global binding, an entry failure means the node listener itself is down.
+                // For a global binding, a dead global landing ALWAYS causes entry roundtrip to fail too
+                // (entry traffic is forwarded through that global landing), so allow failover evaluation.
+                if ($entryFailed && !$isGlobal) {
+                    $next[$primaryId] = $entry;
+                    continue;
+                }
                 $entry['ok_streak'] = 0;
                 $entry['fail_streak'] = (int) $entry['fail_streak'] + 1;
                 if ($entry['active'] === 'primary' && $entry['fail_streak'] >= self::FAIL_THRESHOLD) {
