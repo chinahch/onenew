@@ -428,7 +428,9 @@ class YamabikoSyncController extends Controller
         }
         $updated = 0;
         $maxChunk = 100 * 1024 * 1024 * 1024; // 100 GB sanity cap per single 60s report
-        DB::transaction(function () use ($items, $maxChunk, &$updated) {
+        $nowTs = time();
+        $recordAt = now()->startOfDay()->timestamp;
+        DB::transaction(function () use ($items, $maxChunk, $nowTs, $recordAt, &$updated) {
             foreach ($items as $item) {
                 if (!is_array($item)) {
                     continue;
@@ -444,10 +446,34 @@ class YamabikoSyncController extends Controller
                     ->update([
                         'u' => DB::raw('COALESCE(u, 0) + ' . $u),
                         'd' => DB::raw('COALESCE(d, 0) + ' . $d),
-                        't' => time(),
+                        't' => $nowTs,
                     ]);
                 if ($affected > 0) {
                     $updated++;
+                    $stat = DB::table('v2_stat_user')
+                        ->where('user_id', $uid)
+                        ->where('record_at', $recordAt)
+                        ->where('record_type', 'd')
+                        ->where('server_rate', 1)
+                        ->first(['id']);
+                    if ($stat) {
+                        DB::table('v2_stat_user')->where('id', $stat->id)->update([
+                            'u' => DB::raw('COALESCE(u, 0) + ' . $u),
+                            'd' => DB::raw('COALESCE(d, 0) + ' . $d),
+                            'updated_at' => $nowTs,
+                        ]);
+                    } else {
+                        DB::table('v2_stat_user')->insert([
+                            'user_id' => $uid,
+                            'server_rate' => 1,
+                            'u' => $u,
+                            'd' => $d,
+                            'record_type' => 'd',
+                            'record_at' => $recordAt,
+                            'created_at' => $nowTs,
+                            'updated_at' => $nowTs,
+                        ]);
+                    }
                 }
             }
         });

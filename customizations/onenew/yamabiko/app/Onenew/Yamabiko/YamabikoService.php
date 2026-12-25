@@ -73,7 +73,7 @@ final class YamabikoService
         return $out;
     }
 
-    public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl, int $upstreamPort = 0): string
+    public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl, int $upstreamPort = 0, bool $enableReport = true): string
     {
         $nid = (int) $node->id;
         $meterHost = self::meterHostForNode($node);
@@ -91,6 +91,9 @@ final class YamabikoService
         $ipPreferArg = ($prefVal === 'v4' || $prefVal === 'v6') ? " -ip-prefer {$prefVal}" : '';
         $amd64Url = self::DEFAULT_METER_AMD64_URL;
         $arm64Url = self::DEFAULT_METER_ARM64_URL;
+        $reportSetup = $enableReport
+            ? "  cat > {$reportFile} <<'EOF_MRF'\n{$reportUrl}\nEOF_MRF\n  chmod 0600 {$reportFile}\n  if /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'report-url-file'; then\n    METER_REPORT_ARG='-report-url-file {$reportFile}'\n  else\n    METER_REPORT_ARG='-report-url \"{$reportUrl}\"'\n  fi"
+            : "  rm -f {$reportFile}\n  METER_REPORT_ARG=''";
 
         return <<<MBLK
 if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'ip-prefer'; then
@@ -113,17 +116,9 @@ url = "{$usersUrl}"
 header = "Authorization: Bearer {$syncToken}"
 EOF_MC
   chmod 0600 {$curlCfgPath}
-  cat > {$reportFile} <<'EOF_MRF'
-{$reportUrl}
-EOF_MRF
-  chmod 0600 {$reportFile}
+{$reportSetup}
   curl -fsSL --max-time 20 -K {$curlCfgPath} -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath} || true
   chmod 0600 {$usersPath} 2>/dev/null || true
-  if /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'report-url-file'; then
-    METER_REPORT_ARG='-report-url-file {$reportFile}'
-  else
-    METER_REPORT_ARG='-report-url "{$reportUrl}"'
-  fi
   cat > /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh <<'EOF_MU'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -2149,12 +2144,12 @@ if [ -f "\$STATE_FILE" ]; then
         fi
       done
       if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl disable --now "tsubasa-node-\${ONID}-peers-sync.timer" "tsubasa-node-\${ONID}-peers-sync.service" 2>/dev/null || true
-        rm -f "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.timer" "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.service"
+        systemctl disable --now "tsubasa-node-\${ONID}-peers-sync.timer" "tsubasa-node-\${ONID}-peers-sync.service" "tsubasa-node-\${ONID}-traffic-report.timer" "tsubasa-node-\${ONID}-traffic-report.service" 2>/dev/null || true
+        rm -f "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.timer" "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.service" "/etc/systemd/system/tsubasa-node-\${ONID}-traffic-report.timer" "/etc/systemd/system/tsubasa-node-\${ONID}-traffic-report.service"
       else
-        (crontab -l 2>/dev/null | grep -v "tsubasa-node-\${ONID}-peers-sync.sh" || true) | crontab - 2>/dev/null || true
+        (crontab -l 2>/dev/null | grep -v "tsubasa-node-\${ONID}-peers-sync.sh" | grep -v "tsubasa-node-\${ONID}-traffic-report.sh" || true) | crontab - 2>/dev/null || true
       fi
-      rm -f "/usr/local/bin/tsubasa-node-\${ONID}-peers-sync.sh" "/etc/tsubasa/node-\${ONID}.curl" "/etc/tsubasa/peers-node-\${ONID}.toml" "\$DIR/node-\${ONID}.sha256" "/etc/kcp-over-tcp/node-\${ONID}.yaml" "/etc/tsubasa/landing-node-\${ONID}.json" "/etc/ymbk-meter/node-\${ONID}-users.json" "/etc/ymbk-meter/node-\${ONID}.curl" "/etc/ymbk-meter/node-\${ONID}.report"
+      rm -f "/usr/local/bin/tsubasa-node-\${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-\${ONID}-traffic-report.sh" "/etc/tsubasa/node-\${ONID}.curl" "/etc/tsubasa/traffic-node-\${ONID}.curl" "/etc/tsubasa/traffic-state-node-\${ONID}.json" "/etc/tsubasa/peers-node-\${ONID}.toml" "\$DIR/node-\${ONID}.sha256" "/etc/kcp-over-tcp/node-\${ONID}.yaml" "/etc/tsubasa/landing-node-\${ONID}.json" "/etc/ymbk-meter/node-\${ONID}-users.json" "/etc/ymbk-meter/node-\${ONID}.curl" "/etc/ymbk-meter/node-\${ONID}.report"
       nft delete table inet "kcp_landing_node_\${ONID}" 2>/dev/null || true
       nft delete table inet "tsubasa_landing_node_\${ONID}" 2>/dev/null || true
       command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
@@ -2224,7 +2219,13 @@ BASH;
         $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret, $lookSiteForBounce);
         $healthInstallBlock = self::renderLandingHealthInstallBlock($nid, $panelUrl, $server, $healthGroups, $clashSecret);
         $healthCleanupBlock = self::renderLandingHealthCleanupBlock($nid);
-        $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl, $landingCfg !== null ? $meterSocksPort : 0);
+        $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl, $landingCfg !== null ? $meterSocksPort : 0, false);
+        $trafficReportUnit = "tsubasa-node-{$nid}-traffic-report";
+        $trafficReportBin = "/usr/local/bin/{$trafficReportUnit}.sh";
+        $trafficCurlCfg = "/etc/tsubasa/traffic-node-{$nid}.curl";
+        $trafficStateFile = "/etc/tsubasa/traffic-state-node-{$nid}.json";
+        $trafficUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/traffic";
+        $trafficSyncToken = (string) $server->sync_token;
         $sbVer = ltrim(self::DEFAULT_SINGBOX_VERSION, 'v');
         $syncUnit = "yamabiko-node-{$nid}-sync";
         $nodeSyncUrl = rtrim($panelUrl, '/')
@@ -2641,6 +2642,133 @@ else
 fi
 {$landingBlock}
 {$meterBlock}
+mkdir -p /etc/tsubasa
+chmod 700 /etc/tsubasa
+cat > {$trafficCurlCfg} <<'EOF_TC'
+url = "{$trafficUrl}"
+header = "Authorization: Bearer {$trafficSyncToken}"
+header = "Content-Type: application/json"
+EOF_TC
+chmod 0600 {$trafficCurlCfg}
+cat > {$trafficReportBin} <<'EOF_TR'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+command -v python3 >/dev/null 2>&1 || exit 0
+python3 - <<'PY_TR'
+import json, os, re, subprocess, sys, urllib.request
+CTRL_URL = "http://127.0.0.1:{$ctrlPort}/v1/users"
+STATE_FILE = "{$trafficStateFile}"
+CURL_CFG = "{$trafficCurlCfg}"
+try:
+    with urllib.request.urlopen(CTRL_URL, timeout=5) as r:
+        cur = json.loads(r.read().decode("utf-8"))
+except Exception:
+    sys.exit(0)
+if not isinstance(cur, list):
+    sys.exit(0)
+prev = {}
+if os.path.exists(STATE_FILE):
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            prev = json.load(f) or {}
+    except Exception:
+        prev = {}
+deltas = []
+next_state = {}
+for item in cur:
+    if not isinstance(item, dict):
+        continue
+    name = str(item.get("name", ""))
+    m = re.fullmatch(r"u(\d+)", name)
+    if not m:
+        continue
+    uid = int(m.group(1))
+    since = str(item.get("since", ""))
+    bu = max(0, int(item.get("bytes_from_client") or 0))
+    bd = max(0, int(item.get("bytes_to_client") or 0))
+    next_state[name] = {"since": since, "u": bu, "d": bd}
+    p = prev.get(name) if isinstance(prev.get(name), dict) else None
+    if p and p.get("since") == since and bu >= int(p.get("u", 0)) and bd >= int(p.get("d", 0)):
+        du = bu - int(p.get("u", 0))
+        dd = bd - int(p.get("d", 0))
+    else:
+        du = bu
+        dd = bd
+    if du > 0 or dd > 0:
+        deltas.append({"user_id": uid, "u": du, "d": dd})
+if not deltas:
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(next_state, f)
+    os.replace(tmp, STATE_FILE)
+    sys.exit(0)
+payload = json.dumps({"users": deltas})
+res = subprocess.run(
+    ["curl", "-fsS", "--max-time", "15", "-K", CURL_CFG, "-X", "POST", "--data-binary", "@-"],
+    input=payload.encode("utf-8"),
+    capture_output=True,
+)
+if res.returncode != 0:
+    sys.exit(0)
+try:
+    ack = json.loads(res.stdout.decode("utf-8", "replace"))
+except Exception:
+    sys.exit(0)
+if ack.get("ok") is True:
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(next_state, f)
+    os.replace(tmp, STATE_FILE)
+PY_TR
+EOF_TR
+chmod 0700 {$trafficReportBin}
+if [ "\$INIT_SYS" = "systemd" ]; then
+  TMP_RS=\$(mktemp)
+  TMP_RT=\$(mktemp)
+  cat > "\$TMP_RS" <<'EOF_RSS'
+[Unit]
+Description=Tsubasa per-user traffic delta report ({$nid})
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+StandardOutput=null
+StandardError=null
+ExecStart={$trafficReportBin}
+EOF_RSS
+  cat > "\$TMP_RT" <<'EOF_RST'
+[Unit]
+Description=Periodic Tsubasa traffic report ({$nid})
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF_RST
+  RS_CHANGED=0
+  if [ ! -f /etc/systemd/system/{$trafficReportUnit}.service ] || ! cmp -s "\$TMP_RS" /etc/systemd/system/{$trafficReportUnit}.service; then
+    install -m 0600 "\$TMP_RS" /etc/systemd/system/{$trafficReportUnit}.service
+    RS_CHANGED=1
+  fi
+  if [ ! -f /etc/systemd/system/{$trafficReportUnit}.timer ] || ! cmp -s "\$TMP_RT" /etc/systemd/system/{$trafficReportUnit}.timer; then
+    install -m 0600 "\$TMP_RT" /etc/systemd/system/{$trafficReportUnit}.timer
+    RS_CHANGED=1
+  fi
+  rm -f "\$TMP_RS" "\$TMP_RT"
+  if [ "\$RS_CHANGED" = "1" ]; then
+    systemctl daemon-reload
+  fi
+  if [ "\$RS_CHANGED" = "1" ] || ! systemctl is-active --quiet {$trafficReportUnit}.timer; then
+    systemctl enable --now {$trafficReportUnit}.timer >/dev/null 2>&1 || true
+  fi
+else
+  (crontab -l 2>/dev/null | grep -v "{$trafficReportBin}" || true; echo "* * * * * {$trafficReportBin} >/dev/null 2>&1") | crontab -
+fi
 {$vpsSyncBlock}
 # Auto-clean old kcp-over-tcp service if this node was switched from kcp to yamabiko
 if [ "\$INIT_SYS" = "systemd" ]; then
