@@ -2177,6 +2177,89 @@ HCBLK;
         return $out;
     }
 
+    private static function renderMasterSyncWorkerBody(object $server, string $panelUrl): string
+    {
+        $sid = (int) $server->id;
+        $base = rtrim($panelUrl, '/');
+        $tok = (string) $server->sync_token;
+        $nodeBaseUrl = "{$base}/api/onenew/yamabiko/node";
+
+        return <<<'EOF_W'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/ymbk-server-__SID__-sync.lock
+  flock -n 9 || exit 0
+fi
+DIR="/etc/ymbk-server"
+CURL_CFG="$DIR/server-__SID__.curl"
+STATE_FILE="$DIR/server-__SID__.nodes"
+NEW_STATE=$(mktemp)
+MANIFEST=$(mktemp)
+trap 'rm -f "$NEW_STATE" "$MANIFEST"' EXIT
+
+curl -fsSL --max-time 20 -K "$CURL_CFG" -o "$MANIFEST"
+
+# Apply new or changed nodes (atomic hash update ONLY after install succeeds)
+while read -r NID CH HASH; do
+  [ -n "${NID:-}" ] || continue
+  printf '%s %s\n' "$NID" "$CH" >> "$NEW_STATE"
+  HASH_FILE="$DIR/node-${NID}.sha256"
+  OLD_HASH=$(cat "$HASH_FILE" 2>/dev/null || echo "")
+  if [ "$HASH" = "$OLD_HASH" ]; then
+    continue
+  fi
+  NCFG=$(mktemp)
+  NSCR=$(mktemp)
+  cat > "$NCFG" <<EOF_NC
+url = "__NODE_BASE__/${NID}/install.sh"
+header = "Authorization: Bearer __TOK__"
+EOF_NC
+  chmod 600 "$NCFG"
+  if curl -fsSL --max-time 25 -K "$NCFG" -o "$NSCR"; then
+    if YMBK_FROM_SYNC=1 bash "$NSCR" >/dev/null 2>&1; then
+      printf '%s\n' "$HASH" > "$HASH_FILE.tmp"
+      mv -f "$HASH_FILE.tmp" "$HASH_FILE"
+    else
+      echo "[sync][WARN] node ${NID} install failed; keeping previous hash for retry" >&2
+    fi
+  fi
+  rm -f "$NCFG" "$NSCR"
+done < "$MANIFEST"
+
+# Remove nodes that were deleted or disabled in the panel
+if [ -f "$STATE_FILE" ]; then
+  while read -r ONID OCH; do
+    [ -n "${ONID:-}" ] || continue
+    if ! grep -qxE "${ONID} .+" "$NEW_STATE"; then
+      for U in "kcp-over-tcp-node-${ONID}" "tsubasa-node-${ONID}" "tsubasa-landing-node-${ONID}" "ymbk-meter-node-${ONID}"; do
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+          systemctl disable --now "${U}.service" 2>/dev/null || true
+          rm -f "/etc/systemd/system/${U}.service"
+        else
+          rc-service "$U" stop 2>/dev/null || true
+          rc-update del "$U" default 2>/dev/null || true
+          rm -f "/etc/init.d/$U"
+        fi
+      done
+      if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl disable --now "tsubasa-node-${ONID}-peers-sync.timer" "tsubasa-node-${ONID}-peers-sync.service" "tsubasa-node-${ONID}-traffic-report.timer" "tsubasa-node-${ONID}-traffic-report.service" 2>/dev/null || true
+        rm -f "/etc/systemd/system/tsubasa-node-${ONID}-peers-sync.timer" "/etc/systemd/system/tsubasa-node-${ONID}-peers-sync.service" "/etc/systemd/system/tsubasa-node-${ONID}-traffic-report.timer" "/etc/systemd/system/tsubasa-node-${ONID}-traffic-report.service"
+      else
+        (crontab -l 2>/dev/null | grep -v "tsubasa-node-${ONID}-peers-sync.sh" | grep -v "tsubasa-node-${ONID}-traffic-report.sh" || true) | crontab - 2>/dev/null || true
+      fi
+      rm -f "/usr/local/bin/tsubasa-node-${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-${ONID}-traffic-report.sh" "/etc/tsubasa/node-${ONID}.curl" "/etc/tsubasa/traffic-node-${ONID}.curl" "/etc/tsubasa/traffic-state-node-${ONID}.json" "/etc/tsubasa/peers-node-${ONID}.toml" "$DIR/node-${ONID}.sha256" "/etc/kcp-over-tcp/node-${ONID}.yaml" "/etc/tsubasa/landing-node-${ONID}.json" "/etc/ymbk-meter/node-${ONID}-users.json" "/etc/ymbk-meter/node-${ONID}.curl" "/etc/ymbk-meter/node-${ONID}.report"
+      nft delete table inet "kcp_landing_node_${ONID}" 2>/dev/null || true
+      nft delete table inet "tsubasa_landing_node_${ONID}" 2>/dev/null || true
+      command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
+    fi
+  done < "$STATE_FILE"
+fi
+mv "$NEW_STATE" "$STATE_FILE"
+EOF_W;
+    }
+
     public static function renderServerMasterSyncScript(object $server, string $panelUrl): string
     {
         $sid = (int) $server->id;
@@ -2184,6 +2267,11 @@ HCBLK;
         $tok = (string) $server->sync_token;
         $manifestUrl = "{$base}/api/onenew/yamabiko/server/{$sid}/sync-manifest.json?format=txt";
         $nodeBaseUrl = "{$base}/api/onenew/yamabiko/node";
+        $workerBody = str_replace(
+            ['__SID__', '__NODE_BASE__', '__TOK__'],
+            [(string) $sid, $nodeBaseUrl, $tok],
+            self::renderMasterSyncWorkerBody($server, $panelUrl)
+        );
 
         return <<<BASH
 #!/usr/bin/env bash
@@ -2212,78 +2300,7 @@ chmod 600 "\$CURL_CFG"
 
 SYNC_BIN="/usr/local/bin/ymbk-server-{$sid}-sync.sh"
 cat > "\$SYNC_BIN" <<'EOF_MS'
-#!/usr/bin/env bash
-set -euo pipefail
-umask 077
-if command -v flock >/dev/null 2>&1; then
-  exec 9>/run/ymbk-server-{$sid}-sync.lock
-  flock -n 9 || exit 0
-fi
-DIR="/etc/ymbk-server"
-CURL_CFG="\$DIR/server-{$sid}.curl"
-STATE_FILE="\$DIR/server-{$sid}.nodes"
-NEW_STATE=\$(mktemp)
-MANIFEST=\$(mktemp)
-trap 'rm -f "\$NEW_STATE" "\$MANIFEST"' EXIT
-
-curl -fsSL --max-time 20 -K "\$CURL_CFG" -o "\$MANIFEST"
-
-# Apply new or changed nodes (atomic hash update ONLY after install succeeds)
-while read -r NID CH HASH; do
-  [ -n "\${NID:-}" ] || continue
-  printf '%s %s\n' "\$NID" "\$CH" >> "\$NEW_STATE"
-  HASH_FILE="\$DIR/node-\${NID}.sha256"
-  OLD_HASH=\$(cat "\$HASH_FILE" 2>/dev/null || echo "")
-  if [ "\$HASH" = "\$OLD_HASH" ]; then
-    continue
-  fi
-  NCFG=\$(mktemp)
-  NSCR=\$(mktemp)
-  cat > "\$NCFG" <<EOF_NC
-url = "{$nodeBaseUrl}/\${NID}/install.sh"
-header = "Authorization: Bearer {$tok}"
-EOF_NC
-  chmod 600 "\$NCFG"
-  if curl -fsSL --max-time 25 -K "\$NCFG" -o "\$NSCR"; then
-    if YMBK_FROM_SYNC=1 bash "\$NSCR" >/dev/null 2>&1; then
-      printf '%s\n' "\$HASH" > "\$HASH_FILE.tmp"
-      mv -f "\$HASH_FILE.tmp" "\$HASH_FILE"
-    else
-      echo "[sync][WARN] node \${NID} install failed; keeping previous hash for retry" >&2
-    fi
-  fi
-  rm -f "\$NCFG" "\$NSCR"
-done < "\$MANIFEST"
-
-# Remove nodes that were deleted or disabled in the panel
-if [ -f "\$STATE_FILE" ]; then
-  while read -r ONID OCH; do
-    [ -n "\${ONID:-}" ] || continue
-    if ! grep -qxE "\${ONID} .+" "\$NEW_STATE"; then
-      for U in "kcp-over-tcp-node-\${ONID}" "tsubasa-node-\${ONID}" "tsubasa-landing-node-\${ONID}" "ymbk-meter-node-\${ONID}"; do
-        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-          systemctl disable --now "\${U}.service" 2>/dev/null || true
-          rm -f "/etc/systemd/system/\${U}.service"
-        else
-          rc-service "\$U" stop 2>/dev/null || true
-          rc-update del "\$U" default 2>/dev/null || true
-          rm -f "/etc/init.d/\$U"
-        fi
-      done
-      if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-        systemctl disable --now "tsubasa-node-\${ONID}-peers-sync.timer" "tsubasa-node-\${ONID}-peers-sync.service" "tsubasa-node-\${ONID}-traffic-report.timer" "tsubasa-node-\${ONID}-traffic-report.service" 2>/dev/null || true
-        rm -f "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.timer" "/etc/systemd/system/tsubasa-node-\${ONID}-peers-sync.service" "/etc/systemd/system/tsubasa-node-\${ONID}-traffic-report.timer" "/etc/systemd/system/tsubasa-node-\${ONID}-traffic-report.service"
-      else
-        (crontab -l 2>/dev/null | grep -v "tsubasa-node-\${ONID}-peers-sync.sh" | grep -v "tsubasa-node-\${ONID}-traffic-report.sh" || true) | crontab - 2>/dev/null || true
-      fi
-      rm -f "/usr/local/bin/tsubasa-node-\${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-\${ONID}-traffic-report.sh" "/etc/tsubasa/node-\${ONID}.curl" "/etc/tsubasa/traffic-node-\${ONID}.curl" "/etc/tsubasa/traffic-state-node-\${ONID}.json" "/etc/tsubasa/peers-node-\${ONID}.toml" "\$DIR/node-\${ONID}.sha256" "/etc/kcp-over-tcp/node-\${ONID}.yaml" "/etc/tsubasa/landing-node-\${ONID}.json" "/etc/ymbk-meter/node-\${ONID}-users.json" "/etc/ymbk-meter/node-\${ONID}.curl" "/etc/ymbk-meter/node-\${ONID}.report"
-      nft delete table inet "kcp_landing_node_\${ONID}" 2>/dev/null || true
-      nft delete table inet "tsubasa_landing_node_\${ONID}" 2>/dev/null || true
-      command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
-    fi
-  done < "\$STATE_FILE"
-fi
-mv "\$NEW_STATE" "\$STATE_FILE"
+{$workerBody}
 EOF_MS
 chmod 0700 "\$SYNC_BIN"
 
@@ -2362,7 +2379,26 @@ BASH;
         $hashDir = ((string) $node->channel === 'kcp') ? '/etc/kcp-over-tcp' : '/etc/tsubasa';
         $hashFile = "{$hashDir}/node-{$nid}.sha256";
         $nodeCurlCfg = "{$hashDir}/node-{$nid}.curl";
+        $sid = (int) $server->id;
+        $masterWorkerBody = str_replace(
+            ['__SID__', '__NODE_BASE__', '__TOK__'],
+            [(string) $sid, rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node', (string) $server->sync_token],
+            self::renderMasterSyncWorkerBody($server, $panelUrl)
+        );
         $vpsSyncBlock = <<<SBLK
+if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "flock -n 9" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
+  TMP_MSU=\$(mktemp)
+  cat > "\$TMP_MSU" <<'EOF_MSU'
+{$masterWorkerBody}
+EOF_MSU
+  if bash -n "\$TMP_MSU" 2>/dev/null; then
+    chmod 0700 "\$TMP_MSU"
+    mv -f "\$TMP_MSU" /usr/local/bin/ymbk-server-{$sid}-sync.sh
+    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (flock + atomic hash)"
+  else
+    rm -f "\$TMP_MSU"
+  fi
+fi
 if [ "\${YMBK_FROM_SYNC:-0}" != "1" ]; then
   mkdir -p {$hashDir}
   chmod 0700 {$hashDir}
