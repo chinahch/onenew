@@ -53,6 +53,16 @@ final class YamabikoService
     public static function buildNodeMeterUsers(object $node): array
     {
         $groupIds = self::parseGroupIds($node->group_ids ?? null);
+        $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
+            ->where('alias_of', (int) $node->id)
+            ->where('enabled', true)
+            ->get(['group_ids']);
+        foreach ($aliasRows as $ar) {
+            foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
+                $groupIds[] = $gid;
+            }
+        }
+        $groupIds = array_values(array_unique($groupIds));
         if (empty($groupIds)) {
             return [];
         }
@@ -2204,7 +2214,11 @@ SYNC_BIN="/usr/local/bin/ymbk-server-{$sid}-sync.sh"
 cat > "\$SYNC_BIN" <<'EOF_MS'
 #!/usr/bin/env bash
 set -euo pipefail
-umask 0077
+umask 077
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/ymbk-server-{$sid}-sync.lock
+  flock -n 9 || exit 0
+fi
 DIR="/etc/ymbk-server"
 CURL_CFG="\$DIR/server-{$sid}.curl"
 STATE_FILE="\$DIR/server-{$sid}.nodes"
@@ -2214,7 +2228,7 @@ trap 'rm -f "\$NEW_STATE" "\$MANIFEST"' EXIT
 
 curl -fsSL --max-time 20 -K "\$CURL_CFG" -o "\$MANIFEST"
 
-# Apply new or changed nodes
+# Apply new or changed nodes (atomic hash update ONLY after install succeeds)
 while read -r NID CH HASH; do
   [ -n "\${NID:-}" ] || continue
   printf '%s %s\n' "\$NID" "\$CH" >> "\$NEW_STATE"
@@ -2231,8 +2245,12 @@ header = "Authorization: Bearer {$tok}"
 EOF_NC
   chmod 600 "\$NCFG"
   if curl -fsSL --max-time 25 -K "\$NCFG" -o "\$NSCR"; then
-    YMBK_FROM_SYNC=1 bash "\$NSCR" >/dev/null 2>&1 || true
-    echo "\$HASH" > "\$HASH_FILE"
+    if YMBK_FROM_SYNC=1 bash "\$NSCR" >/dev/null 2>&1; then
+      printf '%s\n' "\$HASH" > "\$HASH_FILE.tmp"
+      mv -f "\$HASH_FILE.tmp" "\$HASH_FILE"
+    else
+      echo "[sync][WARN] node \${NID} install failed; keeping previous hash for retry" >&2
+    fi
   fi
   rm -f "\$NCFG" "\$NSCR"
 done < "\$MANIFEST"
@@ -2357,6 +2375,10 @@ EOF_NC
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/{$syncUnit}.lock
+  flock -n 9 || exit 0
+fi
 TMP=\$(mktemp)
 trap 'rm -f "\$TMP"' EXIT
 curl -fsSL --max-time 20 -K {$nodeCurlCfg} -o "\$TMP"
@@ -2365,8 +2387,12 @@ OLD_HASH=\$(cat "{$hashFile}" 2>/dev/null || echo "")
 if [ "\$NEW_HASH" = "\$OLD_HASH" ]; then
   exit 0
 fi
-echo "\$NEW_HASH" > "{$hashFile}"
-YMBK_FROM_SYNC=1 bash "\$TMP"
+if YMBK_FROM_SYNC=1 bash "\$TMP"; then
+  printf '%s\n' "\$NEW_HASH" > "{$hashFile}.tmp"
+  mv -f "{$hashFile}.tmp" "{$hashFile}"
+else
+  exit 1
+fi
 EOF_SY
   chmod 0700 /usr/local/bin/{$syncUnit}.sh
   curl -fsSL --max-time 20 -K {$nodeCurlCfg} | sha256sum | awk '{print \$1}' > "{$hashFile}" || true
@@ -2764,10 +2790,54 @@ set -euo pipefail
 umask 077
 command -v python3 >/dev/null 2>&1 || exit 0
 python3 - <<'PY_TR'
-import json, os, re, subprocess, sys, urllib.request
+import json, os, re, subprocess, sys, urllib.request, uuid
 CTRL_URL = "http://127.0.0.1:{$ctrlPort}/v1/users"
 STATE_FILE = "{$trafficStateFile}"
 CURL_CFG = "{$trafficCurlCfg}"
+
+def save_state(obj):
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f)
+    os.replace(tmp, STATE_FILE)
+
+def post_batch(batch_id, deltas):
+    payload = json.dumps({"batch_id": batch_id, "users": deltas})
+    res = subprocess.run(
+        ["curl", "-fsS", "--max-time", "15", "-K", CURL_CFG, "-X", "POST", "--data-binary", "@-"],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+    )
+    if res.returncode != 0:
+        return False
+    try:
+        ack = json.loads(res.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return False
+    return ack.get("ok") is True
+
+raw_state = {}
+if os.path.exists(STATE_FILE):
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            raw_state = json.load(f) or {}
+    except Exception:
+        raw_state = {}
+
+if isinstance(raw_state, dict) and raw_state.get("version") == 2:
+    watermark = raw_state.get("watermark") if isinstance(raw_state.get("watermark"), dict) else {}
+    pending = raw_state.get("pending") if isinstance(raw_state.get("pending"), dict) else None
+else:
+    watermark = raw_state if isinstance(raw_state, dict) else {}
+    pending = None
+
+# Retry persisted unconfirmed batch FIRST using the exact same batch_id and deltas.
+if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
+    if post_batch(pending["batch_id"], pending["users"]):
+        watermark = pending.get("next_watermark") if isinstance(pending.get("next_watermark"), dict) else watermark
+        save_state({"version": 2, "watermark": watermark, "pending": None})
+    sys.exit(0)
+
 try:
     with urllib.request.urlopen(CTRL_URL, timeout=5) as r:
         cur = json.loads(r.read().decode("utf-8"))
@@ -2775,15 +2845,9 @@ except Exception:
     sys.exit(0)
 if not isinstance(cur, list):
     sys.exit(0)
-prev = {}
-if os.path.exists(STATE_FILE):
-    try:
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            prev = json.load(f) or {}
-    except Exception:
-        prev = {}
+
 deltas = []
-next_state = {}
+next_watermark = {}
 for item in cur:
     if not isinstance(item, dict):
         continue
@@ -2795,8 +2859,8 @@ for item in cur:
     since = str(item.get("since", ""))
     bu = max(0, int(item.get("bytes_from_client") or 0))
     bd = max(0, int(item.get("bytes_to_client") or 0))
-    next_state[name] = {"since": since, "u": bu, "d": bd}
-    p = prev.get(name) if isinstance(prev.get(name), dict) else None
+    next_watermark[name] = {"since": since, "u": bu, "d": bd}
+    p = watermark.get(name) if isinstance(watermark.get(name), dict) else None
     if p and p.get("since") == since and bu >= int(p.get("u", 0)) and bd >= int(p.get("d", 0)):
         du = bu - int(p.get("u", 0))
         dd = bd - int(p.get("d", 0))
@@ -2805,29 +2869,20 @@ for item in cur:
         dd = bd
     if du > 0 or dd > 0:
         deltas.append({"user_id": uid, "u": du, "d": dd})
+
 if not deltas:
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(next_state, f)
-    os.replace(tmp, STATE_FILE)
+    save_state({"version": 2, "watermark": next_watermark, "pending": None})
     sys.exit(0)
-payload = json.dumps({"users": deltas})
-res = subprocess.run(
-    ["curl", "-fsS", "--max-time", "15", "-K", CURL_CFG, "-X", "POST", "--data-binary", "@-"],
-    input=payload.encode("utf-8"),
-    capture_output=True,
-)
-if res.returncode != 0:
-    sys.exit(0)
-try:
-    ack = json.loads(res.stdout.decode("utf-8", "replace"))
-except Exception:
-    sys.exit(0)
-if ack.get("ok") is True:
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(next_state, f)
-    os.replace(tmp, STATE_FILE)
+
+batch_id = uuid.uuid4().hex
+# Persist pending batch BEFORE sending so timeout/crash retries the exact same batch_id.
+save_state({
+    "version": 2,
+    "watermark": watermark,
+    "pending": {"batch_id": batch_id, "users": deltas, "next_watermark": next_watermark},
+})
+if post_batch(batch_id, deltas):
+    save_state({"version": 2, "watermark": next_watermark, "pending": None})
 PY_TR
 EOF_TR
 chmod 0700 {$trafficReportBin}
@@ -3246,41 +3301,56 @@ PS;
 
         $kcpItems = [];
         $ymbkItems = [];
+        $seenEffIds = [];
+        $targetNodeIds = array_values(array_unique(array_filter(array_map(
+            fn ($n) => !empty($n->alias_of) ? (int) $n->alias_of : 0,
+            $nodes
+        ))));
+        $targetNodeMap = empty($targetNodeIds)
+            ? []
+            : DB::table('v2_onenew_yamabiko_nodes')->whereIn('id', $targetNodeIds)->get()->keyBy('id')->all();
         foreach ($nodes as $n) {
-            $srv = $serverMap[(int) $n->server_id] ?? null;
+            // Deduplicate runtime client instances by underlying target node ID (aliases share 1 task & meter).
+            $effId = !empty($n->alias_of) ? (int) $n->alias_of : (int) $n->id;
+            if (isset($seenEffIds[$effId])) {
+                continue;
+            }
+            $seenEffIds[$effId] = true;
+            $effNode = (!empty($n->alias_of) && isset($targetNodeMap[$effId])) ? $targetNodeMap[$effId] : $n;
+            $srv = $serverMap[(int) $effNode->server_id] ?? null;
             if (!$srv) {
                 continue;
             }
-            $port = max(1, min(65535, (int) $n->port));
+            $port = max(1, min(65535, (int) $effNode->port));
             $meterInfo = [
-                'vps_host' => self::meterHostForNode($n),
-                'vps_port' => self::meterPortForNode((int) $n->id),
+                'vps_host' => self::meterHostForNode($effNode),
+                'vps_port' => self::meterPortForNode($effId),
                 'username' => 'u' . (int) $user->id,
-                'password' => self::meterPasswordForUser($n, $user),
+                'password' => self::meterPasswordForUser($effNode, $user),
             ];
-            if ((string) $n->channel === 'kcp') {
-                $yaml = self::renderNodeKcpClientYaml($srv, $n);
+            if ((string) $effNode->channel === 'kcp') {
+                $yaml = self::renderNodeKcpClientYaml($srv, $effNode);
                 $kcpItems[] = [
-                    'id' => (int) $n->id,
-                    'name' => (string) $n->name,
+                    'id' => $effId,
+                    'name' => (string) $effNode->name,
                     'port' => $port,
                     'sha256' => hash('sha256', $yaml),
-                    'socks_link' => self::nodeSocksLink($n),
+                    'socks_link' => self::nodeSocksLink($effNode),
                     'yaml' => $yaml,
                     'meter' => $meterInfo,
                 ];
             } else {
-                $eff = self::effectiveNodeServer($srv, $n);
-                $peer = self::buildBoundPeerObject($eff, $user, $n);
+                $eff = self::effectiveNodeServer($srv, $effNode);
+                $peer = self::buildBoundPeerObject($eff, $user, $effNode);
                 $peer->local_socks_port = $port;
-                $peer->local_control_port = 19300 + (((int) $n->id) % 500);
+                $peer->local_control_port = 19300 + ($effId % 500);
                 $toml = self::renderClientToml($eff, $peer);
                 $ymbkItems[] = [
-                    'id' => (int) $n->id,
-                    'name' => (string) $n->name,
+                    'id' => $effId,
+                    'name' => (string) $effNode->name,
                     'port' => $port,
                     'sha256' => hash('sha256', $toml),
-                    'socks_link' => self::nodeSocksLink($n),
+                    'socks_link' => self::nodeSocksLink($effNode),
                     'toml' => $toml,
                     'meter' => $meterInfo,
                 ];
@@ -3335,27 +3405,19 @@ try {
   exit 0
 }
 
-\$nodes = @()
-if (\$resp -and \$resp.nodes) { \$nodes = @(\$resp.nodes) }
-\$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
-\$ymbkNodes = @()
-if (\$resp -and \$resp.yamabiko_nodes) { \$ymbkNodes = @(\$resp.yamabiko_nodes) }
-\$activeYmbkIds = @(\$ymbkNodes | ForEach-Object { [int]\$_.id })
-
-if (\$nodes.Count -gt 0 -and -not (Test-Path \$sharedExe)) {
-  Log-Msg "[1/3] 正在下载 kcp-over-tcp Windows 客户端..."
-  \$zip = Join-Path \$rootDir "kcp.zip"
-  Invoke-WebRequest -Uri \$zipUrl -OutFile \$zip -UseBasicParsing
-  \$tmp = Join-Path \$rootDir "_extract"
-  Remove-Item -Recurse -Force \$tmp -ErrorAction SilentlyContinue
-  Expand-Archive -Path \$zip -DestinationPath \$tmp -Force
-  \$found = Get-ChildItem -Path \$tmp -Recurse -Filter "kcp-over-tcp.exe" | Select-Object -First 1
-  if (-not \$found) { throw "压缩包中未找到 kcp-over-tcp.exe" }
-  Copy-Item \$found.FullName \$sharedExe -Force
-  Remove-Item -Recurse -Force \$tmp, \$zip -ErrorAction SilentlyContinue
+if (-not \$resp -or \$null -eq \$resp.ok -or -not \$resp.ok) {
+  Log-Msg "[WARN] 清单响应无效，保留现有节点任务状态"
+  exit 0
 }
 
-# Remove stale node-* tasks/folders no longer allowed
+\$nodes = @()
+if (\$resp.nodes) { \$nodes = @(\$resp.nodes) }
+\$activeIds = @(\$nodes | ForEach-Object { [int]\$_.id })
+\$ymbkNodes = @()
+if (\$resp.yamabiko_nodes) { \$ymbkNodes = @(\$resp.yamabiko_nodes) }
+\$activeYmbkIds = @(\$ymbkNodes | ForEach-Object { [int]\$_.id })
+
+# Remove stale KCP node-* tasks/folders no longer allowed
 Get-ChildItem -Path \$rootDir -Directory -Filter "node-*" -ErrorAction SilentlyContinue | ForEach-Object {
   if (\$_.Name -match '^node-(\\d+)\$') {
     \$oldId = [int]\$Matches[1]
@@ -3369,9 +3431,38 @@ Get-ChildItem -Path \$rootDir -Directory -Filter "node-*" -ErrorAction SilentlyC
   }
 }
 
+# Remove stale Yamabiko node-* tasks/folders even when the new manifest is legally empty
+if (Test-Path \$ymbkRoot) {
+  Get-ChildItem -Path \$ymbkRoot -Directory -Filter "node-*" -ErrorAction SilentlyContinue | ForEach-Object {
+    if (\$_.Name -match '^node-(\\d+)\$') {
+      \$oldId = [int]\$Matches[1]
+      if (\$activeYmbkIds -notcontains \$oldId) {
+        Log-Msg "[-] 移除已下线/无权限 Yamabiko node-\$oldId..."
+        Unregister-ScheduledTask -TaskName "YamabikoAutoStart_node\$oldId" -Confirm:\$false -ErrorAction SilentlyContinue
+        \$oldDir = \$_.FullName
+        Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$oldDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force \$oldDir -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+
 if (\$nodes.Count -eq 0 -and \$ymbkNodes.Count -eq 0) {
   Log-Msg "[INFO] 当前账号无可用 KCP/Yamabiko 节点 (status=\$(\$resp.status))。"
   exit 0
+}
+
+if (\$nodes.Count -gt 0 -and -not (Test-Path \$sharedExe)) {
+  Log-Msg "[1/3] 正在下载 kcp-over-tcp Windows 客户端..."
+  \$zip = Join-Path \$rootDir "kcp.zip"
+  Invoke-WebRequest -Uri \$zipUrl -OutFile \$zip -UseBasicParsing
+  \$tmp = Join-Path \$rootDir "_extract"
+  Remove-Item -Recurse -Force \$tmp -ErrorAction SilentlyContinue
+  Expand-Archive -Path \$zip -DestinationPath \$tmp -Force
+  \$found = Get-ChildItem -Path \$tmp -Recurse -Filter "kcp-over-tcp.exe" | Select-Object -First 1
+  if (-not \$found) { throw "压缩包中未找到 kcp-over-tcp.exe" }
+  Copy-Item \$found.FullName \$sharedExe -Force
+  Remove-Item -Recurse -Force \$tmp, \$zip -ErrorAction SilentlyContinue
 }
 
 foreach (\$n in \$nodes) {
@@ -3453,21 +3544,6 @@ if (\$ymbkNodes.Count -gt 0) {
       Copy-Item \$yFound.FullName \$ymbkSharedExe -Force
     }
     Remove-Item -Recurse -Force \$yTmp, \$yZip -ErrorAction SilentlyContinue
-  }
-}
-
-if (Test-Path \$ymbkRoot) {
-  Get-ChildItem -Path \$ymbkRoot -Directory -Filter "node-*" -ErrorAction SilentlyContinue | ForEach-Object {
-    if (\$_.Name -match '^node-(\\d+)\$') {
-      \$oldId = [int]\$Matches[1]
-      if (\$activeYmbkIds -notcontains \$oldId) {
-        Log-Msg "[-] 移除已下线/无权限 Yamabiko node-\$oldId..."
-        Unregister-ScheduledTask -TaskName "YamabikoAutoStart_node\$oldId" -Confirm:\$false -ErrorAction SilentlyContinue
-        \$oldDir = \$_.FullName
-        Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like "\$oldDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
-        Remove-Item -Recurse -Force \$oldDir -ErrorAction SilentlyContinue
-      }
-    }
   }
 }
 

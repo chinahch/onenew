@@ -236,6 +236,29 @@ replaceOnce($root . '/app/Http/Requests/Admin/UserUpdate.php',
     "            'device_limit' => 'nullable|integer'",
     "            'device_limit' => 'nullable|integer',\n            'onenew_no_traffic_reset' => 'nullable|boolean'");
 replaceOnce($root . '/app/Http/Controllers/V2/Admin/UserController.php',
+    "        // 处理邀请用户\n"
+    . "        if (\$request->input('invite_user_email') && \$inviteUser = User::byEmail(\$request->input('invite_user_email'))->first()) {\n"
+    . "            \$params['invite_user_id'] = \$inviteUser->id;\n"
+    . "        } else {\n"
+    . "            \$params['invite_user_id'] = null;\n"
+    . "        }",
+    "        // 处理邀请用户（未传字段则保留原值；传空字符串表示明确解绑；无效邮箱返回错误）\n"
+    . "        if (\$request->exists('invite_user_email')) {\n"
+    . "            \$inviteEmail = trim((string) \$request->input('invite_user_email', ''));\n"
+    . "            if (\$inviteEmail === '') {\n"
+    . "                \$params['invite_user_id'] = null;\n"
+    . "            } else {\n"
+    . "                \$inviteUser = User::byEmail(\$inviteEmail)->first();\n"
+    . "                if (!\$inviteUser) {\n"
+    . "                    return \$this->fail([422, '邀请人邮箱不存在']);\n"
+    . "                }\n"
+    . "                if ((int) \$inviteUser->id === (int) \$user->id) {\n"
+    . "                    return \$this->fail([422, '不能将用户自己设为邀请人']);\n"
+    . "                }\n"
+    . "                \$params['invite_user_id'] = \$inviteUser->id;\n"
+    . "            }\n"
+    . "        }");
+replaceOnce($root . '/app/Http/Controllers/V2/Admin/UserController.php',
     "        \$params = HookManager::filter('admin.user.update.params', \$params, \$request, \$user);",
     "        \$params = HookManager::filter('admin.user.update.params', \$params, \$request, \$user);\n"
     . "        if (array_key_exists('onenew_no_traffic_reset', \$params)) {\n"

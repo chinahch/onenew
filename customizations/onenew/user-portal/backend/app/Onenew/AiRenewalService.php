@@ -6,6 +6,7 @@ use App\Models\Plan;
 use App\Models\TrafficResetLog;
 use App\Models\User;
 use App\Services\OrderService;
+use App\Services\PlanService;
 use App\Services\TrafficResetService;
 use App\Utils\Helper;
 use Carbon\Carbon;
@@ -96,7 +97,7 @@ final class AiRenewalService
             : ($imageSha256 !== null ? hash('sha256', 'img:' . $imageSha256) : $storedSha);
 
         $pendingResult = DB::transaction(function () use (
-            $user, $selected, $basePriceCents, $expectedCents, $storedSha, $paymentFingerprint,
+            $user, $plan, $selected, $basePriceCents, $expectedCents, $storedSha, $paymentFingerprint,
             $nowBeijing, $normChannel, $normTxId, $summary, $cleanDiscountCode, $imageSha256
         ) {
             $lockedUser = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
@@ -122,6 +123,8 @@ final class AiRenewalService
 
             $renewalId = (int) DB::table('onenew_ai_renewals')->insertGetId([
                 'user_id' => $lockedUser->id,
+                'plan_id' => (int) $plan->id,
+                'plan_name' => (string) ($plan->name ?? ('套餐 #' . $plan->id)),
                 'trade_no' => null,
                 'image_sha256' => $storedSha,
                 'payment_fingerprint' => $paymentFingerprint,
@@ -129,6 +132,7 @@ final class AiRenewalService
                 'payment_time_at' => $nowBeijing->timestamp,
                 'amount_cents' => $expectedCents,
                 'expected_amount_cents' => $expectedCents,
+                'period_price_cents' => $basePriceCents,
                 'discount_id' => $lockedDiscount['id'] ?? null,
                 'discount_code' => $lockedDiscount['code'] ?? null,
                 'discount_amount_cents' => $lockedDiscount['discount_cents'] ?? null,
@@ -247,8 +251,30 @@ final class AiRenewalService
             }
 
             $lockedUser = User::whereKey((int) $row->user_id)->lockForUpdate()->first();
-            if (!$lockedUser || !$lockedUser->plan) {
-                return ['ok' => false, 'msg' => '用户或关联套餐不存在'];
+            if (!$lockedUser) {
+                return ['ok' => false, 'msg' => '用户不存在'];
+            }
+
+            $snapPlanId = isset($row->plan_id) && $row->plan_id !== null ? (int) $row->plan_id : 0;
+            if ($snapPlanId > 0) {
+                if ((int) $lockedUser->plan_id !== $snapPlanId) {
+                    $snapName = (string) ($row->plan_name ?: ('套餐 #' . $snapPlanId));
+                    $curName = (string) ($lockedUser->plan?->name ?: ('套餐 #' . ($lockedUser->plan_id ?? '无')));
+                    return ['ok' => false, 'msg' => "用户当前套餐已变更（申请时为「{$snapName}」，当前为「{$curName}」），请拒绝后让用户重新提交"];
+                }
+                $plan = Plan::find($snapPlanId);
+                if (!$plan) {
+                    return ['ok' => false, 'msg' => '申请关联的原套餐已不存在，请拒绝后让用户重新提交'];
+                }
+                if (!$plan->renew || $lockedUser->expired_at === null) {
+                    return ['ok' => false, 'msg' => '原套餐当前已不支持续期或用户为永久套餐，请人工处理'];
+                }
+            } else {
+                // Historical pending records created before plan_id snapshot existed.
+                $plan = $lockedUser->plan;
+                if (!$plan) {
+                    return ['ok' => false, 'msg' => '用户或关联套餐不存在'];
+                }
             }
 
             $months = $row->months !== null ? (int) $row->months : null;
@@ -259,7 +285,7 @@ final class AiRenewalService
             $callbackNo = 'ai-manual:' . substr((string) $row->payment_fingerprint, 0, 16);
             $order = $this->applyRenewal(
                 $lockedUser,
-                $lockedUser->plan,
+                $plan,
                 (string) $row->period,
                 $months,
                 (int) $row->amount_cents,
@@ -311,35 +337,50 @@ final class AiRenewalService
             return $this->applyCustomMonthsRenewal($lockedUser, $plan, $customMonths, $amountCents, $callbackNo, $discountCents);
         }
 
-        $pending = Order::where('user_id', $lockedUser->id)->where('status', Order::STATUS_PENDING)->first();
-        if ($pending && !$overrideAmount) {
-            abort_unless(
-                (int) $pending->plan_id === (int) $plan->id
-                    && $pending->period === $period
-                    && (int) $pending->total_amount === $amountCents,
-                409,
-                '已有待支付或金额不一致的订单，请先在套餐续期页面取消后再试'
-            );
-            $order = $pending;
+        if ($overrideAmount) {
+            // External full payment already confirmed by admin: NEVER auto-deduct user balance,
+            // and calculate invite commission against the exact final paid amount.
+            $now = time();
+            $isRenewal = ($lockedUser->expired_at === null || (int) $lockedUser->expired_at > $now)
+                && (int) $lockedUser->plan_id === (int) $plan->id;
+            $order = new Order([
+                'user_id' => $lockedUser->id,
+                'plan_id' => $plan->id,
+                'period' => PlanService::getPeriodKey($period),
+                'trade_no' => Helper::generateOrderNo(),
+                'total_amount' => $amountCents,
+                'balance_amount' => 0,
+                'discount_amount' => $discountCents > 0 ? $discountCents : 0,
+                'status' => Order::STATUS_PENDING,
+                'type' => $isRenewal ? Order::TYPE_RENEWAL : Order::TYPE_NEW_PURCHASE,
+            ]);
+            $orderService = new OrderService($order);
+            $orderService->setInvite($lockedUser);
+            $order->save();
         } else {
-            $hasTg = class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class);
-            if ($hasTg) {
-                \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = true;
-            }
-            try {
-                $orderPlan = clone $plan;
-                $orderPlan->show = true;
-                $order = OrderService::createFromRequest($lockedUser, $orderPlan, $period);
-                if ($overrideAmount) {
-                    $order->total_amount = $amountCents;
-                    if ($discountCents > 0) {
-                        $order->discount_amount = $discountCents;
-                    }
-                    $order->save();
-                }
-            } finally {
+            $pending = Order::where('user_id', $lockedUser->id)->where('status', Order::STATUS_PENDING)->first();
+            if ($pending) {
+                abort_unless(
+                    (int) $pending->plan_id === (int) $plan->id
+                        && $pending->period === $period
+                        && (int) $pending->total_amount === $amountCents,
+                    409,
+                    '已有待支付或金额不一致的订单，请先在套餐续期页面取消后再试'
+                );
+                $order = $pending;
+            } else {
+                $hasTg = class_exists(\App\Onenew\TelegramOps\TelegramOpsService::class);
                 if ($hasTg) {
-                    \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = false;
+                    \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = true;
+                }
+                try {
+                    $orderPlan = clone $plan;
+                    $orderPlan->show = true;
+                    $order = OrderService::createFromRequest($lockedUser, $orderPlan, $period);
+                } finally {
+                    if ($hasTg) {
+                        \App\Onenew\TelegramOps\TelegramOpsService::$suppressOrderCreated = false;
+                    }
                 }
             }
         }

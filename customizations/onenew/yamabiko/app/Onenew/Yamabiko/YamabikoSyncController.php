@@ -431,11 +431,35 @@ class YamabikoSyncController extends Controller
                 'Content-Type' => 'application/json; charset=UTF-8',
             ]);
         }
+        $rawBatchId = trim((string) ($payload['batch_id'] ?? ''));
+        $batchId = ($rawBatchId !== '' && preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $rawBatchId)) ? $rawBatchId : '';
         $updated = 0;
+        $dedup = false;
         $maxChunk = 100 * 1024 * 1024 * 1024; // 100 GB sanity cap per single 60s report
         $nowTs = time();
         $recordAt = now()->startOfDay()->timestamp;
-        DB::transaction(function () use ($items, $maxChunk, $nowTs, $recordAt, &$updated) {
+        DB::transaction(function () use ($id, $batchId, $items, $maxChunk, $nowTs, $recordAt, &$updated, &$dedup) {
+            if ($batchId !== '') {
+                $exists = DB::table('v2_onenew_yamabiko_traffic_batches')
+                    ->where('node_id', $id)
+                    ->where('batch_id', $batchId)
+                    ->exists();
+                if ($exists) {
+                    $dedup = true;
+                    return;
+                }
+                try {
+                    DB::table('v2_onenew_yamabiko_traffic_batches')->insert([
+                        'node_id' => $id,
+                        'batch_id' => $batchId,
+                        'created_at' => $nowTs,
+                    ]);
+                } catch (\Illuminate\Database\QueryException) {
+                    // Unique constraint hit under concurrent retry: treat as already processed.
+                    $dedup = true;
+                    return;
+                }
+            }
             foreach ($items as $item) {
                 if (!is_array($item)) {
                     continue;
@@ -482,7 +506,15 @@ class YamabikoSyncController extends Controller
                 }
             }
         });
-        return response(json_encode(['ok' => true, 'updated' => $updated]), 200, [
+        if ($batchId !== '' && random_int(1, 100) === 1) {
+            try {
+                DB::table('v2_onenew_yamabiko_traffic_batches')
+                    ->where('created_at', '<', $nowTs - 7 * 86400)
+                    ->delete();
+            } catch (\Throwable) {
+            }
+        }
+        return response(json_encode(['ok' => true, 'updated' => $updated, 'dedup' => $dedup]), 200, [
             'Content-Type' => 'application/json; charset=UTF-8',
         ]);
     }
