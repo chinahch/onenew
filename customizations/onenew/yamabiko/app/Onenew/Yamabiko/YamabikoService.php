@@ -1879,7 +1879,18 @@ PS;
                 'override_port' => $lookPort,
             ];
         }
-        array_unshift($rules, ['inbound' => $sniffInbounds, 'action' => 'sniff']);
+        $prefVal = strtolower(trim($ipPrefer));
+        $resolveRules = [];
+        if ($prefVal === 'v4') {
+            $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'ipv4_only'];
+        } elseif ($prefVal === 'v6') {
+            $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'ipv6_only'];
+        }
+        $rules = array_merge(
+            [['inbound' => $sniffInbounds, 'action' => 'sniff']],
+            $resolveRules,
+            $rules
+        );
 
         $cfg = [
             'log' => ['level' => 'warn', 'timestamp' => true],
