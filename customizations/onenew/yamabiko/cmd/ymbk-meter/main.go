@@ -12,12 +12,17 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
+
+const version = "1.1.0"
 
 type UserEntry struct {
 	UserID   int64  `json:"user_id"`
@@ -29,18 +34,39 @@ type UsersFile struct {
 	Users []UserEntry `json:"users"`
 }
 
+type NodeConfig struct {
+	ID             int64  `json:"id"`
+	Listen         string `json:"listen"`
+	Users          string `json:"users"`
+	ReportURL      string `json:"report_url,omitempty"`
+	ReportURLFile  string `json:"report_url_file,omitempty"`
+	ReportInterval int    `json:"report_interval,omitempty"`
+	Upstream       string `json:"upstream,omitempty"`
+	IPPrefer       string `json:"ip_prefer,omitempty"`
+}
+
+type ConfigFile struct {
+	Nodes []NodeConfig `json:"nodes"`
+}
+
 type userCounters struct {
 	up   atomic.Int64
 	down atomic.Int64
 }
 
-type Meter struct {
-	listenAddr   string
+type meterSettings struct {
 	usersFile    string
 	reportURL    string
 	reportEvery  time.Duration
 	upstreamAddr string
 	ipPrefer     string // "", "v4", "v6"
+}
+
+type Meter struct {
+	listenAddr string
+
+	cfgMu sync.RWMutex
+	cfg   meterSettings
 
 	mu    sync.RWMutex
 	users map[string]UserEntry // username -> entry
@@ -51,8 +77,79 @@ type Meter struct {
 	client *http.Client
 }
 
+func normalizeIPPrefer(v string) string {
+	pref := strings.ToLower(strings.TrimSpace(v))
+	if pref != "v4" && pref != "v6" {
+		return ""
+	}
+	return pref
+}
+
+func resolveReportURL(direct, filePath string) string {
+	u := strings.TrimSpace(direct)
+	if u == "" && strings.TrimSpace(filePath) != "" {
+		if raw, err := os.ReadFile(strings.TrimSpace(filePath)); err == nil {
+			u = strings.TrimSpace(string(raw))
+		}
+	}
+	return u
+}
+
+func normalizeNodeConfig(n NodeConfig) (NodeConfig, bool) {
+	n.Listen = strings.TrimSpace(n.Listen)
+	n.Users = strings.TrimSpace(n.Users)
+	n.ReportURL = strings.TrimSpace(n.ReportURL)
+	n.ReportURLFile = strings.TrimSpace(n.ReportURLFile)
+	n.Upstream = strings.TrimSpace(n.Upstream)
+	n.IPPrefer = normalizeIPPrefer(n.IPPrefer)
+	if n.ReportInterval <= 0 {
+		n.ReportInterval = 60
+	}
+	if n.Listen == "" || n.Users == "" {
+		return n, false
+	}
+	return n, true
+}
+
+func settingsFromNodeConfig(n NodeConfig) meterSettings {
+	return meterSettings{
+		usersFile:    n.Users,
+		reportURL:    resolveReportURL(n.ReportURL, n.ReportURLFile),
+		reportEvery:  time.Duration(n.ReportInterval) * time.Second,
+		upstreamAddr: n.Upstream,
+		ipPrefer:     n.IPPrefer,
+	}
+}
+
+func newMeter(listenAddr string, s meterSettings) *Meter {
+	return &Meter{
+		listenAddr: listenAddr,
+		cfg:        s,
+		users:      make(map[string]UserEntry),
+		stats:      make(map[int64]*userCounters),
+		client:     &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+func (m *Meter) getSettings() meterSettings {
+	m.cfgMu.RLock()
+	s := m.cfg
+	m.cfgMu.RUnlock()
+	return s
+}
+
+func (m *Meter) updateSettings(s meterSettings) {
+	m.cfgMu.Lock()
+	m.cfg = s
+	m.cfgMu.Unlock()
+}
+
 func (m *Meter) loadUsers() error {
-	raw, err := os.ReadFile(m.usersFile)
+	usersFile := m.getSettings().usersFile
+	if usersFile == "" {
+		return fmt.Errorf("empty users file")
+	}
+	raw, err := os.ReadFile(usersFile)
 	if err != nil {
 		return err
 	}
@@ -104,7 +201,8 @@ type trafficPayload struct {
 }
 
 func (m *Meter) flushAndReport() {
-	if m.reportURL == "" {
+	reportURL := m.getSettings().reportURL
+	if reportURL == "" {
 		return
 	}
 	m.statsMu.Lock()
@@ -128,7 +226,7 @@ func (m *Meter) flushAndReport() {
 		return
 	}
 
-	req, err := http.NewRequest(http.MethodPost, m.reportURL, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, reportURL, bytes.NewReader(body))
 	if err != nil {
 		m.restore(deltas)
 		return
@@ -160,8 +258,9 @@ func (m *Meter) restore(deltas []trafficDelta) {
 }
 
 func (m *Meter) dialTarget(target string) (net.Conn, error) {
-	if m.upstreamAddr == "" {
-		if m.ipPrefer == "v4" || m.ipPrefer == "v6" {
+	s := m.getSettings()
+	if s.upstreamAddr == "" {
+		if s.ipPrefer == "v4" || s.ipPrefer == "v6" {
 			host, portStr, err := net.SplitHostPort(target)
 			if err == nil && net.ParseIP(host) == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -177,7 +276,7 @@ func (m *Meter) dialTarget(target string) (net.Conn, error) {
 						}
 					}
 					ordered := make([]net.IP, 0, len(v4)+len(v6))
-					if m.ipPrefer == "v4" {
+					if s.ipPrefer == "v4" {
 						ordered = append(ordered, v4...)
 						ordered = append(ordered, v6...)
 					} else {
@@ -202,7 +301,7 @@ func (m *Meter) dialTarget(target string) (net.Conn, error) {
 		return net.DialTimeout("tcp", target, 12*time.Second)
 	}
 	// Dial upstream plain SOCKS5 (e.g. local landing forwarder if any)
-	conn, err := net.DialTimeout("tcp", m.upstreamAddr, 12*time.Second)
+	conn, err := net.DialTimeout("tcp", s.upstreamAddr, 12*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +369,11 @@ func (m *Meter) dialTarget(target string) (net.Conn, error) {
 }
 
 func (m *Meter) handleConn(c net.Conn) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[panic] %s: %v", m.listenAddr, r)
+		}
+	}()
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 
@@ -416,42 +520,301 @@ func (m *Meter) handleConn(c net.Conn) {
 	wg.Wait()
 }
 
+type nodeRunner struct {
+	key    string
+	spec   NodeConfig
+	meter  *Meter
+	ln     net.Listener
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (r *nodeRunner) start(parent context.Context) error {
+	ln, err := net.Listen("tcp", r.spec.Listen)
+	if err != nil {
+		return err
+	}
+	r.ln = ln
+	ctx, cancel := context.WithCancel(parent)
+	r.cancel = cancel
+	r.done = make(chan struct{})
+
+	if err := r.meter.loadUsers(); err != nil {
+		log.Printf("[node %s] initial users load failed", r.key)
+	}
+
+	go func() {
+		defer close(r.done)
+		var loops sync.WaitGroup
+
+		loops.Add(2)
+		go func() {
+			defer loops.Done()
+			t := time.NewTicker(15 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					_ = r.meter.loadUsers()
+				}
+			}
+		}()
+		go func() {
+			defer loops.Done()
+			curInterval := r.meter.getSettings().reportEvery
+			if curInterval <= 0 {
+				curInterval = 60 * time.Second
+			}
+			t := time.NewTicker(curInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					r.meter.flushAndReport()
+					return
+				case <-t.C:
+					r.meter.flushAndReport()
+					nextInterval := r.meter.getSettings().reportEvery
+					if nextInterval > 0 && nextInterval != curInterval {
+						curInterval = nextInterval
+						t.Reset(curInterval)
+					}
+				}
+			}
+		}()
+
+		log.Printf("[node %s] listening on %s", r.key, r.ln.Addr().String())
+		for {
+			conn, err := r.ln.Accept()
+			if err != nil {
+				if ctx.Err() != nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			go r.meter.handleConn(conn)
+		}
+		loops.Wait()
+	}()
+	return nil
+}
+
+func (r *nodeRunner) stop() {
+	if r.cancel != nil {
+		r.cancel()
+	}
+	if r.ln != nil {
+		_ = r.ln.Close()
+	}
+	if r.done != nil {
+		<-r.done
+	}
+}
+
+func nodeKey(n NodeConfig) string {
+	if n.ID > 0 {
+		return strconv.FormatInt(n.ID, 10)
+	}
+	return n.Listen
+}
+
+type Manager struct {
+	configFile string
+	rootCtx    context.Context
+
+	mu      sync.Mutex
+	runners map[string]*nodeRunner
+}
+
+func newManager(ctx context.Context, configFile string) *Manager {
+	return &Manager{
+		configFile: configFile,
+		rootCtx:    ctx,
+		runners:    make(map[string]*nodeRunner),
+	}
+}
+
+func (mg *Manager) loadConfig() (map[string]NodeConfig, error) {
+	raw, err := os.ReadFile(mg.configFile)
+	if err != nil {
+		return nil, err
+	}
+	var cf ConfigFile
+	if err := json.Unmarshal(raw, &cf); err != nil {
+		return nil, err
+	}
+	desired := make(map[string]NodeConfig, len(cf.Nodes))
+	usedListen := make(map[string]string, len(cf.Nodes))
+	for _, rawNode := range cf.Nodes {
+		n, ok := normalizeNodeConfig(rawNode)
+		if !ok {
+			log.Printf("[config] skip invalid node entry id=%d listen=%q", rawNode.ID, rawNode.Listen)
+			continue
+		}
+		k := nodeKey(n)
+		if _, dup := desired[k]; dup {
+			log.Printf("[config] skip duplicate node key=%s", k)
+			continue
+		}
+		if prevKey, dup := usedListen[n.Listen]; dup {
+			log.Printf("[config] skip node %s: duplicate listen %s (already used by %s)", k, n.Listen, prevKey)
+			continue
+		}
+		usedListen[n.Listen] = k
+		desired[k] = n
+	}
+	return desired, nil
+}
+
+func (mg *Manager) reconcile() error {
+	desired, err := mg.loadConfig()
+	if err != nil {
+		return err
+	}
+
+	mg.mu.Lock()
+	defer mg.mu.Unlock()
+
+	// Remove deleted nodes first so freed listen addresses can be reused immediately.
+	for k, r := range mg.runners {
+		if _, keep := desired[k]; !keep {
+			log.Printf("[node %s] stopping removed listener %s", k, r.spec.Listen)
+			r.stop()
+			delete(mg.runners, k)
+		}
+	}
+
+	// Add new nodes and update changed nodes.
+	for k, spec := range desired {
+		existing, ok := mg.runners[k]
+		if !ok {
+			nr := &nodeRunner{
+				key:   k,
+				spec:  spec,
+				meter: newMeter(spec.Listen, settingsFromNodeConfig(spec)),
+			}
+			if err := nr.start(mg.rootCtx); err != nil {
+				log.Printf("[node %s] listen %s failed (will retry): %v", k, spec.Listen, err)
+				continue
+			}
+			mg.runners[k] = nr
+			continue
+		}
+		if reflect.DeepEqual(existing.spec, spec) {
+			continue
+		}
+		if existing.spec.Listen == spec.Listen {
+			oldUsers := existing.spec.Users
+			existing.spec = spec
+			existing.meter.updateSettings(settingsFromNodeConfig(spec))
+			if oldUsers != spec.Users {
+				_ = existing.meter.loadUsers()
+			}
+			log.Printf("[node %s] updated in-place on %s", k, spec.Listen)
+			continue
+		}
+		// Listen address changed: bind new listener first, then stop old.
+		nr := &nodeRunner{
+			key:   k,
+			spec:  spec,
+			meter: newMeter(spec.Listen, settingsFromNodeConfig(spec)),
+		}
+		if err := nr.start(mg.rootCtx); err != nil {
+			log.Printf("[node %s] rebind %s failed (keeping %s): %v", k, spec.Listen, existing.spec.Listen, err)
+			continue
+		}
+		log.Printf("[node %s] rebound from %s to %s", k, existing.spec.Listen, spec.Listen)
+		existing.stop()
+		mg.runners[k] = nr
+	}
+	return nil
+}
+
+func (mg *Manager) stopAll() {
+	mg.mu.Lock()
+	defer mg.mu.Unlock()
+	var wg sync.WaitGroup
+	for k, r := range mg.runners {
+		wg.Add(1)
+		go func(runner *nodeRunner) {
+			defer wg.Done()
+			runner.stop()
+		}(r)
+		delete(mg.runners, k)
+	}
+	wg.Wait()
+}
+
 func main() {
-	listen := flag.String("listen", "127.0.0.1:18001", "local SOCKS5 listen address")
-	usersFile := flag.String("users", "/etc/ymbk-meter/users.json", "users JSON file")
+	configFile := flag.String("config", "", "multi-node JSON config file (single-process mode with hot reload)")
+	listen := flag.String("listen", "127.0.0.1:18001", "local SOCKS5 listen address (single-node mode)")
+	usersFile := flag.String("users", "/etc/ymbk-meter/users.json", "users JSON file (single-node mode)")
 	reportURL := flag.String("report-url", "", "panel POST endpoint for traffic delta reporting")
 	reportURLFile := flag.String("report-url-file", "", "file containing POST endpoint for traffic delta reporting")
 	reportSec := flag.Int("report-interval", 60, "traffic report interval in seconds")
 	upstream := flag.String("upstream", "", "optional upstream plain SOCKS5 address")
 	ipPrefer := flag.String("ip-prefer", "", "outbound IP preference: v4, v6, or empty for default")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
-	pref := strings.ToLower(strings.TrimSpace(*ipPrefer))
-	if pref != "v4" && pref != "v6" {
-		pref = ""
+	if *showVersion {
+		fmt.Printf("ymbk-meter %s\n", version)
+		return
 	}
 
-	resolvedReportURL := strings.TrimSpace(*reportURL)
-	if resolvedReportURL == "" && strings.TrimSpace(*reportURLFile) != "" {
-		if raw, err := os.ReadFile(strings.TrimSpace(*reportURLFile)); err == nil {
-			resolvedReportURL = strings.TrimSpace(string(raw))
+	if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		mg := newManager(ctx, cfgPath)
+		if err := mg.reconcile(); err != nil {
+			log.Printf("[config] initial load failed (will retry): %v", err)
+		}
+
+		sigCh := make(chan os.Signal, 2)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+
+		log.Printf("ymbk-meter %s running in multi-node mode (%s)", version, cfgPath)
+		for {
+			select {
+			case <-t.C:
+				if err := mg.reconcile(); err != nil {
+					log.Printf("[config] reload failed (keeping active listeners): %v", err)
+				}
+			case sig := <-sigCh:
+				if sig == syscall.SIGHUP {
+					log.Printf("[config] SIGHUP received, reloading")
+					if err := mg.reconcile(); err != nil {
+						log.Printf("[config] reload failed: %v", err)
+					}
+					continue
+				}
+				log.Printf("shutting down (%v)", sig)
+				cancel()
+				mg.stopAll()
+				return
+			}
 		}
 	}
+
+	pref := normalizeIPPrefer(*ipPrefer)
+	resolvedReportURL := resolveReportURL(*reportURL, *reportURLFile)
 	if resolvedReportURL == "" {
 		resolvedReportURL = strings.TrimSpace(os.Getenv("YMBK_REPORT_URL"))
 	}
 
-	m := &Meter{
-		listenAddr:   *listen,
+	m := newMeter(*listen, meterSettings{
 		usersFile:    *usersFile,
 		reportURL:    resolvedReportURL,
 		reportEvery:  time.Duration(*reportSec) * time.Second,
 		upstreamAddr: *upstream,
 		ipPrefer:     pref,
-		users:        make(map[string]UserEntry),
-		stats:        make(map[int64]*userCounters),
-		client:       &http.Client{Timeout: 15 * time.Second},
-	}
+	})
 
 	if err := m.loadUsers(); err != nil {
 		log.Printf("[users] initial load failed")
@@ -468,7 +831,7 @@ func main() {
 
 	// Periodic traffic delta report
 	go func() {
-		t := time.NewTicker(m.reportEvery)
+		t := time.NewTicker(m.getSettings().reportEvery)
 		defer t.Stop()
 		for range t.C {
 			m.flushAndReport()

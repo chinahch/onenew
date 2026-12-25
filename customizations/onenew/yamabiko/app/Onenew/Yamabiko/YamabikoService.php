@@ -13,8 +13,8 @@ final class YamabikoService
     public const DEFAULT_KCP_LINUX_ARM64_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-linux-arm64.tar.gz';
     public const DEFAULT_KCP_WINDOWS_ZIP_URL = 'https://github.com/filefox/kcp-over-tcp/releases/download/v1.6.3/kcp-over-tcp-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.0/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.0/ymbk-meter-linux-arm64';
     public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
     public const DEFAULT_LOOK_NAME = 'www.bing.com';
     public const LOOK_SITE_PRESETS = [
@@ -88,26 +88,42 @@ final class YamabikoService
         $nid = (int) $node->id;
         $meterHost = self::meterHostForNode($node);
         $meterPort = self::meterPortForNode($nid);
-        $meterUnit = "ymbk-meter-node-{$nid}.service";
-        $rcMeterUnit = "ymbk-meter-node-{$nid}";
+        $legacyUnit = "ymbk-meter-node-{$nid}.service";
+        $legacyRcUnit = "ymbk-meter-node-{$nid}";
         $usersPath = "/etc/ymbk-meter/node-{$nid}-users.json";
         $reportFile = "/etc/ymbk-meter/node-{$nid}.report";
         $curlCfgPath = "/etc/ymbk-meter/node-{$nid}.curl";
+        $nodeCfgPath = "/etc/ymbk-meter/nodes.d/node-{$nid}.json";
         $usersUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/meter-users.json";
         $reportUrl = rtrim($panelUrl, '/') . "/api/onenew/yamabiko/node/{$nid}/traffic?token=" . rawurlencode((string) $server->sync_token);
         $syncToken = (string) $server->sync_token;
-        $upstreamArg = $upstreamPort > 0 ? " -upstream 127.0.0.1:{$upstreamPort}" : '';
         $prefVal = strtolower(trim((string) ($node->ip_prefer ?? '')));
-        $ipPreferArg = ($prefVal === 'v4' || $prefVal === 'v6') ? " -ip-prefer {$prefVal}" : '';
+        $ipPreferVal = ($prefVal === 'v4' || $prefVal === 'v6') ? $prefVal : '';
         $amd64Url = self::DEFAULT_METER_AMD64_URL;
         $arm64Url = self::DEFAULT_METER_ARM64_URL;
+        $nodeCfg = [
+            'id' => $nid,
+            'listen' => "{$meterHost}:{$meterPort}",
+            'users' => $usersPath,
+            'report_interval' => 60,
+        ];
+        if ($enableReport) {
+            $nodeCfg['report_url_file'] = $reportFile;
+        }
+        if ($upstreamPort > 0) {
+            $nodeCfg['upstream'] = "127.0.0.1:{$upstreamPort}";
+        }
+        if ($ipPreferVal !== '') {
+            $nodeCfg['ip_prefer'] = $ipPreferVal;
+        }
+        $nodeCfgJson = json_encode($nodeCfg, JSON_UNESCAPED_SLASHES);
         $reportSetup = $enableReport
-            ? "  cat > {$reportFile} <<'EOF_MRF'\n{$reportUrl}\nEOF_MRF\n  chmod 0600 {$reportFile}\n  if /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'report-url-file'; then\n    METER_REPORT_ARG='-report-url-file {$reportFile}'\n  else\n    METER_REPORT_ARG='-report-url \"{$reportUrl}\"'\n  fi"
-            : "  rm -f {$reportFile}\n  METER_REPORT_ARG=''";
+            ? "  cat > {$reportFile} <<'EOF_MRF'\n{$reportUrl}\nEOF_MRF\n  chmod 0600 {$reportFile}"
+            : "  rm -f {$reportFile}";
 
         return <<<MBLK
-if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q 'ip-prefer'; then
-  echo "[meter] Downloading ymbk-meter..."
+if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q -- '-config'; then
+  echo "[meter] Downloading ymbk-meter v1.1.0..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
     x86_64|amd64) M_URL="{$amd64Url}" ;;
@@ -115,38 +131,146 @@ if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | g
     *) echo "[meter] WARN: unsupported arch \$M_ARCH" >&2; M_URL="" ;;
   esac
   if [ -n "\$M_URL" ]; then
-    curl -fsSL "\$M_URL" -o /usr/local/bin/ymbk-meter.tmp && chmod 0755 /usr/local/bin/ymbk-meter.tmp && mv /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
+    curl -fsSL "\$M_URL" -o /usr/local/bin/ymbk-meter.tmp && [ -s /usr/local/bin/ymbk-meter.tmp ] && chmod 0755 /usr/local/bin/ymbk-meter.tmp && mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
   fi
 fi
 if [ -x /usr/local/bin/ymbk-meter ]; then
-  mkdir -p /etc/ymbk-meter
-  chmod 700 /etc/ymbk-meter
-  cat > {$curlCfgPath} <<'EOF_MC'
+  mkdir -p /etc/ymbk-meter /etc/ymbk-meter/nodes.d
+  chmod 700 /etc/ymbk-meter /etc/ymbk-meter/nodes.d
+  cat > {$curlCfgPath}.tmp <<'EOF_MC'
 url = "{$usersUrl}"
 header = "Authorization: Bearer {$syncToken}"
 EOF_MC
-  chmod 0600 {$curlCfgPath}
+  chmod 0600 {$curlCfgPath}.tmp && mv -f {$curlCfgPath}.tmp {$curlCfgPath}
 {$reportSetup}
-  curl -fsSL --max-time 20 -K {$curlCfgPath} -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath} || true
+  curl -fsSL --max-time 20 -K {$curlCfgPath} -o {$usersPath}.tmp && mv -f {$usersPath}.tmp {$usersPath} || true
   chmod 0600 {$usersPath} 2>/dev/null || true
-  cat > /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh <<'EOF_MU'
+  cat > {$nodeCfgPath}.tmp <<'EOF_MN'
+{$nodeCfgJson}
+EOF_MN
+  chmod 0600 {$nodeCfgPath}.tmp && mv -f {$nodeCfgPath}.tmp {$nodeCfgPath}
+
+  # Remove legacy per-node ymbk-meter service/timer before registering on the shared process
+  if [ "\$INIT_SYS" = "systemd" ]; then
+    systemctl disable --now {$legacyUnit} ymbk-meter-node-{$nid}-sync.timer ymbk-meter-node-{$nid}-sync.service 2>/dev/null || true
+    rm -f /etc/systemd/system/{$legacyUnit} /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service
+  else
+    rc-service {$legacyRcUnit} stop 2>/dev/null || true
+    rc-update del {$legacyRcUnit} default 2>/dev/null || true
+    rm -f /etc/init.d/{$legacyRcUnit}
+    (crontab -l 2>/dev/null | grep -v "ymbk-meter-node-{$nid}-sync.sh" || true) | crontab - 2>/dev/null || true
+  fi
+  rm -f /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
+
+  # Shared users sync script (1 timer/cron per server for all nodes)
+  TMP_MSYNC=\$(mktemp)
+  cat > "\$TMP_MSYNC" <<'EOF_MSYNC'
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-curl -fsSL --max-time 15 -K {$curlCfgPath} -o {$usersPath}.tmp && mv {$usersPath}.tmp {$usersPath}
-EOF_MU
-  chmod 0700 /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/ymbk-meter-sync.lock
+  flock -n 9 || exit 0
+fi
+for CFG in /etc/ymbk-meter/node-*.curl; do
+  [ -f "\$CFG" ] || continue
+  BASE=\$(basename "\$CFG" .curl)
+  OUT="/etc/ymbk-meter/\${BASE}-users.json"
+  if curl -fsSL --max-time 15 -K "\$CFG" -o "\${OUT}.tmp"; then
+    chmod 0600 "\${OUT}.tmp"
+    mv -f "\${OUT}.tmp" "\$OUT"
+  else
+    rm -f "\${OUT}.tmp"
+  fi
+done
+EOF_MSYNC
+  chmod 0700 "\$TMP_MSYNC"
+  if [ ! -f /usr/local/bin/ymbk-meter-sync.sh ] || ! cmp -s "\$TMP_MSYNC" /usr/local/bin/ymbk-meter-sync.sh; then
+    mv -f "\$TMP_MSYNC" /usr/local/bin/ymbk-meter-sync.sh
+  else
+    rm -f "\$TMP_MSYNC"
+  fi
+
+  # Shared config builder & hot-reload helper (POSIX sh, no python/jq needed)
+  TMP_MRB=\$(mktemp)
+  cat > "\$TMP_MRB" <<'EOF_MRB'
+#!/usr/bin/env sh
+set -eu
+umask 077
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/ymbk-meter-config.lock
+  flock -x 9
+fi
+DIR="/etc/ymbk-meter"
+NODES_DIR="\$DIR/nodes.d"
+CFG="\$DIR/config.json"
+mkdir -p "\$NODES_DIR"
+COUNT=0
+{
+  printf '{"nodes":[\n'
+  SEP=""
+  for F in "\$NODES_DIR"/node-*.json; do
+    [ -f "\$F" ] || continue
+    printf '%s' "\$SEP"
+    cat "\$F"
+    printf '\n'
+    SEP=","
+    COUNT=\$((COUNT + 1))
+  done
+  printf ']}\n'
+} > "\$CFG.tmp"
+chmod 0600 "\$CFG.tmp"
+mv -f "\$CFG.tmp" "\$CFG"
+
+if [ "\$COUNT" -eq 0 ]; then
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl disable --now ymbk-meter.service ymbk-meter-sync.timer ymbk-meter-sync.service 2>/dev/null || true
+  elif command -v rc-service >/dev/null 2>&1 && [ -d /etc/init.d ]; then
+    rc-service ymbk-meter stop 2>/dev/null || true
+    rc-update del ymbk-meter default 2>/dev/null || true
+  fi
+  exit 0
+fi
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if [ -f /etc/systemd/system/ymbk-meter.service ]; then
+    if systemctl is-active --quiet ymbk-meter.service; then
+      systemctl reload ymbk-meter.service 2>/dev/null || systemctl kill -s HUP ymbk-meter.service 2>/dev/null || true
+    else
+      systemctl enable --now ymbk-meter.service 2>/dev/null || true
+    fi
+  fi
+elif command -v rc-service >/dev/null 2>&1 && [ -d /etc/init.d ]; then
+  if [ -f /etc/init.d/ymbk-meter ]; then
+    if [ -f /run/ymbk-meter.pid ] && kill -0 "\$(cat /run/ymbk-meter.pid 2>/dev/null)" 2>/dev/null; then
+      kill -HUP "\$(cat /run/ymbk-meter.pid)" 2>/dev/null || true
+    else
+      rc-service ymbk-meter restart 2>/dev/null || true
+    fi
+  fi
+fi
+EOF_MRB
+  chmod 0700 "\$TMP_MRB"
+  if [ ! -f /usr/local/bin/ymbk-meter-rebuild-config.sh ] || ! cmp -s "\$TMP_MRB" /usr/local/bin/ymbk-meter-rebuild-config.sh; then
+    mv -f "\$TMP_MRB" /usr/local/bin/ymbk-meter-rebuild-config.sh
+  else
+    rm -f "\$TMP_MRB"
+  fi
+
   if [ "\$INIT_SYS" = "systemd" ]; then
-    cat > /etc/systemd/system/{$meterUnit} <<EOF_MS
+    M_UNIT_CHANGED=0
+    TMP_MS=\$(mktemp)
+    cat > "\$TMP_MS" <<'EOF_MS'
 [Unit]
-Description=Local Proxy Service ({$meterHost}:{$meterPort})
+Description=Local Proxy Service (shared)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 UMask=0077
-ExecStart=/usr/local/bin/ymbk-meter -listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}{$ipPreferArg}
+ExecStart=/usr/local/bin/ymbk-meter -config /etc/ymbk-meter/config.json
+ExecReload=/bin/kill -HUP \$MAINPID
 StandardOutput=null
 StandardError=null
 Restart=always
@@ -155,13 +279,16 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF_MS
-    chmod 0600 /etc/systemd/system/{$meterUnit}
-    systemctl daemon-reload
-    systemctl enable --now {$meterUnit}
-    systemctl restart {$meterUnit}
-    cat > /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer <<'EOF_MT'
+    if [ ! -f /etc/systemd/system/ymbk-meter.service ] || ! cmp -s "\$TMP_MS" /etc/systemd/system/ymbk-meter.service; then
+      install -m 0600 "\$TMP_MS" /etc/systemd/system/ymbk-meter.service
+      M_UNIT_CHANGED=1
+    fi
+    rm -f "\$TMP_MS"
+
+    TMP_MT=\$(mktemp)
+    cat > "\$TMP_MT" <<'EOF_MT'
 [Unit]
-Description=Local Service Timer
+Description=Local Service Timer (shared)
 
 [Timer]
 OnBootSec=30s
@@ -170,38 +297,61 @@ OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 EOF_MT
-    cat > /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service <<'EOF_MTS'
+    if [ ! -f /etc/systemd/system/ymbk-meter-sync.timer ] || ! cmp -s "\$TMP_MT" /etc/systemd/system/ymbk-meter-sync.timer; then
+      install -m 0600 "\$TMP_MT" /etc/systemd/system/ymbk-meter-sync.timer
+      M_UNIT_CHANGED=1
+    fi
+    rm -f "\$TMP_MT"
+
+    TMP_MTS=\$(mktemp)
+    cat > "\$TMP_MTS" <<'EOF_MTS'
 [Unit]
-Description=Local Service Task
+Description=Local Service Task (shared)
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
+ExecStart=/usr/local/bin/ymbk-meter-sync.sh
 StandardOutput=null
 StandardError=null
 EOF_MTS
-    systemctl daemon-reload
-    systemctl enable --now ymbk-meter-node-{$nid}-sync.timer
+    if [ ! -f /etc/systemd/system/ymbk-meter-sync.service ] || ! cmp -s "\$TMP_MTS" /etc/systemd/system/ymbk-meter-sync.service; then
+      install -m 0600 "\$TMP_MTS" /etc/systemd/system/ymbk-meter-sync.service
+      M_UNIT_CHANGED=1
+    fi
+    rm -f "\$TMP_MTS"
+
+    if [ "\$M_UNIT_CHANGED" = "1" ]; then
+      systemctl daemon-reload
+    fi
+    /usr/local/bin/ymbk-meter-rebuild-config.sh
+    if [ "\$M_UNIT_CHANGED" = "1" ] && systemctl is-active --quiet ymbk-meter.service; then
+      systemctl restart ymbk-meter.service
+    fi
+    systemctl enable --now ymbk-meter.service >/dev/null 2>&1 || true
+    systemctl enable --now ymbk-meter-sync.timer >/dev/null 2>&1 || true
   else
-    cat > /etc/init.d/{$rcMeterUnit} <<EOF_MR
+    TMP_MR=\$(mktemp)
+    cat > "\$TMP_MR" <<'EOF_MR'
 #!/sbin/openrc-run
-name="{$rcMeterUnit}"
-description="Local Proxy Service ({$meterHost}:{$meterPort})"
+name="ymbk-meter"
+description="Local Proxy Service (shared)"
 command="/usr/local/bin/ymbk-meter"
-command_args='-listen {$meterHost}:{$meterPort} -users {$usersPath} \${METER_REPORT_ARG} -report-interval 60{$upstreamArg}{$ipPreferArg}'
+command_args="-config /etc/ymbk-meter/config.json"
 command_background="yes"
-pidfile="/run/\\\${RC_SVCNAME}.pid"
+pidfile="/run/\${RC_SVCNAME}.pid"
 output_log="/dev/null"
 error_log="/dev/null"
 depend() { need net; }
 EOF_MR
-    chmod 0700 /etc/init.d/{$rcMeterUnit}
-    rc-update add {$rcMeterUnit} default >/dev/null 2>&1 || true
-    sleep 2
-    rc-service {$rcMeterUnit} restart
-    (crontab -l 2>/dev/null | grep -v "ymbk-meter-node-{$nid}-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh >/dev/null 2>&1") | crontab -
+    if [ ! -f /etc/init.d/ymbk-meter ] || ! cmp -s "\$TMP_MR" /etc/init.d/ymbk-meter; then
+      install -m 0700 "\$TMP_MR" /etc/init.d/ymbk-meter
+    fi
+    rm -f "\$TMP_MR"
+    rc-update add ymbk-meter default >/dev/null 2>&1 || true
+    /usr/local/bin/ymbk-meter-rebuild-config.sh
+    (crontab -l 2>/dev/null | grep -v "ymbk-meter-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-sync.sh >/dev/null 2>&1") | crontab -
   fi
-  echo "[meter] {$rcMeterUnit} active on {$meterHost}:{$meterPort}."
+  echo "[meter] shared ymbk-meter registered node {$nid} on {$meterHost}:{$meterPort}."
 fi
 MBLK;
     }
@@ -1661,7 +1811,7 @@ PS;
         }
         $nftTable = "tsubasa_landing_node_{$nid}";
         return [
-            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service tsubasa-node-{$nid}-peers-sync.timer tsubasa-node-{$nid}-peers-sync.service tsubasa-node-{$nid}-traffic-report.timer tsubasa-node-{$nid}-traffic-report.service ymbk-meter-node-{$nid}.service ymbk-meter-node-{$nid}-sync.timer ymbk-meter-node-{$nid}-sync.service 2>/dev/null || true; rc-service tsubasa-node-{$nid} stop 2>/dev/null || true; rc-service tsubasa-landing-node-{$nid} stop 2>/dev/null || true; rc-service ymbk-meter-node-{$nid} stop 2>/dev/null || true; rc-update del tsubasa-node-{$nid} default 2>/dev/null || true; rc-update del tsubasa-landing-node-{$nid} default 2>/dev/null || true; rc-update del ymbk-meter-node-{$nid} default 2>/dev/null || true; (crontab -l 2>/dev/null | grep -vE '({$syncUnit}\\.sh|tsubasa-node-{$nid}-peers-sync\\.sh|tsubasa-node-{$nid}-traffic-report\\.sh|ymbk-meter-node-{$nid}-sync\\.sh)' || true) | crontab - 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.timer /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.service /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.timer /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.service /etc/systemd/system/ymbk-meter-node-{$nid}.service /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service /etc/init.d/tsubasa-node-{$nid} /etc/init.d/tsubasa-landing-node-{$nid} /etc/init.d/ymbk-meter-node-{$nid} /usr/local/bin/{$syncUnit}.sh /usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh /usr/local/bin/tsubasa-node-{$nid}-traffic-report.sh /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256 /etc/tsubasa/node-{$nid}.curl /etc/tsubasa/peers-node-{$nid}.toml /etc/tsubasa/traffic-node-{$nid}.curl /etc/tsubasa/traffic-state-node-{$nid}.json /etc/ymbk-meter/node-{$nid}-users.json /etc/ymbk-meter/node-{$nid}.curl /etc/ymbk-meter/node-{$nid}.report; command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true; echo \"tsubasa-node-{$nid} uninstalled.\"",
+            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service tsubasa-node-{$nid}-peers-sync.timer tsubasa-node-{$nid}-peers-sync.service tsubasa-node-{$nid}-traffic-report.timer tsubasa-node-{$nid}-traffic-report.service ymbk-meter-node-{$nid}.service ymbk-meter-node-{$nid}-sync.timer ymbk-meter-node-{$nid}-sync.service 2>/dev/null || true; rc-service tsubasa-node-{$nid} stop 2>/dev/null || true; rc-service tsubasa-landing-node-{$nid} stop 2>/dev/null || true; rc-service ymbk-meter-node-{$nid} stop 2>/dev/null || true; rc-update del tsubasa-node-{$nid} default 2>/dev/null || true; rc-update del tsubasa-landing-node-{$nid} default 2>/dev/null || true; rc-update del ymbk-meter-node-{$nid} default 2>/dev/null || true; (crontab -l 2>/dev/null | grep -vE '({$syncUnit}\\.sh|tsubasa-node-{$nid}-peers-sync\\.sh|tsubasa-node-{$nid}-traffic-report\\.sh|ymbk-meter-node-{$nid}-sync\\.sh)' || true) | crontab - 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.timer /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.service /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.timer /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.service /etc/systemd/system/ymbk-meter-node-{$nid}.service /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service /etc/init.d/tsubasa-node-{$nid} /etc/init.d/tsubasa-landing-node-{$nid} /etc/init.d/ymbk-meter-node-{$nid} /usr/local/bin/{$syncUnit}.sh /usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh /usr/local/bin/tsubasa-node-{$nid}-traffic-report.sh /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256 /etc/tsubasa/node-{$nid}.curl /etc/tsubasa/peers-node-{$nid}.toml /etc/tsubasa/traffic-node-{$nid}.curl /etc/tsubasa/traffic-state-node-{$nid}.json /etc/ymbk-meter/node-{$nid}-users.json /etc/ymbk-meter/node-{$nid}.curl /etc/ymbk-meter/node-{$nid}.report /etc/ymbk-meter/nodes.d/node-{$nid}.json; [ -x /usr/local/bin/ymbk-meter-rebuild-config.sh ] && /usr/local/bin/ymbk-meter-rebuild-config.sh || true; command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true; echo \"tsubasa-node-{$nid} uninstalled.\"",
             'windows' => "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\Yamabiko\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\Yamabiko\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"Yamabiko node-{$nid} uninstalled.\"",
         ];
     }
@@ -2186,7 +2336,7 @@ HCBLK;
 
         return <<<'EOF_W'
 #!/usr/bin/env bash
-# ymbk-server-sync-v3
+# ymbk-server-sync-v4
 set -euo pipefail
 umask 077
 if command -v flock >/dev/null 2>&1; then
@@ -2258,7 +2408,8 @@ if [ -f "$STATE_FILE" ]; then
       else
         (crontab -l 2>/dev/null | grep -v "tsubasa-node-${ONID}-peers-sync.sh" | grep -v "tsubasa-node-${ONID}-traffic-report.sh" || true) | crontab - 2>/dev/null || true
       fi
-      rm -f "/usr/local/bin/tsubasa-node-${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-${ONID}-traffic-report.sh" "/etc/tsubasa/node-${ONID}.curl" "/etc/tsubasa/traffic-node-${ONID}.curl" "/etc/tsubasa/traffic-state-node-${ONID}.json" "/etc/tsubasa/peers-node-${ONID}.toml" "$DIR/node-${ONID}.sha256" "/etc/kcp-over-tcp/node-${ONID}.yaml" "/etc/tsubasa/landing-node-${ONID}.json" "/etc/ymbk-meter/node-${ONID}-users.json" "/etc/ymbk-meter/node-${ONID}.curl" "/etc/ymbk-meter/node-${ONID}.report"
+      rm -f "/usr/local/bin/tsubasa-node-${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-${ONID}-traffic-report.sh" "/etc/tsubasa/node-${ONID}.curl" "/etc/tsubasa/traffic-node-${ONID}.curl" "/etc/tsubasa/traffic-state-node-${ONID}.json" "/etc/tsubasa/peers-node-${ONID}.toml" "$DIR/node-${ONID}.sha256" "/etc/kcp-over-tcp/node-${ONID}.yaml" "/etc/tsubasa/landing-node-${ONID}.json" "/etc/ymbk-meter/node-${ONID}-users.json" "/etc/ymbk-meter/node-${ONID}.curl" "/etc/ymbk-meter/node-${ONID}.report" "/etc/ymbk-meter/nodes.d/node-${ONID}.json"
+      [ -x /usr/local/bin/ymbk-meter-rebuild-config.sh ] && /usr/local/bin/ymbk-meter-rebuild-config.sh || true
       nft delete table inet "kcp_landing_node_${ONID}" 2>/dev/null || true
       nft delete table inet "tsubasa_landing_node_${ONID}" 2>/dev/null || true
       command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
@@ -2398,7 +2549,7 @@ BASH;
             self::renderMasterSyncWorkerBody($server, $panelUrl)
         );
         $vpsSyncBlock = <<<SBLK
-if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v3" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
+if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v4" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
   TMP_MSU=\$(mktemp)
   cat > "\$TMP_MSU" <<'EOF_MSU'
 {$masterWorkerBody}
@@ -2406,7 +2557,7 @@ EOF_MSU
   if bash -n "\$TMP_MSU" 2>/dev/null; then
     chmod 0700 "\$TMP_MSU"
     mv -f "\$TMP_MSU" /usr/local/bin/ymbk-server-{$sid}-sync.sh
-    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v3: flock + atomic hash + fail log)"
+    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v4: shared ymbk-meter cleanup)"
   else
     rm -f "\$TMP_MSU"
   fi
