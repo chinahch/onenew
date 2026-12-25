@@ -158,6 +158,17 @@ function downloadText(filename, content) {
   URL.revokeObjectURL(url);
 }
 
+const DEFAULT_LOOK_NAME = 'www.bing.com';
+const DEFAULT_LOOK_SITE = `${DEFAULT_LOOK_NAME}:443`;
+const LOOK_SITE_PRESETS = [
+  'www.bing.com',
+  'www.intel.com',
+  'www.dell.com',
+  'www.mozilla.org',
+  'cdn.jsdelivr.net',
+  'www.figma.com',
+];
+
 const emptyServer = () => ({
   id: null,
   name: '',
@@ -166,8 +177,8 @@ const emptyServer = () => ({
   udp_port_end: 15331,
   tcp_listen_port: 443,
   look_mode: 'quic',
-  look_site: 'www.cloudflare.com:443',
-  look_name: 'www.cloudflare.com',
+  look_site: DEFAULT_LOOK_SITE,
+  look_name: DEFAULT_LOOK_NAME,
   tun_addr: '10.9.0.1/24',
   hop_interval: '10m',
   paths: 4,
@@ -212,8 +223,8 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   udp_port_end: '',
   tcp_listen_port: 8443,
   look_mode: 'quic',
-  look_site: 'www.cloudflare.com:443',
-  look_name: 'www.cloudflare.com',
+  look_site: DEFAULT_LOOK_SITE,
+  look_name: DEFAULT_LOOK_NAME,
   hop_interval: '3m',
   paths: 4,
   streams_tcp: true,
@@ -444,8 +455,8 @@ export function YamabikoPage({ react: React, get, post }) {
             udp_port_end: nodeModal.udp_port_end ? Number(nodeModal.udp_port_end) : null,
             tcp_listen_port: nodeModal.tcp_listen_port ? Number(nodeModal.tcp_listen_port) : null,
             look_mode: nodeModal.look_mode || 'quic',
-            look_site: (nodeModal.look_site || '').trim() || 'www.cloudflare.com:443',
-            look_name: (nodeModal.look_name || '').trim() || 'www.cloudflare.com',
+            look_site: (nodeModal.look_site || '').trim() || DEFAULT_LOOK_SITE,
+            look_name: (nodeModal.look_name || '').trim() || DEFAULT_LOOK_NAME,
             hop_interval: (nodeModal.hop_interval || '').trim() || '3m',
             paths: Number(nodeModal.paths || 4),
             streams_tcp: !!nodeModal.streams_tcp,
@@ -945,9 +956,23 @@ export function YamabikoPage({ react: React, get, post }) {
                       h('option', { value: 'obfs' }, '随机混淆 (-obfs)'),
                       h('option', { value: 'none' }, '关闭'))),
                   h('label', { className: 'onenew-ymbk-field', style: disStyle(!isQuicLook) }, !isQuicLook ? '伪装回源站点（仅 QUIC/TLS 生效）' : '伪装回源站点 (-look-site)',
-                    h('input', { disabled: !isQuicLook, value: nodeModal.look_site || '', onChange: e => setNodeModal({ ...nodeModal, look_site: e.target.value }), placeholder: 'www.cloudflare.com:443' })),
+                    h('input', { disabled: !isQuicLook, value: nodeModal.look_site || '', onChange: e => setNodeModal({ ...nodeModal, look_site: e.target.value }), placeholder: DEFAULT_LOOK_SITE })),
                   h('label', { className: 'onenew-ymbk-field', style: disStyle(!isQuicLook) }, !isQuicLook ? '客户端 SNI（仅 QUIC/TLS 生效）' : '客户端 SNI (look-name)',
-                    h('input', { disabled: !isQuicLook, value: nodeModal.look_name || '', onChange: e => setNodeModal({ ...nodeModal, look_name: e.target.value }), placeholder: 'www.cloudflare.com' })),
+                    h('input', { disabled: !isQuicLook, value: nodeModal.look_name || '', onChange: e => setNodeModal({ ...nodeModal, look_name: e.target.value }), placeholder: DEFAULT_LOOK_NAME })),
+                  isQuicLook && h('div', { className: 'onenew-ymbk-field', style: { gridColumn: '1 / -1' } },
+                    h('span', { className: 'onenew-ymbk-rules-sub', style: { marginTop: 0 } }, '回落站预设（非 CF，支持 HTTP/3 + X25519MLKEM768，点击同步填入回源与 SNI）'),
+                    h('div', { className: 'onenew-ymbk-chips' },
+                      LOOK_SITE_PRESETS.map(host => {
+                        const targetSite = `${host}:443`;
+                        const active = (nodeModal.look_site || '').trim() === targetSite && (nodeModal.look_name || '').trim() === host;
+                        return h('button', {
+                          key: host,
+                          type: 'button',
+                          className: `onenew-ymbk-chip${active ? ' is-on' : ''}`,
+                          onClick: () => setNodeModal({ ...nodeModal, look_site: targetSite, look_name: host }),
+                        }, host);
+                      })
+                    )),
                   h('label', { className: 'onenew-ymbk-field' }, '主动跳端口周期 (hop)',
                     h('input', { value: nodeModal.hop_interval || '', onChange: e => setNodeModal({ ...nodeModal, hop_interval: e.target.value }), placeholder: '3m' })),
                   h('label', { className: 'onenew-ymbk-field', style: disStyle(noMultiPath) }, noMultiPath ? '多路径数（FakeTCP 固定单路径）' : '多路径数 (paths)',

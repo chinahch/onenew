@@ -16,8 +16,8 @@ return new class extends Migration {
                 $table->unsignedInteger('udp_port_end')->default(15331);
                 $table->unsignedInteger('tcp_listen_port')->nullable()->default(443);
                 $table->string('look_mode', 16)->default('quic');
-                $table->string('look_site', 255)->default('www.cloudflare.com:443');
-                $table->string('look_name', 255)->default('www.cloudflare.com');
+                $table->string('look_site', 255)->default('www.bing.com:443');
+                $table->string('look_name', 255)->default('www.bing.com');
                 $table->string('tun_addr', 64)->default('10.9.0.1/24');
                 $table->string('hop_interval', 16)->default('10m');
                 $table->unsignedTinyInteger('paths')->default(4);

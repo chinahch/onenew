@@ -105,8 +105,8 @@ class YamabikoAdminController extends Controller
                     'udp_port_end' => (int) ($n->udp_port_end ?? ($srv['udp_port_end'] ?? 15331)),
                     'tcp_listen_port' => $n->tcp_listen_port !== null ? (int) $n->tcp_listen_port : ($srv['tcp_listen_port'] ?? null),
                     'look_mode' => (string) ($n->look_mode ?? ($srv['look_mode'] ?? 'quic')),
-                    'look_site' => (string) ($n->look_site ?? ($srv['look_site'] ?? 'www.cloudflare.com:443')),
-                    'look_name' => (string) ($n->look_name ?? ($srv['look_name'] ?? 'www.cloudflare.com')),
+                    'look_site' => (string) ($n->look_site ?? ($srv['look_site'] ?? YamabikoService::DEFAULT_LOOK_SITE)),
+                    'look_name' => (string) ($n->look_name ?? ($srv['look_name'] ?? YamabikoService::DEFAULT_LOOK_NAME)),
                     'hop_interval' => (string) ($n->hop_interval ?? ($srv['hop_interval'] ?? '3m')),
                     'paths' => (int) ($n->paths ?? ($srv['paths'] ?? 4)),
                     'streams_tcp' => $n->streams_tcp !== null ? (bool) $n->streams_tcp : (bool) ($srv['streams_tcp'] ?? true),
@@ -231,8 +231,8 @@ class YamabikoAdminController extends Controller
                 ? (int) $data['tcp_listen_port']
                 : null,
             'look_mode' => $data['look_mode'],
-            'look_site' => trim((string) ($data['look_site'] ?? '')) ?: 'www.cloudflare.com:443',
-            'look_name' => trim((string) ($data['look_name'] ?? '')) ?: 'www.cloudflare.com',
+            'look_site' => trim((string) ($data['look_site'] ?? '')) ?: YamabikoService::DEFAULT_LOOK_SITE,
+            'look_name' => trim((string) ($data['look_name'] ?? '')) ?: YamabikoService::DEFAULT_LOOK_NAME,
             'tun_addr' => trim((string) ($data['tun_addr'] ?? '')) ?: '10.9.0.1/24',
             'hop_interval' => trim((string) ($data['hop_interval'] ?? '10m')),
             'paths' => max(1, min(8, (int) ($data['paths'] ?? 4))),
@@ -645,8 +645,8 @@ class YamabikoAdminController extends Controller
             $payload['udp_port_end'] = $udpEnd;
             $payload['tcp_listen_port'] = !empty($data['tcp_listen_port']) ? (int) $data['tcp_listen_port'] : null;
             $payload['look_mode'] = (string) ($data['look_mode'] ?? ($server->look_mode ?? 'quic'));
-            $payload['look_site'] = trim((string) ($data['look_site'] ?? '')) ?: (string) ($server->look_site ?? 'www.cloudflare.com:443');
-            $payload['look_name'] = trim((string) ($data['look_name'] ?? '')) ?: (string) ($server->look_name ?? 'www.cloudflare.com');
+            $payload['look_site'] = trim((string) ($data['look_site'] ?? '')) ?: (string) ($server->look_site ?? YamabikoService::DEFAULT_LOOK_SITE);
+            $payload['look_name'] = trim((string) ($data['look_name'] ?? '')) ?: (string) ($server->look_name ?? YamabikoService::DEFAULT_LOOK_NAME);
             $payload['hop_interval'] = trim((string) ($data['hop_interval'] ?? '')) ?: (string) ($server->hop_interval ?? '3m');
             $payload['paths'] = !empty($data['paths']) ? max(1, min(8, (int) $data['paths'])) : (int) ($server->paths ?? 4);
             $payload['streams_tcp'] = array_key_exists('streams_tcp', $data) ? (bool) $data['streams_tcp'] : (bool) ($server->streams_tcp ?? true);

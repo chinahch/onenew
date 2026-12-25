@@ -15,6 +15,16 @@ final class YamabikoService
     public const DEFAULT_SINGBOX_VERSION = 'v1.14.10';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-amd64';
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.0.2/ymbk-meter-linux-arm64';
+    public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
+    public const DEFAULT_LOOK_NAME = 'www.bing.com';
+    public const LOOK_SITE_PRESETS = [
+        'www.bing.com',
+        'www.intel.com',
+        'www.dell.com',
+        'www.mozilla.org',
+        'cdn.jsdelivr.net',
+        'www.figma.com',
+    ];
     public const LANDING_REDIRECT_PORT = 12345;
 
     public static function meterHostForNode(object $node): string
@@ -563,7 +573,7 @@ YAML . "\n";
         $tag = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $server->name) ?: 'VPS';
         $password = self::escapeTomlString((string) $peer->password);
         $lookMode = strtolower((string) ($server->look_mode ?? 'quic'));
-        $lookName = self::escapeTomlString((string) ($server->look_name ?: 'www.cloudflare.com'));
+        $lookName = self::escapeTomlString((string) ($server->look_name ?: self::DEFAULT_LOOK_NAME));
         $hop = self::escapeTomlString(trim((string) ($server->hop_interval ?? '')));
         $paths = max(1, min(8, (int) ($server->paths ?? 4)));
         $socksPort = max(1, min(65535, (int) ($peer->local_socks_port ?? 1080)));
@@ -716,7 +726,7 @@ YAML . "\n";
         $listen = $start === $end ? ":{$start}" : ":{$start}-{$end}";
         $tunAddr = (string) ($server->tun_addr ?: '10.9.0.1/24');
         $lookMode = strtolower((string) ($server->look_mode ?? 'quic'));
-        $lookSite = (string) ($server->look_site ?: 'www.cloudflare.com:443');
+        $lookSite = (string) ($server->look_site ?: self::DEFAULT_LOOK_SITE);
         $tcpPort = $server->tcp_listen_port !== null && (int) $server->tcp_listen_port > 0
             ? (int) $server->tcp_listen_port
             : null;
@@ -2122,7 +2132,7 @@ SBLK;
             $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
             $lookFlags = '';
             if ($lookMode === 'quic') {
-                $lookSite = trim((string) ($eff->look_site ?? '')) ?: 'www.cloudflare.com:443';
+                $lookSite = trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE;
                 $effectiveServerLook = ($ymbkTr === 'faketcp') ? 'tls' : 'quic';
                 $lookFlags = " -look {$effectiveServerLook} -look-site \"{$lookSite}\"";
             } elseif ($lookMode === 'obfs') {
