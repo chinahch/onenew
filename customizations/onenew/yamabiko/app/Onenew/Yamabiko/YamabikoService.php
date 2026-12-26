@@ -122,7 +122,20 @@ final class YamabikoService
             : "  rm -f {$reportFile}";
 
         return <<<MBLK
-if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q -- '-check'; then
+METER_HAS_CFG() {
+  local _b="\$1" _h
+  [ -x "\$_b" ] || return 1
+  _h=\$("\$_b" -h 2>&1 || true)
+  case "\$_h" in
+    *-config*)
+      case "\$_h" in
+        *-check*) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   echo "[meter] Downloading ymbk-meter v1.1.1..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
@@ -136,14 +149,14 @@ if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | g
     exit 1
   fi
   chmod 0755 /usr/local/bin/ymbk-meter.tmp
-  if ! /usr/local/bin/ymbk-meter.tmp -h 2>&1 | grep -q -- '-config' || ! /usr/local/bin/ymbk-meter.tmp -h 2>&1 | grep -q -- '-check'; then
+  if ! METER_HAS_CFG /usr/local/bin/ymbk-meter.tmp; then
     rm -f /usr/local/bin/ymbk-meter.tmp
     echo "[meter] ERROR: downloaded ymbk-meter missing -config/-check support" >&2
     exit 1
   fi
   mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
 fi
-if [ ! -x /usr/local/bin/ymbk-meter ] || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q -- '-config' || ! /usr/local/bin/ymbk-meter -h 2>&1 | grep -q -- '-check'; then
+if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   echo "[meter] ERROR: ymbk-meter v1.1.1+ not available" >&2
   exit 1
 fi
@@ -437,7 +450,7 @@ for _i in 1 2 3 4 5 6 7 8 9 10; do
   fi
   if [ "\$SVC_ALIVE" = "1" ]; then
     if command -v ss >/dev/null 2>&1; then
-      if ss -H -tln 2>/dev/null | grep -qF "{$meterHost}:{$meterPort}"; then
+      if ss -H -tln 2>/dev/null | grep -F "{$meterHost}:{$meterPort}" >/dev/null; then
         METER_OK=1
         break
       fi
