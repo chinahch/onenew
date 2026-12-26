@@ -135,6 +135,7 @@ METER_HAS_CFG() {
   esac
   return 1
 }
+METER_BIN_UPDATED=0
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   echo "[meter] Downloading ymbk-meter v1.1.1..."
   M_ARCH=\$(uname -m)
@@ -155,6 +156,7 @@ if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
     exit 1
   fi
   mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
+  METER_BIN_UPDATED=1
 fi
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   echo "[meter] ERROR: ymbk-meter v1.1.1+ not available" >&2
@@ -203,8 +205,16 @@ else
   fi
 fi
 
+METER_COMMITTED=0
+METER_ROLLED_BACK=0
 meter_rollback() {
+  if [ "\${METER_ROLLED_BACK:-0}" = "1" ]; then
+    exit 1
+  fi
+  METER_ROLLED_BACK=1
+  trap - EXIT
   echo "[meter] ERROR: \$1; rolling back node {$nid}" >&2
+  rm -f {$nodeCfgPath}.tmp 2>/dev/null || true
   if [ -n "\$PREV_NODE_CFG" ] && [ -f "\$PREV_NODE_CFG" ]; then
     cp -a "\$PREV_NODE_CFG" {$nodeCfgPath}
     chmod 0600 {$nodeCfgPath} 2>/dev/null || true
@@ -323,25 +333,9 @@ else
   rm -f "\$TMP_MRB"
 fi
 
-# Stage candidate node config & validate BEFORE stopping legacy service
-cat > {$nodeCfgPath}.tmp <<'EOF_MN'
-{$nodeCfgJson}
-EOF_MN
-chmod 0600 {$nodeCfgPath}.tmp
-mv -f {$nodeCfgPath}.tmp {$nodeCfgPath}
-
-# Stop legacy service temporarily ONLY so shared ymbk-meter can bind {$meterHost}:{$meterPort}
-# (unit files are kept until after shared listener is verified alive)
-if [ "\$HAD_LEGACY" = "1" ] && [ "\$LEGACY_WAS_ACTIVE" = "1" ]; then
-  if [ "\$INIT_SYS" = "systemd" ]; then
-    systemctl stop {$legacyUnit} >/dev/null 2>&1 || true
-  else
-    rc-service {$legacyRcUnit} stop >/dev/null 2>&1 || true
-  fi
-fi
-
+# Prepare shared unit files & validate candidate config BEFORE stopping legacy service
+M_UNIT_CHANGED=0
 if [ "\$INIT_SYS" = "systemd" ]; then
-  M_UNIT_CHANGED=0
   TMP_MS=\$(mktemp)
   cat > "\$TMP_MS" <<'EOF_MS'
 [Unit]
@@ -406,14 +400,6 @@ EOF_MTS
   if [ "\$M_UNIT_CHANGED" = "1" ]; then
     systemctl daemon-reload
   fi
-  if ! /usr/local/bin/ymbk-meter-rebuild-config.sh; then
-    meter_rollback "config rebuild or reload failed"
-  fi
-  if [ "\$M_UNIT_CHANGED" = "1" ] && systemctl is-active --quiet ymbk-meter.service; then
-    systemctl restart ymbk-meter.service || meter_rollback "ymbk-meter.service restart failed"
-  fi
-  systemctl enable --now ymbk-meter.service >/dev/null 2>&1 || meter_rollback "ymbk-meter.service failed to start"
-  systemctl enable --now ymbk-meter-sync.timer >/dev/null 2>&1 || true
 else
   TMP_MR=\$(mktemp)
   cat > "\$TMP_MR" <<'EOF_MR'
@@ -430,47 +416,146 @@ depend() { need net; }
 EOF_MR
   if [ ! -f /etc/init.d/ymbk-meter ] || ! cmp -s "\$TMP_MR" /etc/init.d/ymbk-meter; then
     install -m 0700 "\$TMP_MR" /etc/init.d/ymbk-meter
+    M_UNIT_CHANGED=1
   fi
   rm -f "\$TMP_MR"
   rc-update add ymbk-meter default >/dev/null 2>&1 || true
+fi
+
+# Detect if resident ymbk-meter process is running an outdated/deleted binary
+NEED_RESTART=0
+if [ "\$M_UNIT_CHANGED" = "1" ] || [ "\$METER_BIN_UPDATED" = "1" ]; then
+  NEED_RESTART=1
+else
+  CUR_MPID=""
+  if [ "\$INIT_SYS" = "systemd" ]; then
+    CUR_MPID=\$(systemctl show -p MainPID --value ymbk-meter.service 2>/dev/null || echo "")
+  elif [ -f /run/ymbk-meter.pid ]; then
+    CUR_MPID=\$(cat /run/ymbk-meter.pid 2>/dev/null || echo "")
+  fi
+  if [ -n "\$CUR_MPID" ] && [ "\$CUR_MPID" != "0" ] && [ -e "/proc/\$CUR_MPID/exe" ]; then
+    CUR_EXE=\$(readlink "/proc/\$CUR_MPID/exe" 2>/dev/null || echo "")
+    case "\$CUR_EXE" in
+      *" (deleted)") NEED_RESTART=1 ;;
+    esac
+    if [ "\$NEED_RESTART" = "0" ] && ! cmp -s "/proc/\$CUR_MPID/exe" /usr/local/bin/ymbk-meter 2>/dev/null; then
+      NEED_RESTART=1
+    fi
+  fi
+fi
+
+# Stage candidate node config & dry-run validate full merged config BEFORE stopping legacy service
+cat > {$nodeCfgPath}.tmp <<'EOF_MN'
+{$nodeCfgJson}
+EOF_MN
+chmod 0600 {$nodeCfgPath}.tmp
+TMP_DRY_CFG=\$(mktemp)
+{
+  printf '{"nodes":[\n'
+  _SEP=""
+  for _F in /etc/ymbk-meter/nodes.d/node-*.json; do
+    [ -f "\$_F" ] || continue
+    [ "\$_F" = "{$nodeCfgPath}" ] && continue
+    printf '%s' "\$_SEP"
+    cat "\$_F"
+    printf '\n'
+    _SEP=","
+  done
+  printf '%s' "\$_SEP"
+  cat {$nodeCfgPath}.tmp
+  printf '\n]}\n'
+} > "\$TMP_DRY_CFG"
+if ! /usr/local/bin/ymbk-meter -config "\$TMP_DRY_CFG" -check >/dev/null 2>&1; then
+  rm -f "\$TMP_DRY_CFG" {$nodeCfgPath}.tmp "\$PREV_NODE_CFG"
+  echo "[meter] ERROR: candidate config.json failed validation; keeping legacy service untouched" >&2
+  exit 1
+fi
+rm -f "\$TMP_DRY_CFG"
+
+# Guarantee rollback on ANY unexpected failure between stopping legacy service and final verification
+trap 'if [ "\${METER_COMMITTED:-0}" != "1" ]; then meter_rollback "unexpected error during cutover"; fi' EXIT
+
+mv -f {$nodeCfgPath}.tmp {$nodeCfgPath}
+
+# Stop legacy service temporarily ONLY so shared ymbk-meter can bind {$meterHost}:{$meterPort}
+# (unit files are kept until after shared listener is verified alive)
+if [ "\$HAD_LEGACY" = "1" ] && [ "\$LEGACY_WAS_ACTIVE" = "1" ]; then
+  if [ "\$INIT_SYS" = "systemd" ]; then
+    systemctl stop {$legacyUnit} >/dev/null 2>&1 || true
+  else
+    rc-service {$legacyRcUnit} stop >/dev/null 2>&1 || true
+  fi
+fi
+
+if [ "\$INIT_SYS" = "systemd" ]; then
+  if ! /usr/local/bin/ymbk-meter-rebuild-config.sh; then
+    meter_rollback "config rebuild or reload failed"
+  fi
+  if [ "\$NEED_RESTART" = "1" ] && systemctl is-active --quiet ymbk-meter.service; then
+    systemctl restart ymbk-meter.service || meter_rollback "ymbk-meter.service restart failed"
+  fi
+  systemctl enable --now ymbk-meter.service >/dev/null 2>&1 || meter_rollback "ymbk-meter.service failed to start"
+  systemctl enable --now ymbk-meter-sync.timer >/dev/null 2>&1 || true
+else
   if ! /usr/local/bin/ymbk-meter-rebuild-config.sh; then
     meter_rollback "config rebuild or OpenRC reload failed"
+  fi
+  if [ "\$NEED_RESTART" = "1" ]; then
+    rc-service ymbk-meter restart || meter_rollback "OpenRC ymbk-meter restart failed"
   fi
   (crontab -l 2>/dev/null | grep -v "ymbk-meter-sync.sh"; echo "* * * * * /usr/local/bin/ymbk-meter-sync.sh >/dev/null 2>&1") | crontab -
 fi
 
-# Verify shared ymbk-meter is active AND listening on {$meterHost}:{$meterPort} (up to 10s)
+# Verify shared ymbk-meter is active, running current binary (not deleted), AND listening on {$meterHost}:{$meterPort} (up to 10s)
 METER_OK=0
 for _i in 1 2 3 4 5 6 7 8 9 10; do
   SVC_ALIVE=0
+  CHK_MPID=""
   if [ "\$INIT_SYS" = "systemd" ]; then
-    systemctl is-active --quiet ymbk-meter.service && SVC_ALIVE=1
+    if systemctl is-active --quiet ymbk-meter.service; then
+      SVC_ALIVE=1
+      CHK_MPID=\$(systemctl show -p MainPID --value ymbk-meter.service 2>/dev/null || echo "")
+    fi
   else
-    [ -f /run/ymbk-meter.pid ] && kill -0 "\$(cat /run/ymbk-meter.pid 2>/dev/null)" 2>/dev/null && SVC_ALIVE=1
+    if [ -f /run/ymbk-meter.pid ]; then
+      CHK_MPID=\$(cat /run/ymbk-meter.pid 2>/dev/null || echo "")
+      [ -n "\$CHK_MPID" ] && kill -0 "\$CHK_MPID" 2>/dev/null && SVC_ALIVE=1
+    fi
   fi
   if [ "\$SVC_ALIVE" = "1" ]; then
-    if command -v ss >/dev/null 2>&1; then
-      if ss -H -tln 2>/dev/null | grep -F "{$meterHost}:{$meterPort}" >/dev/null; then
+    EXE_OK=1
+    if [ -n "\$CHK_MPID" ] && [ "\$CHK_MPID" != "0" ] && [ -e "/proc/\$CHK_MPID/exe" ]; then
+      CHK_EXE=\$(readlink "/proc/\$CHK_MPID/exe" 2>/dev/null || echo "")
+      case "\$CHK_EXE" in
+        *" (deleted)") EXE_OK=0 ;;
+      esac
+    fi
+    if [ "\$EXE_OK" = "1" ]; then
+      if command -v ss >/dev/null 2>&1; then
+        if ss -H -tln 2>/dev/null | grep -F "{$meterHost}:{$meterPort}" >/dev/null; then
+          METER_OK=1
+          break
+        fi
+      elif command -v python3 >/dev/null 2>&1; then
+        if python3 -c "import socket; s=socket.create_connection(('{$meterHost}',{$meterPort}),1); s.close()" 2>/dev/null; then
+          METER_OK=1
+          break
+        fi
+      else
         METER_OK=1
         break
       fi
-    elif command -v python3 >/dev/null 2>&1; then
-      if python3 -c "import socket; s=socket.create_connection(('{$meterHost}',{$meterPort}),1); s.close()" 2>/dev/null; then
-        METER_OK=1
-        break
-      fi
-    else
-      METER_OK=1
-      break
     fi
   fi
   sleep 1
 done
 if [ "\$METER_OK" != "1" ]; then
-  meter_rollback "shared ymbk-meter not listening on {$meterHost}:{$meterPort}"
+  meter_rollback "shared ymbk-meter not healthy/listening on {$meterHost}:{$meterPort}"
 fi
 
-# Only remove legacy per-node ymbk-meter units AFTER shared listener is confirmed healthy
+# Commit point: disarm rollback trap before cleaning legacy unit files
+METER_COMMITTED=1
+trap - EXIT
 rm -f "\$PREV_NODE_CFG"
 if [ "\$INIT_SYS" = "systemd" ]; then
   systemctl disable --now {$legacyUnit} ymbk-meter-node-{$nid}-sync.timer ymbk-meter-node-{$nid}-sync.service 2>/dev/null || true
@@ -2963,6 +3048,22 @@ if [ ! -e /dev/net/tun ]; then
   echo "ERROR: /dev/net/tun not found! This VPS/LXC container does not have TUN/TAP enabled. Yamabiko (tsubasa-tun) requires /dev/net/tun — please enable TUN/TAP in your provider panel or switch this node to kcp-over-tcp." >&2
   exit 1
 fi
+if ! command -v nft >/dev/null 2>&1 && ! command -v iptables >/dev/null 2>&1; then
+  echo "[0/3] Neither nft nor iptables found; installing nftables..."
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache nftables
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y nftables
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y nftables
+  fi
+  if ! command -v nft >/dev/null 2>&1 && ! command -v iptables >/dev/null 2>&1; then
+    echo "ERROR: failed to install nftables (tsubasa-tun -gateway requires nft or iptables)" >&2
+    exit 1
+  fi
+fi
 CUR_TS_VER=\$(cat /etc/tsubasa/.version 2>/dev/null || echo "")
 TS_UPDATED=0
 if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
@@ -3211,9 +3312,7 @@ def add_backlog(uid, du, dd):
 def persist_v3():
     save_state({"version": 3, "watermark": watermark, "backlog": backlog, "pending": pending})
 
-# Migrate legacy v2 oversized pending batch (known 422-rejected before DB commit):
-# move its full uncommitted deltas into backlog and advance watermark to next_watermark
-# so neither same-session nor cross-session resets can ever lose or double-count bytes.
+# Migrate legacy v2 state to v3 BEFORE sampling so sampling NEVER skips a tick while retrying.
 if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
     oversized = any(
         int(x.get("u") or 0) > MAX_CHUNK or int(x.get("d") or 0) > MAX_CHUNK
@@ -3228,15 +3327,14 @@ if pending and pending.get("batch_id") and isinstance(pending.get("users"), list
             watermark = dict(pending["next_watermark"])
         pending = None
         persist_v3()
-    else:
-        if post_batch(pending["batch_id"], pending["users"]):
-            if isinstance(pending.get("next_watermark"), dict):
-                watermark = dict(pending["next_watermark"])
-            pending = None
-            persist_v3()
-        sys.exit(0)
+    elif isinstance(raw_state, dict) and raw_state.get("version") == 2:
+        if isinstance(pending.get("next_watermark"), dict):
+            watermark = dict(pending["next_watermark"])
+        pending = {"batch_id": pending["batch_id"], "users": pending["users"]}
+        persist_v3()
 
-# Sample /v1/users and fold all newly accrued deltas into durable backlog BEFORE slicing chunks.
+# ALWAYS sample /v1/users and fold newly accrued deltas into durable backlog (even while retrying pending),
+# so a lost ACK followed by growth and a session counter reset never drops a byte.
 try:
     with urllib.request.urlopen(CTRL_URL, timeout=5) as r:
         cur = json.loads(r.read().decode("utf-8"))
@@ -3266,6 +3364,14 @@ if isinstance(cur, list):
         add_backlog(uid, bu - base_u, bd - base_d)
         next_watermark[name] = {"since": since, "u": bu, "d": bd}
     watermark = next_watermark
+    persist_v3()
+
+# If an unconfirmed batch is already in flight, retry it with the exact same batch_id & users.
+if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
+    if post_batch(pending["batch_id"], pending["users"]):
+        pending = None
+        persist_v3()
+    sys.exit(0)
 
 # Slice at most MAX_CHUNK per user from backlog into a single stable pending batch.
 deltas = []
