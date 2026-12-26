@@ -181,3 +181,64 @@ func TestManagerBindFailureDoesNotStopOthers(t *testing.T) {
 		t.Fatalf("good node should run despite sibling bind failure: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestManagerRejectsMalformedConfigsWithoutDroppingListeners(t *testing.T) {
+	dir := t.TempDir()
+	u1 := filepath.Join(dir, "u1.json")
+	u2 := filepath.Join(dir, "u2.json")
+	writeJSON(t, u1, UsersFile{Users: []UserEntry{{UserID: 1, Username: "u1", Password: "p1"}}})
+	writeJSON(t, u2, UsersFile{Users: []UserEntry{{UserID: 2, Username: "u2", Password: "p2"}}})
+
+	a1 := freeAddr(t)
+	a2 := freeAddr(t)
+	cfgPath := filepath.Join(dir, "config.json")
+	writeJSON(t, cfgPath, ConfigFile{Nodes: []NodeConfig{
+		{ID: 1, Listen: a1, Users: u1},
+		{ID: 2, Listen: a2, Users: u2},
+	}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mg := newManager(ctx, cfgPath)
+	defer mg.stopAll()
+
+	if err := mg.reconcile(); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+
+	malformed := []string{
+		`{bad-json`,
+		`{}`,
+		`{"nodes":null}`,
+		`{"nodes":[{"id":1},{"id":2}]}`,
+		fmt.Sprintf(`{"nodes":[{"id":1,"listen":%q,"users":%q},{"id":2,"listen":%q,"users":%q}]}`, a1, u1, a1, u2),
+	}
+	for _, body := range malformed {
+		if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+			t.Fatalf("write malformed: %v", err)
+		}
+		if err := mg.reconcile(); err == nil {
+			t.Fatalf("expected error for malformed config: %s", body)
+		}
+		if ok, err := socksAuthCheck(a1, "u1", "p1"); err != nil || !ok {
+			t.Fatalf("listener 1 dropped after malformed %s: ok=%v err=%v", body, ok, err)
+		}
+		if ok, err := socksAuthCheck(a2, "u2", "p2"); err != nil || !ok {
+			t.Fatalf("listener 2 dropped after malformed %s: ok=%v err=%v", body, ok, err)
+		}
+	}
+
+	// Explicit empty array IS valid and stops all listeners.
+	if err := os.WriteFile(cfgPath, []byte(`{"nodes":[]}`), 0600); err != nil {
+		t.Fatalf("write empty nodes: %v", err)
+	}
+	if err := mg.reconcile(); err != nil {
+		t.Fatalf("explicit empty nodes should succeed: %v", err)
+	}
+	if _, err := socksAuthCheck(a1, "u1", "p1"); err == nil {
+		t.Fatalf("listener 1 should close on explicit empty nodes")
+	}
+	if _, err := socksAuthCheck(a2, "u2", "p2"); err == nil {
+		t.Fatalf("listener 2 should close on explicit empty nodes")
+	}
+}

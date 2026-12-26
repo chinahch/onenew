@@ -257,16 +257,16 @@ final class AiRenewalService
 
             $snapPlanId = isset($row->plan_id) && $row->plan_id !== null ? (int) $row->plan_id : 0;
             if ($snapPlanId <= 0) {
-                return ['ok' => false, 'msg' => '该历史申请缺少原套餐快照，请人工核对原交易并拒绝后让用户重新提交'];
+                return ['ok' => false, 'msg' => '该历史申请缺少原套餐快照，请人工核对原交易并联系用户确认（请勿让用户重复付款；同一凭证受唯一约束保护，不可直接重提）'];
             }
             if ((int) $lockedUser->plan_id !== $snapPlanId) {
                 $snapName = (string) ($row->plan_name ?: ('套餐 #' . $snapPlanId));
                 $curName = (string) ($lockedUser->plan?->name ?: ('套餐 #' . ($lockedUser->plan_id ?? '无')));
-                return ['ok' => false, 'msg' => "用户当前套餐已变更（申请时为「{$snapName}」，当前为「{$curName}」），请拒绝后让用户重新提交"];
+                return ['ok' => false, 'msg' => "用户当前套餐已变更（申请时为「{$snapName}」，当前为「{$curName}」），请人工核对原交易并处理退款/改配（同一凭证不可直接重提，请勿重复收款）"];
             }
             $plan = Plan::find($snapPlanId);
             if (!$plan) {
-                return ['ok' => false, 'msg' => '申请关联的原套餐已不存在，请拒绝后让用户重新提交'];
+                return ['ok' => false, 'msg' => '申请关联的原套餐已不存在，请人工核对原交易并联系用户处理（同一凭证不可直接重提，请勿重复收款）'];
             }
             if (!$plan->renew || $lockedUser->expired_at === null) {
                 return ['ok' => false, 'msg' => '原套餐当前已不支持续期或用户为永久套餐，请人工处理'];

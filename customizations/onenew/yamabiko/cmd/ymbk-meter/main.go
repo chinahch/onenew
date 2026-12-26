@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 
 type UserEntry struct {
 	UserID   int64  `json:"user_id"`
@@ -642,26 +642,32 @@ func (mg *Manager) loadConfig() (map[string]NodeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cf ConfigFile
-	if err := json.Unmarshal(raw, &cf); err != nil {
+	var root struct {
+		Nodes *[]json.RawMessage `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, err
 	}
-	desired := make(map[string]NodeConfig, len(cf.Nodes))
-	usedListen := make(map[string]string, len(cf.Nodes))
-	for _, rawNode := range cf.Nodes {
+	if root.Nodes == nil {
+		return nil, fmt.Errorf("config missing required 'nodes' array")
+	}
+	desired := make(map[string]NodeConfig, len(*root.Nodes))
+	usedListen := make(map[string]string, len(*root.Nodes))
+	for i, itemRaw := range *root.Nodes {
+		var rawNode NodeConfig
+		if err := json.Unmarshal(itemRaw, &rawNode); err != nil {
+			return nil, fmt.Errorf("node[%d] invalid JSON: %w", i, err)
+		}
 		n, ok := normalizeNodeConfig(rawNode)
 		if !ok {
-			log.Printf("[config] skip invalid node entry id=%d listen=%q", rawNode.ID, rawNode.Listen)
-			continue
+			return nil, fmt.Errorf("node[%d] missing required listen or users (id=%d)", i, rawNode.ID)
 		}
 		k := nodeKey(n)
 		if _, dup := desired[k]; dup {
-			log.Printf("[config] skip duplicate node key=%s", k)
-			continue
+			return nil, fmt.Errorf("node[%d] duplicate node key=%s", i, k)
 		}
 		if prevKey, dup := usedListen[n.Listen]; dup {
-			log.Printf("[config] skip node %s: duplicate listen %s (already used by %s)", k, n.Listen, prevKey)
-			continue
+			return nil, fmt.Errorf("node[%d] duplicate listen %s (already used by %s)", i, n.Listen, prevKey)
 		}
 		usedListen[n.Listen] = k
 		desired[k] = n
@@ -758,10 +764,27 @@ func main() {
 	upstream := flag.String("upstream", "", "optional upstream plain SOCKS5 address")
 	ipPrefer := flag.String("ip-prefer", "", "outbound IP preference: v4, v6, or empty for default")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	checkConfig := flag.Bool("check", false, "validate -config JSON file and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("ymbk-meter %s\n", version)
+		return
+	}
+
+	if *checkConfig {
+		cfgPath := strings.TrimSpace(*configFile)
+		if cfgPath == "" {
+			fmt.Fprintln(os.Stderr, "error: -check requires -config")
+			os.Exit(1)
+		}
+		mg := newManager(context.Background(), cfgPath)
+		nodes, err := mg.loadConfig()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config invalid: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("config ok (%d nodes)\n", len(nodes))
 		return
 	}
 
