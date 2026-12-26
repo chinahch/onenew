@@ -70,7 +70,6 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
   const formalUrl = target.subscribe_url || info?.user?.subscribe_url || '';
   const ymbkSubUrl = info?.user?.yamabiko_sub_url || '';
   const tsubasaSubUrl = info?.user?.tsubasa_sub_url || (ymbkSubUrl ? `${ymbkSubUrl}?format=tsubasa` : '');
-  const kcpSyncCmd = info?.user?.kcp_sync_command || '';
   const nodes = info?.nodes || [];
   const uStatus = info?.user ? userBadge(info.user) : null;
 
@@ -88,7 +87,7 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
         )
       ),
       h('div', { className: 'onenew-ymbk-field', style: { borderTop: '1px solid rgba(148,163,184,0.28)', paddingTop: '10px' } },
-        h('strong', null, '2. Yamabiko / kcp-over-tcp 订阅链接（仅 SOCKS 节点）'),
+        h('strong', null, '2. Yamabiko (Tsubasa) 订阅链接'),
         loading
           ? h('div', { className: 'onenew-ymbk-note' }, '加载中...')
           : err
@@ -96,7 +95,7 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
                 h('pre', { className: 'onenew-ymbk-code' }, ymbkSubUrl || '暂无'),
                 h('div', { className: 'onenew-ymbk-actions' },
-                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko/KCP 订阅链接') }, '复制 Yamabiko/KCP 订阅链接'),
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko 订阅链接') }, '复制 Yamabiko 订阅链接'),
                   h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: !tsubasaSubUrl, onClick: () => copy(tsubasaSubUrl, 'tsubasa:// 订阅链接') }, '复制 tsubasa:// 订阅')
                 ),
                 !nodes.length
@@ -895,16 +894,15 @@ export function YamabikoPage({ react: React, get, post }) {
                 '启用'))
           : h('div', { className: 'onenew-ymbk-grid' },
           h('label', { className: 'onenew-ymbk-field' }, '节点名称',
-            h('input', { required: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '家人云 / 家人云-KCP' })),
+            h('input', { required: true, value: nodeModal.name, onChange: e => setNodeModal({ ...nodeModal, name: e.target.value }), placeholder: '家人云' })),
           h('label', { className: 'onenew-ymbk-field' }, '通道类型',
-            h('select', { value: nodeModal.channel, onChange: e => setNodeModal({ ...nodeModal, channel: e.target.value }) },
-              h('option', { value: 'yamabiko' }, 'Yamabiko (UDP 多路径 · 支持 IPv4/IPv6)'),
-              h('option', { value: 'kcp' }, 'kcp-over-tcp (Fake-TCP · 支持 IPv4/IPv6)'))),
+            h('select', { value: 'yamabiko', disabled: true },
+              h('option', { value: 'yamabiko' }, 'Yamabiko / Tsubasa (UDP / FakeTCP · IPv4/IPv6)'))),
           h('label', { className: 'onenew-ymbk-field' }, '节点地址',
             h('input', { required: true, value: nodeModal.host, onChange: e => setNodeModal({ ...nodeModal, host: e.target.value }), placeholder: '127.0.0.1' })),
           h('label', { className: 'onenew-ymbk-field' }, '本地 SOCKS 端口',
             h('input', { required: true, type: 'number', min: 1, max: 65535, value: nodeModal.port, onChange: e => setNodeModal({ ...nodeModal, port: e.target.value }) })),
-          h('label', { className: 'onenew-ymbk-field' }, '绑定服务器（已安装 Yamabiko + kcp-over-tcp）',
+          h('label', { className: 'onenew-ymbk-field' }, '绑定服务器',
             h('select', { required: true, value: nodeModal.server_id, onChange: e => setNodeModal({ ...nodeModal, server_id: Number(e.target.value) }) },
               (data.servers || []).map(s => h('option', { key: s.id, value: s.id }, `#${s.id} · ${s.name} (${s.host})`)))),
           h('label', { className: 'onenew-ymbk-field' }, '排序',

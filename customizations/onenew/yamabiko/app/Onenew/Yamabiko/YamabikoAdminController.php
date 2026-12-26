@@ -482,7 +482,7 @@ class YamabikoAdminController extends Controller
             'id' => 'nullable|integer|min:1',
             'alias_of' => 'nullable|integer|min:1',
             'name' => 'required|string|max:100',
-            'channel' => 'required|in:yamabiko,kcp',
+            'channel' => 'required|in:yamabiko',
             'server_id' => 'required|integer|min:1',
             'group_ids' => 'nullable|array',
             'group_ids.*' => 'integer|min:1',
@@ -856,7 +856,7 @@ class YamabikoAdminController extends Controller
                     ? YamabikoService::renderNodeClientInstallCommand($srv, $n, $panelUrl)
                     : YamabikoService::renderBoundUserInstallCommand($srv, $user, $panelUrl),
                 'config_content' => $isKcp
-                    ? YamabikoService::renderNodeKcpClientYaml($srv, $n)
+                    ? ''
                     : YamabikoService::renderClientToml($effSrv, $peer),
             ];
         }
@@ -871,7 +871,7 @@ class YamabikoAdminController extends Controller
                 'subscribe_url' => $formalSubUrl,
                 'yamabiko_sub_url' => $yamabikoSubUrl,
                 'tsubasa_sub_url' => $yamabikoSubUrl . '?format=tsubasa',
-                'kcp_sync_command' => YamabikoService::renderUserKcpSyncCommand($user, $panelUrl),
+                'kcp_sync_command' => '',
             ],
             'nodes' => $nodeItems,
         ])->header('Cache-Control', 'no-store');

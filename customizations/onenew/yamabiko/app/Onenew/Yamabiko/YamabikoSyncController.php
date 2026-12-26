@@ -44,49 +44,6 @@ class YamabikoSyncController extends Controller
         ]);
     }
 
-    public function kcpServerInstallScript(Request $request, int $id): Response
-    {
-        $server = $this->authenticateServer($request, $id);
-        if (!$server) {
-            return response('Unauthorized', 403);
-        }
-
-        return response(YamabikoService::renderKcpServerInstallScript($server), 200, [
-            'Content-Type' => 'text/x-shellscript; charset=UTF-8',
-            'Cache-Control' => 'no-store',
-        ]);
-    }
-
-    public function kcpClientInstallScript(Request $request, int $id): Response
-    {
-        $server = $this->authenticateServer($request, $id);
-        if (!$server) {
-            return response('Write-Error "Unauthorized"', 403, [
-                'Content-Type' => 'text/plain; charset=UTF-8',
-                'Cache-Control' => 'no-store',
-            ]);
-        }
-
-        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
-        return response(YamabikoService::renderKcpClientInstallScript($server, $panelUrl), 200, [
-            'Content-Type' => 'text/plain; charset=UTF-8',
-            'Cache-Control' => 'no-store',
-        ]);
-    }
-
-    public function kcpClientYaml(Request $request, int $id): Response
-    {
-        $server = $this->authenticateServer($request, $id);
-        if (!$server) {
-            return response('Unauthorized', 403);
-        }
-
-        return response(YamabikoService::renderKcpClientYaml($server), 200, [
-            'Content-Type' => 'text/plain; charset=UTF-8',
-            'Cache-Control' => 'no-store',
-        ]);
-    }
-
     public function nodeServerInstallScript(Request $request, int $id): Response
     {
         $resolved = $this->authenticateNode($request, $id);
@@ -113,19 +70,6 @@ class YamabikoSyncController extends Controller
         $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
         return response(
             YamabikoService::renderNodeClientInstallScript($resolved['server'], $resolved['node'], $panelUrl),
-            200,
-            ['Content-Type' => 'text/plain; charset=UTF-8', 'Cache-Control' => 'no-store']
-        );
-    }
-
-    public function nodeKcpClientYaml(Request $request, int $id): Response
-    {
-        $resolved = $this->authenticateNode($request, $id);
-        if (!$resolved) {
-            return response('Unauthorized', 403);
-        }
-        return response(
-            YamabikoService::renderNodeKcpClientYaml($resolved['server'], $resolved['node']),
             200,
             ['Content-Type' => 'text/plain; charset=UTF-8', 'Cache-Control' => 'no-store']
         );
@@ -212,50 +156,6 @@ class YamabikoSyncController extends Controller
             'Cache-Control' => 'no-store',
             'subscription-userinfo' => $userInfoHeader,
             'profile-update-interval' => '1',
-        ]);
-    }
-
-    public function userKcpManifest(string $token): Response
-    {
-        if (!preg_match('/^[a-f0-9]{16,64}$/i', $token)) {
-            return response(json_encode(['ok' => false, 'status' => 'unauthorized', 'nodes' => []]), 403, [
-                'Content-Type' => 'application/json; charset=UTF-8',
-                'Cache-Control' => 'no-store',
-            ]);
-        }
-        $user = DB::table('v2_user')->where('token', $token)->first();
-        if (!$user) {
-            return response(json_encode(['ok' => false, 'status' => 'not_found', 'nodes' => []]), 404, [
-                'Content-Type' => 'application/json; charset=UTF-8',
-                'Cache-Control' => 'no-store',
-            ]);
-        }
-        $manifest = YamabikoService::buildUserKcpManifest($user);
-        return response(json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 200, [
-            'Content-Type' => 'application/json; charset=UTF-8',
-            'Cache-Control' => 'no-store',
-        ]);
-    }
-
-    public function userKcpSyncScript(Request $request, string $token): Response
-    {
-        if (!preg_match('/^[a-f0-9]{16,64}$/i', $token)) {
-            return response('Write-Error "Unauthorized"', 403, [
-                'Content-Type' => 'text/plain; charset=UTF-8',
-                'Cache-Control' => 'no-store',
-            ]);
-        }
-        $user = DB::table('v2_user')->where('token', $token)->first();
-        if (!$user) {
-            return response('Write-Error "Not found"', 404, [
-                'Content-Type' => 'text/plain; charset=UTF-8',
-                'Cache-Control' => 'no-store',
-            ]);
-        }
-        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
-        return response(YamabikoService::renderUserKcpSyncScript($user, $panelUrl), 200, [
-            'Content-Type' => 'text/plain; charset=UTF-8',
-            'Cache-Control' => 'no-store',
         ]);
     }
 
