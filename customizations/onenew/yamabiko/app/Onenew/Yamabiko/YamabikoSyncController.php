@@ -159,6 +159,15 @@ class YamabikoSyncController extends Controller
                 'profile-update-interval' => '1',
             ]);
         }
+        if ($flag === 'nekobox-tsubasa' || $flag === 'nekobox-tsubasa-b64') {
+            $body = YamabikoService::renderUserNekoboxTsubasaSubscription($user, $flag === 'nekobox-tsubasa-b64');
+            return response($body, 200, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+                'subscription-userinfo' => $userInfoHeader,
+                'profile-update-interval' => '1',
+            ]);
+        }
         if ($flag === 'tsubasa' || $flag === 'tsubasa-b64') {
             $body = YamabikoService::renderUserTsubasaSubscription($user, $flag === 'tsubasa-b64');
             return response($body, 200, [

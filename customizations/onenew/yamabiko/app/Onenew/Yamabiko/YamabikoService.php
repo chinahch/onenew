@@ -1153,6 +1153,116 @@ YAML . "\n";
         return implode("\n", $links);
     }
 
+    private static function parseDurationSeconds(string $raw, int $default = 0): int
+    {
+        $raw = strtolower(trim($raw));
+        if ($raw === '') {
+            return $default;
+        }
+        if (ctype_digit($raw)) {
+            return max(0, (int) $raw);
+        }
+        $total = 0;
+        if (preg_match_all('/(\d+)\s*(h|m|s)/', $raw, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $m) {
+                $val = (int) $m[1];
+                $total += match ($m[2]) {
+                    'h' => $val * 3600,
+                    'm' => $val * 60,
+                    default => $val,
+                };
+            }
+            return $total > 0 ? $total : $default;
+        }
+        return $default;
+    }
+
+    /**
+     * Render a subscription for 3915610/nekobox-tsubasa (Android):
+     * - Emits tsubasa://import/v1/<base64url JSON> lines (no padding)
+     * - Omits synthetic info-banner nodes, kcp nodes, and faketcp-only nodes
+     * - Sets per-node tunAddr, portRange, portHopSeconds, look, and lookName
+     */
+    public static function renderUserNekoboxTsubasaSubscription(object $user, bool $asBase64 = false): string
+    {
+        if (self::userPeerStatus($user) !== 'active') {
+            return '';
+        }
+        $nodes = array_values(array_filter(self::nodesForUser($user), fn ($n) => (string) $n->channel !== 'kcp'));
+        if (empty($nodes)) {
+            return '';
+        }
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
+        $serverMap = DB::table('v2_onenew_yamabiko_servers')
+            ->whereIn('id', $serverIds)
+            ->get()
+            ->keyBy('id')
+            ->all();
+
+        $links = [];
+        foreach ($nodes as $n) {
+            $srv = $serverMap[(int) $n->server_id] ?? null;
+            if (!$srv) {
+                continue;
+            }
+            $eff = self::effectiveNodeServer($srv, $n);
+            $tr = strtolower(trim((string) ($eff->ymbk_transport ?? 'udp')));
+            if ($tr === 'faketcp') {
+                continue;
+            }
+            $host = trim((string) ($eff->host ?? ''));
+            if ($host === '') {
+                continue;
+            }
+            $udpStart = max(1, min(65535, (int) ($eff->udp_port_start ?? 15300)));
+            $udpEnd = max($udpStart, min(65535, (int) ($eff->udp_port_end ?? $udpStart)));
+            $isAlias = !empty($n->alias_of);
+            $primaryTarget = $isAlias
+                ? DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $n->alias_of)->first()
+                : $n;
+            $tunAddr = $primaryTarget !== null ? self::nodeTunAddr($srv, $primaryTarget) : ($srv->tun_addr ?: '10.9.0.1/24');
+            $ipServer = (object) array_merge((array) $eff, ['tun_addr' => $tunAddr]);
+            $mask = explode('/', $tunAddr, 2)[1] ?? '24';
+            $clientIp = explode('/', self::userTunnelIp($ipServer, (int) $user->id), 2)[0] . '/' . $mask;
+            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $password = (string) ($peer->password ?? '');
+            if ($password === '') {
+                continue;
+            }
+            $lookMode = strtolower(trim((string) ($eff->look_mode ?? 'quic')));
+            $sni = trim((string) ($eff->look_name ?? '')) ?: self::DEFAULT_LOOK_NAME;
+            $hasRange = $udpEnd > $udpStart;
+            $hopRaw = trim((string) ($eff->hop_interval ?? ''));
+            $hopSeconds = $hasRange ? self::parseDurationSeconds($hopRaw, 600) : 0;
+
+            $payload = [
+                'v' => 1,
+                'name' => (string) $n->name,
+                'servers' => [self::formatHostPort($host, $udpStart)],
+                'password' => $password,
+                'fec' => true,
+                'obfs' => $lookMode === 'obfs',
+                'paths' => max(1, min(16, (int) ($eff->paths ?? 4))),
+                'look' => $lookMode === 'quic' ? 'quic' : '',
+                'lookName' => $lookMode === 'quic' ? $sni : '',
+                'portRange' => $hasRange ? "{$udpStart}-{$udpEnd}" : '',
+                'portHopSeconds' => $hopSeconds,
+                'tunAddr' => $clientIp,
+            ];
+            if (isset($eff->ymbk_fec_target) && $eff->ymbk_fec_target !== null && (float) $eff->ymbk_fec_target > 0) {
+                $payload['fecTarget'] = (float) $eff->ymbk_fec_target;
+            }
+
+            $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($json === false) {
+                continue;
+            }
+            $links[] = 'tsubasa://import/v1/' . rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
+        }
+        $body = implode("\n", $links);
+        return $asBase64 ? base64_encode($body) : $body;
+    }
+
     /**
      * @return array{toml: string, active_count: int}
      */
