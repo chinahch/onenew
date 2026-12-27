@@ -2945,7 +2945,7 @@ SBLK;
             $faketcpPortExpr = ($udpStart === $udpEnd) ? (string) $udpStart : "{$udpStart}-{$udpEnd}";
             $isFakeTcp = in_array($ymbkTr, ['faketcp', 'faketcp-auto', 'auto'], true);
             $wantV4Only = ($landingCfg === null)
-                && (strtolower(trim((string) ($eff->ip_prefer ?? ''))) === 'v4')
+                && (strtolower(trim((string) ($node->ip_prefer ?? ''))) === 'v4')
                 && $isIpv4Host;
             $v4OnlyInjectBlock = $wantV4Only
                 ? "  case \"\${BIND_LISTEN}\" in {$hostLiteral}:*) sed -i '/^RestartSec=3$/a RestrictAddressFamilies=~AF_INET6' \"\$TMP_UNIT\" ;; esac"
