@@ -6,8 +6,10 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v312.25';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v312.25/yamabiko-312.25-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v313.05';
+    public const DEFAULT_TSUBASA_AMD64_SHA256 = '1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9';
+    public const DEFAULT_TSUBASA_ARM64_SHA256 = '383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.05/yamabiko-313.05-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.1/ymbk-meter-linux-amd64';
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.1/ymbk-meter-linux-arm64';
@@ -1178,7 +1180,7 @@ YAML . "\n";
         if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto'], true)) {
             $ymbkTransport = 'udp';
         }
-        // yamabiko 312.25 supports paths > 1 across udp, faketcp, and faketcp-auto.
+        // yamabiko 313.05 supports paths > 1 across udp, faketcp, and faketcp-auto.
         $ymbkMaxRateRaw = trim((string) ($server->ymbk_max_rate ?? ''));
         if ($ymbkMaxRateRaw !== '' && ctype_digit($ymbkMaxRateRaw)) {
             $ymbkMaxRateRaw .= 'M';
@@ -1309,6 +1311,8 @@ YAML . "\n";
     public static function renderServerInstallScript(object $server, string $panelUrl): string
     {
         $version = self::DEFAULT_TSUBASA_VERSION;
+        $tsShaAmd64 = self::DEFAULT_TSUBASA_AMD64_SHA256;
+        $tsShaArm64 = self::DEFAULT_TSUBASA_ARM64_SHA256;
         $syncUrl = rtrim($panelUrl, '/')
             . '/api/onenew/yamabiko/server/' . (int) $server->id
             . '/peers.toml';
@@ -1402,8 +1406,8 @@ fi
 
 ARCH="$(uname -m)"
 case "\$ARCH" in
-  x86_64|amd64) T_ARCH="amd64" ;;
-  aarch64|arm64) T_ARCH="arm64" ;;
+  x86_64|amd64) T_ARCH="amd64"; TS_EXPECTED_SHA="{$tsShaAmd64}" ;;
+  aarch64|arm64) T_ARCH="arm64"; TS_EXPECTED_SHA="{$tsShaArm64}" ;;
   *) echo "Unsupported arch: \$ARCH" >&2; exit 1 ;;
 esac
 
@@ -1421,6 +1425,13 @@ if [ ! -x /usr/local/bin/tsubasa-tun ]; then
   VER_NO_V="\${VERSION#v}"
   URL="https://github.com/AFK-in-RL/tsubasa/releases/download/\${VERSION}/tsubasa-\${VER_NO_V}-linux-\${T_ARCH}.tar.gz"
   curl -fsSL "\$URL" -o "\$TMP_DIR/tsubasa.tar.gz"
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA="\$(sha256sum "\$TMP_DIR/tsubasa.tar.gz" | awk '{print \$1}')"
+    if [ "\$ACTUAL_SHA" != "\$TS_EXPECTED_SHA" ]; then
+      echo "ERROR: tsubasa archive SHA-256 mismatch (got \$ACTUAL_SHA, want \$TS_EXPECTED_SHA)" >&2
+      exit 1
+    fi
+  fi
   tar -xzf "\$TMP_DIR/tsubasa.tar.gz" -C "\$TMP_DIR"
   BIN="\$(find "\$TMP_DIR" -type f -name 'tsubasa-tun' | head -n 1)"
   if [ -z "\$BIN" ]; then
@@ -2618,6 +2629,8 @@ SBLK;
             $rcNodeUnit = "tsubasa-node-{$nid}";
             $rcLandingUnit = "tsubasa-landing-node-{$nid}";
             $tsVer = self::DEFAULT_TSUBASA_VERSION;
+            $tsShaAmd64 = self::DEFAULT_TSUBASA_AMD64_SHA256;
+            $tsShaArm64 = self::DEFAULT_TSUBASA_ARM64_SHA256;
             $ctrlPort = 19401 + (($nid > 0 ? $nid - 1 : 0) % 500);
             $peersFile = "/etc/tsubasa/peers-node-{$nid}.toml";
             $peersCurlCfg = "/etc/tsubasa/node-{$nid}.curl";
@@ -2755,16 +2768,24 @@ if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
   echo "[1/3] Downloading tsubasa-tun {$tsVer}..."
   ARCH=\$(uname -m)
   case "\$ARCH" in
-    x86_64|amd64) T_ARCH=amd64 ;;
-    aarch64|arm64) T_ARCH=arm64 ;;
+    x86_64|amd64) T_ARCH=amd64; TS_EXPECTED_SHA="{$tsShaAmd64}" ;;
+    aarch64|arm64) T_ARCH=arm64; TS_EXPECTED_SHA="{$tsShaArm64}" ;;
     *) echo "ERROR: Unsupported arch: \$ARCH" >&2; exit 1 ;;
   esac
   TS_VER=\$(echo "{$tsVer}" | sed 's/^v//')
   TMP_TS=\$(mktemp -d)
   curl -fSL "https://github.com/AFK-in-RL/tsubasa/releases/download/{$tsVer}/tsubasa-\${TS_VER}-linux-\${T_ARCH}.tar.gz" -o "\$TMP_TS/ts.tar.gz"
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA=\$(sha256sum "\$TMP_TS/ts.tar.gz" | awk '{print \$1}')
+    if [ "\$ACTUAL_SHA" != "\$TS_EXPECTED_SHA" ]; then
+      echo "ERROR: tsubasa archive SHA-256 mismatch (got \$ACTUAL_SHA, want \$TS_EXPECTED_SHA)" >&2
+      rm -rf "\$TMP_TS"
+      exit 1
+    fi
+  fi
   tar -xzf "\$TMP_TS/ts.tar.gz" -C "\$TMP_TS"
   BIN_TS=\$(find "\$TMP_TS" -type f -name 'tsubasa-tun' | head -n1 || true)
-  [ -n "\$BIN_TS" ] || { echo "ERROR: tsubasa-tun binary not found" >&2; exit 1; }
+  [ -n "\$BIN_TS" ] || { echo "ERROR: tsubasa-tun binary not found" >&2; rm -rf "\$TMP_TS"; exit 1; }
   install -m 0755 "\$BIN_TS" /usr/local/bin/tsubasa-tun
   mkdir -p /etc/tsubasa
   echo "{$tsVer}" > /etc/tsubasa/.version
@@ -2819,7 +2840,12 @@ EOF_N
     systemctl daemon-reload
     systemctl enable {$nodeUnit} >/dev/null 2>&1 || true
   fi
-  if [ "\$UNIT_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || ! systemctl is-active --quiet {$nodeUnit}; then
+  TS_STALE_EXE=0
+  MAINPID=\$(systemctl show -p MainPID --value {$nodeUnit} 2>/dev/null || echo "")
+  if [ -n "\$MAINPID" ] && [ "\$MAINPID" != "0" ] && readlink "/proc/\$MAINPID/exe" 2>/dev/null | grep -F "(deleted)" >/dev/null; then
+    TS_STALE_EXE=1
+  fi
+  if [ "\$UNIT_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || [ "\$TS_STALE_EXE" = "1" ] || ! systemctl is-active --quiet {$nodeUnit}; then
     systemctl restart {$nodeUnit}
   elif [ "\$PEERS_CHANGED" = "1" ]; then
     curl -fsS -X POST --max-time 30 "http://127.0.0.1:{$ctrlPort}/v1/reload" >/dev/null 2>&1 || systemctl reload {$nodeUnit} 2>/dev/null || systemctl kill -s HUP {$nodeUnit} 2>/dev/null || true
@@ -2846,7 +2872,14 @@ EOF_RC_N
   fi
   rm -f "\$TMP_RC"
   rc-update add {$rcNodeUnit} default >/dev/null 2>&1 || true
-  if [ "\$RC_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || ! rc-service {$rcNodeUnit} status >/dev/null 2>&1; then
+  TS_STALE_EXE=0
+  if [ -f /run/{$rcNodeUnit}.pid ]; then
+    RCPID=\$(cat /run/{$rcNodeUnit}.pid 2>/dev/null || echo "")
+    if [ -n "\$RCPID" ] && readlink "/proc/\$RCPID/exe" 2>/dev/null | grep -F "(deleted)" >/dev/null; then
+      TS_STALE_EXE=1
+    fi
+  fi
+  if [ "\$RC_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || [ "\$TS_STALE_EXE" = "1" ] || ! rc-service {$rcNodeUnit} status >/dev/null 2>&1; then
     rc-service {$rcNodeUnit} restart
   elif [ "\$PEERS_CHANGED" = "1" ]; then
     curl -fsS -X POST --max-time 30 "http://127.0.0.1:{$ctrlPort}/v1/reload" >/dev/null 2>&1 || ( [ -f /run/{$rcNodeUnit}.pid ] && kill -HUP "\$(cat /run/{$rcNodeUnit}.pid)" 2>/dev/null || true )
