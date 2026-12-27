@@ -16,7 +16,18 @@ class YamabikoSyncController extends Controller
             return response('Unauthorized', 403);
         }
 
-        $rendered = YamabikoService::renderPeersToml($server);
+        $tunOverride = null;
+        $nodeId = (int) $request->query('node', 0);
+        if ($nodeId > 0) {
+            $node = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('id', $nodeId)
+                ->where('server_id', (int) $server->id)
+                ->first();
+            if ($node) {
+                $tunOverride = YamabikoService::nodeTunAddr($server, $node);
+            }
+        }
+        $rendered = YamabikoService::renderPeersToml($server, null, $tunOverride);
         DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update([
             'last_sync_at' => time(),
             'last_peer_count' => $rendered['active_count'],
@@ -138,6 +149,15 @@ class YamabikoSyncController extends Controller
         $ua = strtolower((string) $request->userAgent());
         $userInfoHeader = YamabikoService::subscriptionUserInfoHeader($user);
         $flag = strtolower((string) $request->query('format', $request->query('flag', '')));
+        if ($flag === 'yamabiko-ios' || $flag === 'yamabiko-ios-all') {
+            $body = YamabikoService::renderUserYamabikoIosSubscription($user, $flag === 'yamabiko-ios-all');
+            return response($body, 200, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+                'subscription-userinfo' => $userInfoHeader,
+                'profile-update-interval' => '1',
+            ]);
+        }
         if ($flag === 'tsubasa' || $flag === 'tsubasa-b64') {
             $body = YamabikoService::renderUserTsubasaSubscription($user, $flag === 'tsubasa-b64');
             return response($body, 200, [

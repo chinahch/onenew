@@ -25,10 +25,43 @@ final class YamabikoService
     ];
     public const LANDING_REDIRECT_PORT = 12345;
 
-    public static function meterHostForNode(object $node): string
+    public static function isPrimaryYamabikoNode(object $node): bool
+    {
+        if ((string) ($node->channel ?? 'yamabiko') === 'kcp' || !empty($node->alias_of)) {
+            return false;
+        }
+        $serverId = (int) ($node->server_id ?? 0);
+        if ($serverId <= 0) {
+            return true;
+        }
+        $firstId = DB::table('v2_onenew_yamabiko_nodes')
+            ->where('server_id', $serverId)
+            ->where('enabled', true)
+            ->whereNull('alias_of')
+            ->where('channel', '!=', 'kcp')
+            ->orderBy('id')
+            ->value('id');
+        return $firstId !== null && (int) $firstId === (int) $node->id;
+    }
+
+    public static function nodeTunAddr(object $server, object $node): string
+    {
+        if (self::isPrimaryYamabikoNode($node)) {
+            $base = trim((string) ($server->tun_addr ?? ''));
+            return $base !== '' ? $base : '10.9.0.1/24';
+        }
+        $nid = (int) $node->id;
+        $octet = 9 + ($nid % 200);
+        return "10.{$octet}.0.1/24";
+    }
+
+    public static function meterHostForNode(object $node, ?object $server = null): string
     {
         if ((string) $node->channel === 'kcp') {
             return '127.0.0.1';
+        }
+        if ($server !== null) {
+            return explode('/', self::nodeTunAddr($server, $node), 2)[0] ?: '10.9.0.1';
         }
         $nid = (int) $node->id;
         return '10.' . (9 + ($nid % 240)) . '.0.1';
@@ -84,7 +117,7 @@ final class YamabikoService
     public static function renderNodeMeterBlock(object $server, object $node, string $panelUrl, int $upstreamPort = 0, bool $enableReport = true): string
     {
         $nid = (int) $node->id;
-        $meterHost = self::meterHostForNode($node);
+        $meterHost = self::meterHostForNode($node, $server);
         $meterPort = self::meterPortForNode($nid);
         $legacyUnit = "ymbk-meter-node-{$nid}.service";
         $legacyRcUnit = "ymbk-meter-node-{$nid}";
@@ -925,7 +958,7 @@ YAML . "\n";
     /**
      * Render a standard tsubasa:// share URI compatible with official yamabiko and byJoey/tsubasactl.
      */
-    public static function renderTsubasaUri(object $server, object $peer, ?string $label = null, bool $tcpFallback = false): ?string
+    public static function renderTsubasaUri(object $server, object $peer, ?string $label = null, bool $tcpFallback = false, ?string $clientIp = null): ?string
     {
         $password = trim((string) ($peer->password ?? ''));
         $host = trim((string) ($server->host ?? ''));
@@ -1012,6 +1045,9 @@ YAML . "\n";
             if (isset($server->streams_tcp) && !((bool) $server->streams_tcp)) {
                 $query['streams'] = '0';
             }
+            if ($clientIp !== null && trim($clientIp) !== '') {
+                $query['ip'] = trim($clientIp);
+            }
         }
 
         $userInfo = implode(':', array_map('rawurlencode', explode(':', $password, 2)));
@@ -1063,11 +1099,69 @@ YAML . "\n";
     }
 
     /**
+     * Render a clean subscription for iOS YamabikoVPN (NEPacketTunnelProvider):
+     * - Omits synthetic info-banner nodes ("剩余流量" / "套餐到期")
+     * - Omits faketcp-only nodes (unsupported on unjailbroken iOS)
+     * - Includes ip=<userTunnelIp>/24 so DNS/UDP source IP matches server peers.toml & NAT
+     * - Defaults to primary (10.9.0.1/24) nodes so switching nodes never breaks DNS
+     */
+    public static function renderUserYamabikoIosSubscription(object $user, bool $includeAllUdp = false): string
+    {
+        if (self::userPeerStatus($user) !== 'active') {
+            return '';
+        }
+        $nodes = array_values(array_filter(self::nodesForUser($user), fn ($n) => (string) $n->channel !== 'kcp'));
+        if (empty($nodes)) {
+            return '';
+        }
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
+        $serverMap = DB::table('v2_onenew_yamabiko_servers')
+            ->whereIn('id', $serverIds)
+            ->get()
+            ->keyBy('id')
+            ->all();
+
+        $links = [];
+        foreach ($nodes as $n) {
+            $srv = $serverMap[(int) $n->server_id] ?? null;
+            if (!$srv) {
+                continue;
+            }
+            $eff = self::effectiveNodeServer($srv, $n);
+            $tr = strtolower(trim((string) ($eff->ymbk_transport ?? 'udp')));
+            if ($tr === 'faketcp') {
+                continue;
+            }
+            $isAlias = !empty($n->alias_of);
+            $primaryTarget = $isAlias
+                ? DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $n->alias_of)->first()
+                : $n;
+            $isPrimary = $primaryTarget !== null && self::isPrimaryYamabikoNode($primaryTarget);
+            if (!$includeAllUdp && !$isPrimary) {
+                continue;
+            }
+            $tunAddr = $primaryTarget !== null ? self::nodeTunAddr($srv, $primaryTarget) : ($srv->tun_addr ?: '10.9.0.1/24');
+            $ipServer = (object) array_merge((array) $eff, ['tun_addr' => $tunAddr]);
+            $mask = explode('/', $tunAddr, 2)[1] ?? '24';
+            $clientIp = explode('/', self::userTunnelIp($ipServer, (int) $user->id), 2)[0] . '/' . $mask;
+            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp);
+            if ($uri !== null) {
+                $links[] = $uri;
+            }
+        }
+        return implode("\n", $links);
+    }
+
+    /**
      * @return array{toml: string, active_count: int}
      */
-    public static function renderPeersToml(object $server, ?int $now = null): array
+    public static function renderPeersToml(object $server, ?int $now = null, ?string $tunAddrOverride = null): array
     {
         $now ??= time();
+        $ipServer = ($tunAddrOverride !== null && trim($tunAddrOverride) !== '')
+            ? (object) array_merge((array) $server, ['tun_addr' => trim($tunAddrOverride)])
+            : $server;
         $peers = DB::table('v2_onenew_yamabiko_peers')
             ->where('server_id', (int) $server->id)
             ->orderBy('id')
@@ -1113,7 +1207,7 @@ YAML . "\n";
                 ->whereIn('group_id', array_keys($groupIds))
                 ->orderBy('id')
                 ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
-            $tunBase = explode('/', trim((string) ($server->tun_addr ?: '10.9.0.1/24')))[0] ?? '10.9.0.1';
+            $tunBase = explode('/', trim((string) ($ipServer->tun_addr ?: '10.9.0.1/24')))[0] ?? '10.9.0.1';
             $tunSegs = explode('.', $tunBase);
             $ipA = (count($tunSegs) === 4 && ctype_digit($tunSegs[0])) ? (int) $tunSegs[0] : 10;
             $ipB = (count($tunSegs) === 4 && ctype_digit($tunSegs[1])) ? (int) $tunSegs[1] : 9;
@@ -1136,7 +1230,7 @@ YAML . "\n";
                 $seenNames[$name] = true;
                 $activeCount++;
                 $password = self::escapeTomlString(self::userPeerPassword($server, $user));
-                $rawTunnelIp = self::userTunnelIp($server, (int) $user->id);
+                $rawTunnelIp = self::userTunnelIp($ipServer, (int) $user->id);
                 // Ensure unique tunnel_ip per peer: modulo assignment collides when user_id wraps past 150.
                 while (isset($seenIps[$rawTunnelIp])) {
                     if ($nextOct4 > 254) {
@@ -2578,8 +2672,8 @@ SBLK;
 
         if ((string) $node->channel !== 'kcp') {
             $tunName = "tsub{$nid}";
-            $octet = 9 + ($nid % 200);
-            $tunAddr = "10.{$octet}.0.1/24";
+            $isPrimaryNode = self::isPrimaryYamabikoNode($node);
+            $tunAddr = self::nodeTunAddr($server, $node);
             $udpStart = max(1, min(65535, (int) ($eff->udp_port_start ?? 15300)));
             $udpEnd = max($udpStart, min(65535, (int) ($eff->udp_port_end ?? 15331)));
             $listenSpec = $udpStart === $udpEnd ? ":{$udpStart}" : ":{$udpStart}-{$udpEnd}";
@@ -2638,7 +2732,7 @@ SBLK;
             $peersSyncUnit = "tsubasa-node-{$nid}-peers-sync";
             $peersUrl = rtrim($panelUrl, '/')
                 . '/api/onenew/yamabiko/server/' . (int) $server->id
-                . '/peers.toml';
+                . '/peers.toml' . ($isPrimaryNode ? '' : ('?node=' . $nid));
             $syncToken = (string) $server->sync_token;
             $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -control \"127.0.0.1:{$ctrlPort}\" -peers {$peersFile}";
 
