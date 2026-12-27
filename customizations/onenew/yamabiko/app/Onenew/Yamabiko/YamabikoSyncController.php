@@ -169,10 +169,18 @@ class YamabikoSyncController extends Controller
             ]);
         }
         if ($flag === 'tsubasa' || $flag === 'tsubasa-b64') {
-            $body = YamabikoService::renderUserTsubasaSubscription($user, $flag === 'tsubasa-b64');
+            $isV2rayN = str_contains($ua, 'v2rayn');
+            $body = YamabikoService::renderUserTsubasaSubscription(
+                $user,
+                $flag === 'tsubasa-b64',
+                $isV2rayN, // includeFaketcp
+                $isV2rayN, // includeInfoNodes
+                true       // includeClientIp (v2rayN ignores unknown ip= param; iOS/Android require it)
+            );
             return response($body, 200, [
                 'Content-Type' => 'text/plain; charset=UTF-8',
                 'Cache-Control' => 'no-store',
+                'Vary' => 'User-Agent',
                 'subscription-userinfo' => $userInfoHeader,
                 'profile-update-interval' => '1',
             ]);

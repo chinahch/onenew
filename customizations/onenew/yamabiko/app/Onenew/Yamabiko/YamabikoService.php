@@ -1167,7 +1167,13 @@ YAML . "\n";
         return 'tsubasa://' . $userInfo . '@' . $addr . ($qs !== '' ? '?' . $qs : '') . '#' . rawurlencode($displayName);
     }
 
-    public static function renderUserTsubasaSubscription(object $user, bool $asBase64 = false): string
+    public static function renderUserTsubasaSubscription(
+        object $user,
+        bool $asBase64 = false,
+        bool $includeFaketcp = true,
+        bool $includeInfoNodes = true,
+        bool $includeClientIp = true
+    ): string
     {
         if (self::userPeerStatus($user) !== 'active') {
             return '';
@@ -1183,6 +1189,21 @@ YAML . "\n";
             ->keyBy('id')
             ->all();
 
+        $aliasMap = [];
+        if ($includeClientIp) {
+            $aliasIds = array_values(array_unique(array_filter(array_map(
+                fn ($n) => !empty($n->alias_of) ? (int) $n->alias_of : 0,
+                $nodes
+            ))));
+            if (!empty($aliasIds)) {
+                $aliasMap = DB::table('v2_onenew_yamabiko_nodes')
+                    ->whereIn('id', $aliasIds)
+                    ->get()
+                    ->keyBy('id')
+                    ->all();
+            }
+        }
+
         $links = [];
         foreach ($nodes as $n) {
             $srv = $serverMap[(int) $n->server_id] ?? null;
@@ -1190,13 +1211,31 @@ YAML . "\n";
                 continue;
             }
             $eff = self::effectiveNodeServer($srv, $n);
+            $tr = strtolower(trim((string) ($eff->ymbk_transport ?? 'udp')));
+            if (!$includeFaketcp) {
+                if ($tr === 'faketcp') {
+                    continue;
+                }
+                if ($tr === 'faketcp-auto' || $tr === 'auto') {
+                    $eff->ymbk_transport = 'udp';
+                }
+            }
+            $clientIp = null;
+            if ($includeClientIp) {
+                $isAlias = !empty($n->alias_of);
+                $primaryTarget = $isAlias ? ($aliasMap[(int) $n->alias_of] ?? null) : $n;
+                $tunAddr = $primaryTarget !== null ? self::nodeTunAddr($srv, $primaryTarget) : ($srv->tun_addr ?: '10.9.0.1/24');
+                $ipServer = (object) array_merge((array) $eff, ['tun_addr' => $tunAddr]);
+                $mask = explode('/', $tunAddr, 2)[1] ?? '24';
+                $clientIp = explode('/', self::userTunnelIp($ipServer, (int) $user->id), 2)[0] . '/' . $mask;
+            }
             $peer = self::buildBoundPeerObject($eff, $user, $n);
-            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false);
+            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp);
             if ($uri !== null) {
                 $links[] = $uri;
             }
         }
-        if (!empty($links)) {
+        if ($includeInfoNodes && !empty($links)) {
             $firstBase = explode('#', $links[0], 2)[0];
             $infoLabels = self::subscriptionInfoLabels($user);
             array_unshift(
