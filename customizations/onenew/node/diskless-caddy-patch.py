@@ -162,7 +162,7 @@ var (
 
 var (
 	runtimeMetaMu      sync.RWMutex
-	runtimeNodeVersion = "v0.1.26"
+	runtimeNodeVersion = "v0.1.27"
 	runtimeReleaseBase = ""
 )
 
@@ -577,15 +577,17 @@ func (c *Client) ReportTunnelStatus(ctx context.Context, jobID, lease, state str
 }
 
 type SelfStealJob struct {
-	ID      string `json:"id"`
-	Lease   string `json:"lease"`
-	Expires int64  `json:"expires_at"`
-	Action  string `json:"action"`
-	Domain  string `json:"domain,omitempty"`
-	Port    int    `json:"port,omitempty"`
+	ID        string `json:"id"`
+	Lease     string `json:"lease"`
+	Expires   int64  `json:"expires_at"`
+	Action    string `json:"action"`
+	Domain    string `json:"domain,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	XhttpPath string `json:"xhttp_path,omitempty"`
+	XhttpPort int    `json:"xhttp_port,omitempty"`
 }
 
-func (c *Client) PollSelfSteal(ctx context.Context, installed, running bool, domain string, port int, version, assistantVersion string) (*SelfStealJob, error) {
+func (c *Client) PollSelfSteal(ctx context.Context, installed, running bool, domain string, port int, xhttpPath string, xhttpPort int, version, assistantVersion string) (*SelfStealJob, error) {
 	instStr, runStr := "0", "0"
 	if installed {
 		instStr = "1"
@@ -600,6 +602,8 @@ func (c *Client) PollSelfSteal(ctx context.Context, installed, running bool, dom
 		"running":           {runStr},
 		"domain":            {domain},
 		"port":              {fmt.Sprint(port)},
+		"xhttp_path":        {xhttpPath},
+		"xhttp_port":        {fmt.Sprint(xhttpPort)},
 		"version":           {version},
 		"assistant_version": {assistantVersion},
 	}
@@ -630,7 +634,7 @@ func (c *Client) PollSelfSteal(ctx context.Context, installed, running bool, dom
 	return out.Job, nil
 }
 
-func (c *Client) ReportSelfStealStatus(ctx context.Context, jobID, lease, state string, installed, running bool, domain string, port int, version, errorCode string) error {
+func (c *Client) ReportSelfStealStatus(ctx context.Context, jobID, lease, state string, installed, running bool, domain string, port int, xhttpPath string, xhttpPort int, version, errorCode string) error {
 	if jobID == "" || lease == "" {
 		return errors.New("missing self-steal job lease")
 	}
@@ -642,6 +646,8 @@ func (c *Client) ReportSelfStealStatus(ctx context.Context, jobID, lease, state 
 		"running":    running,
 		"domain":     domain,
 		"port":       port,
+		"xhttp_path": xhttpPath,
+		"xhttp_port": xhttpPort,
 		"version":    version,
 		"error_code": errorCode,
 	}
@@ -1089,8 +1095,9 @@ const (
 var (
 	tunnelTokenRE    = regexp.MustCompile(`^[A-Za-z0-9_-]+={0,2}$`)
 	cloudflaredVerRE = regexp.MustCompile(`([0-9]{4}\.[0-9]+\.[0-9]+)`)
-	disguiseDomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	disguiseVerRE    = regexp.MustCompile(`v([0-9]+\.[0-9]+\.[0-9]+)`)
+	disguiseDomainRE    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	disguiseVerRE       = regexp.MustCompile(`v([0-9]+\.[0-9]+\.[0-9]+)`)
+	disguiseXhttpPathRE = regexp.MustCompile(`^/[A-Za-z0-9/_.-]{1,127}$`)
 )
 
 func detectServiceManager() string {
@@ -1252,9 +1259,11 @@ func (o *Orchestrator) pollAndApplyTunnel(ctx context.Context) {
 }
 
 type selfStealSavedState struct {
-	Mode   string `json:"mode,omitempty"`
-	Domain string `json:"domain"`
-	Port   int    `json:"port"`
+	Mode      string `json:"mode,omitempty"`
+	Domain    string `json:"domain"`
+	Port      int    `json:"port"`
+	XhttpPath string `json:"xhttp_path,omitempty"`
+	XhttpPort int    `json:"xhttp_port,omitempty"`
 }
 
 type selfStealStatus struct {
@@ -1262,6 +1271,8 @@ type selfStealStatus struct {
 	Running   bool
 	Domain    string
 	Port      int
+	XhttpPath string
+	XhttpPort int
 	Version   string
 }
 
@@ -1305,7 +1316,36 @@ func validDisguiseDomain(raw string) (string, bool) {
 	return d, disguiseDomainRE.MatchString(d)
 }
 
-func renderDisguiseCaddyfile(domain string, port int, siteDir string) (string, error) {
+func validXhttpPath(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if len(p) < 2 || len(p) > 128 || !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	if strings.Contains(p, "..") || strings.Trim(p, "/") == "" {
+		return "", false
+	}
+	if !disguiseXhttpPathRE.MatchString(p) {
+		return "", false
+	}
+	return p, true
+}
+
+func validateDisguiseXhttp(rawPath string, rawPort int, listenPort int) (string, int, error) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" && rawPort == 0 {
+		return "", 0, nil
+	}
+	validPath, ok := validXhttpPath(p)
+	if !ok {
+		return "", 0, errors.New("invalid_xhttp")
+	}
+	if rawPort < 1 || rawPort > 65535 || rawPort == 80 || rawPort == listenPort {
+		return "", 0, errors.New("invalid_xhttp")
+	}
+	return validPath, rawPort, nil
+}
+
+func renderDisguiseCaddyfile(domain string, port int, siteDir string, xhttpPath string, xhttpPort int) (string, error) {
 	d, ok := validDisguiseDomain(domain)
 	if !ok {
 		return "", errors.New("invalid_domain")
@@ -1313,10 +1353,21 @@ func renderDisguiseCaddyfile(domain string, port int, siteDir string) (string, e
 	if port < 1 || port > 65535 || port == 80 {
 		return "", errors.New("invalid_port")
 	}
-	if port == 443 {
-		return fmt.Sprintf("{\n\tadmin off\n}\n\n%s {\n\troot * %s\n\tfile_server\n}\n", d, siteDir), nil
+	cleanXhttpPath, cleanXhttpPort, err := validateDisguiseXhttp(xhttpPath, xhttpPort, port)
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("{\n\tadmin off\n}\n\nhttp://%s:80 {\n\trespond \"OK\" 200\n}\n\nhttps://%s:%d {\n\tbind 127.0.0.1\n\troot * %s\n\tfile_server\n}\n", d, d, port, siteDir), nil
+	globalBlock := "{\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2 h3\n\t}\n}\n\n"
+	var body string
+	if cleanXhttpPath != "" {
+		body = fmt.Sprintf("\thandle %s* {\n\t\treverse_proxy h2c://127.0.0.1:%d {\n\t\t\tflush_interval -1\n\t\t}\n\t}\n\thandle {\n\t\troot * %s\n\t\tfile_server\n\t}\n", cleanXhttpPath, cleanXhttpPort, siteDir)
+	} else {
+		body = fmt.Sprintf("\troot * %s\n\tfile_server\n", siteDir)
+	}
+	if port == 443 {
+		return fmt.Sprintf("%s%s {\n%s}\n", globalBlock, d, body), nil
+	}
+	return fmt.Sprintf("%shttp://%s:80 {\n\trespond \"OK\" 200\n}\n\nhttps://%s:%d {\n\tbind 127.0.0.1\n%s}\n", globalBlock, d, d, port, body), nil
 }
 
 func currentSelfStealStatus(mgr string) selfStealStatus {
@@ -1328,6 +1379,8 @@ func currentSelfStealStatus(mgr string) selfStealStatus {
 		_ = json.Unmarshal(raw, &saved)
 		st.Domain = saved.Domain
 		st.Port = saved.Port
+		st.XhttpPath = saved.XhttpPath
+		st.XhttpPort = saved.XhttpPort
 	}
 	if saved.Mode == "existing" && saved.Domain != "" && saved.Port > 0 {
 		st.Installed = true
@@ -1416,13 +1469,13 @@ func (o *Orchestrator) pollAndApplySelfSteal(ctx context.Context) {
 	}
 	mgr := detectServiceManager()
 	st := currentSelfStealStatus(mgr)
-	job, err := o.client.PollSelfSteal(ctx, st.Installed, st.Running, st.Domain, st.Port, st.Version, cur)
+	job, err := o.client.PollSelfSteal(ctx, st.Installed, st.Running, st.Domain, st.Port, st.XhttpPath, st.XhttpPort, st.Version, cur)
 	if err != nil || job == nil {
 		return
 	}
 	report := func(state, code string) {
 		curSt := currentSelfStealStatus(mgr)
-		_ = o.client.ReportSelfStealStatus(ctx, job.ID, job.Lease, state, curSt.Installed, curSt.Running, curSt.Domain, curSt.Port, curSt.Version, code)
+		_ = o.client.ReportSelfStealStatus(ctx, job.ID, job.Lease, state, curSt.Installed, curSt.Running, curSt.Domain, curSt.Port, curSt.XhttpPath, curSt.XhttpPort, curSt.Version, code)
 	}
 	if !uuidRE.MatchString(job.ID) || len(job.Lease) != 64 {
 		return
@@ -1450,7 +1503,12 @@ func (o *Orchestrator) pollAndApplySelfSteal(ctx context.Context) {
 			report("failed", "invalid_port")
 			return
 		}
-		if !currentSelfStealStatus(mgr).Running {
+		xhttpPath, xhttpPort, err := validateDisguiseXhttp(job.XhttpPath, job.XhttpPort, port)
+		if err != nil {
+			report("failed", "invalid_xhttp")
+			return
+		}
+		if xhttpPath == "" && !currentSelfStealStatus(mgr).Running {
 			if existing := probeLocalTLS(domain, 443); existing.Reachable {
 				if !existing.CertValid {
 					report("failed", "cert_invalid")
@@ -1503,16 +1561,16 @@ func (o *Orchestrator) pollAndApplySelfSteal(ctx context.Context) {
 				return
 			}
 		}
-		caddyfile, err := renderDisguiseCaddyfile(domain, port, siteDir)
+		caddyfile, err := renderDisguiseCaddyfile(domain, port, siteDir, xhttpPath, xhttpPort)
 		if err != nil {
-			report("failed", "install_failed")
+			report("failed", err.Error())
 			return
 		}
 		if err := os.WriteFile(filepath.Join(caddySiteDirPath, "Caddyfile"), []byte(caddyfile), 0644); err != nil {
 			report("failed", "install_failed")
 			return
 		}
-		sb, _ := json.Marshal(selfStealSavedState{Mode: "managed", Domain: domain, Port: port})
+		sb, _ := json.Marshal(selfStealSavedState{Mode: "managed", Domain: domain, Port: port, XhttpPath: xhttpPath, XhttpPort: xhttpPort})
 		if err := os.WriteFile(filepath.Join(caddySiteDirPath, "state.json"), sb, 0644); err != nil {
 			report("failed", "install_failed")
 			return
@@ -1818,13 +1876,35 @@ func TestDisguiseDomainAndCaddyfileRender(t *testing.T) {
 	if _, ok := validDisguiseDomain("bad domain"); ok {
 		t.Fatal("expected invalid domain to fail")
 	}
-	cfg8443, err := renderDisguiseCaddyfile("blog.example.com", 8443, "/etc/caddy-site/site")
-	if err != nil || cfg8443 == "" {
-		t.Fatalf("render 8443 failed: %v", err)
+	cfg8443, err := renderDisguiseCaddyfile("blog.example.com", 8443, "/etc/caddy-site/site", "", 0)
+	if err != nil || !strings.Contains(cfg8443, "protocols h1 h2 h3") {
+		t.Fatalf("render 8443 failed: %v\n%s", err, cfg8443)
 	}
-	cfg443, err := renderDisguiseCaddyfile("blog.example.com", 443, "/etc/caddy-site/site")
-	if err != nil || cfg443 == "" {
-		t.Fatalf("render 443 failed: %v", err)
+	cfg443, err := renderDisguiseCaddyfile("blog.example.com", 443, "/etc/caddy-site/site", "", 0)
+	if err != nil || !strings.Contains(cfg443, "protocols h1 h2 h3") {
+		t.Fatalf("render 443 failed: %v\n%s", err, cfg443)
+	}
+	cfgXh443, err := renderDisguiseCaddyfile("blog.example.com", 443, "/etc/caddy-site/site", "/edge-xh", 10088)
+	if err != nil || !strings.Contains(cfgXh443, "handle /edge-xh* {") || !strings.Contains(cfgXh443, "reverse_proxy h2c://127.0.0.1:10088") {
+		t.Fatalf("render xhttp 443 failed: %v\n%s", err, cfgXh443)
+	}
+	cfgXh8443, err := renderDisguiseCaddyfile("blog.example.com", 8443, "/etc/caddy-site/site", "/api/xh", 10089)
+	if err != nil || !strings.Contains(cfgXh8443, "bind 127.0.0.1") || !strings.Contains(cfgXh8443, "reverse_proxy h2c://127.0.0.1:10089") {
+		t.Fatalf("render xhttp 8443 failed: %v\n%s", err, cfgXh8443)
+	}
+	for _, bad := range []struct {
+		p    string
+		port int
+	}{
+		{"/", 10088},
+		{"/../x", 10088},
+		{"/edge", 8443},
+		{"/edge", 0},
+		{"", 10088},
+	} {
+		if _, err := renderDisguiseCaddyfile("blog.example.com", 8443, "/etc/caddy-site/site", bad.p, bad.port); err == nil {
+			t.Fatalf("expected invalid_xhttp for %q %d", bad.p, bad.port)
+		}
 	}
 }
 '''
