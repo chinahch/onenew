@@ -1865,9 +1865,12 @@ func TestDownloadAndExtractCaddyChecksumAndExtraction(t *testing.T) {
 '''
 
 
-MACHINE_OPS_TEST_GO = '''package machine
+MACHINE_OPS_TEST_GO = r'''package machine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDisguiseDomainAndCaddyfileRender(t *testing.T) {
 	if d, ok := validDisguiseDomain("Blog.Example.COM"); !ok || d != "blog.example.com" {
