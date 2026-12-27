@@ -203,4 +203,82 @@ final class SelfStealTest extends TestCase
         $this->assertSame(2048, $transport['max_early_data'] ?? null);
         $this->assertSame('Sec-WebSocket-Protocol', $transport['early_data_header_name'] ?? null);
     }
+
+    public function test_self_steal_xhttp_validation_and_lifecycle(): void
+    {
+        $headers = $this->adminHeaders();
+        $m = $this->machine();
+        $mHeaders = ['Authorization' => 'Bearer ' . $m->token];
+
+        $this->getJson('/api/v3/server/self-steal/poll?machine_id=' . $m->id . '&arch=amd64&installed=0&running=0&domain=&port=0&version=&assistant_version=v0.1.20', $mHeaders)
+            ->assertOk();
+
+        // Reject partial pair
+        $this->postJson('/api/onenew/admin/self-steal/' . $m->id, [
+            'action' => 'install',
+            'domain' => 'xh.example.com',
+            'port' => 443,
+            'xhttp_path' => '/edge',
+        ], $headers)->assertStatus(422);
+
+        // Reject invalid path and colliding port
+        foreach ([
+            ['/', 10088],
+            ['/../secret', 10088],
+            ['/bad path', 10088],
+            ['/edge', 80],
+            ['/edge', 443],
+        ] as [$badPath, $badPort]) {
+            $this->postJson('/api/onenew/admin/self-steal/' . $m->id, [
+                'action' => 'install',
+                'domain' => 'xh.example.com',
+                'port' => 443,
+                'xhttp_path' => $badPath,
+                'xhttp_port' => $badPort,
+            ], $headers)->assertStatus(422);
+        }
+
+        // Valid XHTTP install round-trip
+        $jobId = $this->postJson('/api/onenew/admin/self-steal/' . $m->id, [
+            'action' => 'install',
+            'domain' => 'xh.example.com',
+            'port' => 443,
+            'xhttp_path' => '/edge-xh',
+            'xhttp_port' => 10088,
+        ], $headers)
+            ->assertOk()
+            ->assertJsonPath('xhttp_path', '/edge-xh')
+            ->assertJsonPath('xhttp_port', 10088)
+            ->json('id');
+
+        $poll = $this->getJson('/api/v3/server/self-steal/poll?machine_id=' . $m->id . '&arch=amd64&installed=0&running=0&domain=&port=0&version=&assistant_version=v0.1.20', $mHeaders)
+            ->assertOk()
+            ->assertJsonPath('job.id', $jobId)
+            ->assertJsonPath('job.xhttp_path', '/edge-xh')
+            ->assertJsonPath('job.xhttp_port', 10088);
+
+        $this->postJson('/api/v3/server/self-steal/' . $jobId . '/status', [
+            'machine_id' => $m->id,
+            'lease' => $poll->json('job.lease'),
+            'state' => 'succeeded',
+            'installed' => true,
+            'running' => true,
+            'domain' => 'xh.example.com',
+            'port' => 443,
+            'xhttp_path' => '/edge-xh',
+            'xhttp_port' => 10088,
+            'version' => '2.9.1',
+            'error_code' => '',
+        ], $mHeaders)->assertOk();
+
+        $this->getJson('/api/onenew/admin/self-steal/' . $m->id, $headers)
+            ->assertOk()
+            ->assertJsonPath('xhttp_path', '/edge-xh')
+            ->assertJsonPath('xhttp_port', 10088);
+
+        $this->getJson('/api/onenew/admin/self-steal', $headers)
+            ->assertOk()
+            ->assertJsonPath('data.0.xhttp_path', '/edge-xh')
+            ->assertJsonPath('data.0.xhttp_port', 10088);
+    }
 }

@@ -34,6 +34,8 @@ final class SelfStealController extends Controller
             'action' => ['required', Rule::in(SelfStealService::ACTIONS)],
             'domain' => ['nullable', 'string', 'max:253'],
             'port' => ['nullable', 'integer', 'min:1', 'max:65535'],
+            'xhttp_path' => ['nullable', 'string', 'max:128'],
+            'xhttp_port' => ['nullable', 'integer', 'min:0', 'max:65535'],
             'command' => 'prohibited',
             'script' => 'prohibited',
             'url' => 'prohibited',
@@ -43,7 +45,9 @@ final class SelfStealController extends Controller
             $data['action'],
             $data['domain'] ?? null,
             isset($data['port']) ? (int) $data['port'] : null,
-            (int) Auth::guard('sanctum')->id()
+            (int) Auth::guard('sanctum')->id(),
+            $data['xhttp_path'] ?? null,
+            isset($data['xhttp_port']) ? (int) $data['xhttp_port'] : null
         ));
     }
 
@@ -63,6 +67,8 @@ final class SelfStealController extends Controller
             'running' => 'required|boolean',
             'domain' => 'nullable|string|max:253',
             'port' => 'nullable|integer|min:0|max:65535',
+            'xhttp_path' => 'nullable|string|max:128',
+            'xhttp_port' => 'nullable|integer|min:0|max:65535',
             'version' => 'nullable|string|max:64',
             'assistant_version' => ['required', 'regex:/^v[0-9]+\.[0-9]+\.[0-9]+$/D'],
         ]);
@@ -81,6 +87,8 @@ final class SelfStealController extends Controller
             'running' => 'required|boolean',
             'domain' => 'nullable|string|max:253',
             'port' => 'nullable|integer|min:0|max:65535',
+            'xhttp_path' => 'nullable|string|max:128',
+            'xhttp_port' => 'nullable|integer|min:0|max:65535',
             'version' => 'nullable|string|max:64',
             'error_code' => ['nullable', Rule::in(array_merge([''], SelfStealService::ERRORS))],
             'logs' => 'prohibited',

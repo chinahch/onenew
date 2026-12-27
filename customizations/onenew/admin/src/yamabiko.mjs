@@ -166,9 +166,6 @@ const LOOK_SITE_PRESETS = [
   'www.bing.com',
   'www.intel.com',
   'www.dell.com',
-  'www.mozilla.org',
-  'cdn.jsdelivr.net',
-  'www.figma.com',
 ];
 
 const emptyServer = () => ({
@@ -323,6 +320,7 @@ export function YamabikoPage({ react: React, get, post }) {
   const allGroups = data.groups || [];
   const allNodes = data.nodes || [];
   const allLandings = data.landings || [];
+  const selfStealSites = Array.isArray(data.self_steal_sites) ? data.self_steal_sites : [];
   const groupNameMap = Object.fromEntries(allGroups.map(g => [g.id, g.name]));
   const serverNameMap = Object.fromEntries((data.servers || []).map(s => [s.id, s.name]));
   const landingNameMap = Object.fromEntries(allLandings.map(l => [l.id, l.name]));
@@ -1046,8 +1044,21 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('label', { className: 'onenew-ymbk-field', style: disStyle(!isQuicLook) }, !isQuicLook ? '客户端 SNI（仅 QUIC/TLS 生效）' : '客户端 SNI (look-name)',
                     h('input', { disabled: !isQuicLook, value: nodeModal.look_name || '', onChange: e => setNodeModal({ ...nodeModal, look_name: e.target.value }), placeholder: DEFAULT_LOOK_NAME })),
                   isQuicLook && h('div', { className: 'onenew-ymbk-field', style: { gridColumn: '1 / -1' } },
-                    h('span', { className: 'onenew-ymbk-rules-sub', style: { marginTop: 0 } }, '回落站预设（非 CF，支持 HTTP/3 + X25519MLKEM768，点击同步填入回源与 SNI）'),
+                    h('span', { className: 'onenew-ymbk-rules-sub', style: { marginTop: 0 } },
+                      selfStealSites.length
+                        ? '本机 Self-Steal 伪装站（推荐，直接回落 127.0.0.1，零 ProxyIP 风险，H2/H3 同证书）与非共享 CDN 预设'
+                        : '回落站预设（非 CF/Fastly/CloudFront；建议在「服务器管理 → 伪装站」部署本机 Self-Steal 后一键绑定 127.0.0.1）'),
                     h('div', { className: 'onenew-ymbk-chips' },
+                      selfStealSites.map(s => {
+                        const targetSite = `127.0.0.1:${Number(s.port || 8443)}`;
+                        const active = (nodeModal.look_site || '').trim() === targetSite && (nodeModal.look_name || '').trim() === s.domain;
+                        return h('button', {
+                          key: `ss-${s.machine_id}-${s.domain}-${s.port}`,
+                          type: 'button',
+                          className: `onenew-ymbk-chip${active ? ' is-on' : ''}`,
+                          onClick: () => setNodeModal({ ...nodeModal, look_mode: 'quic', look_site: targetSite, look_name: s.domain }),
+                        }, `⚡ ${s.name ? `${s.name} · ` : ''}${s.domain} (${targetSite})`);
+                      }),
                       LOOK_SITE_PRESETS.map(host => {
                         const targetSite = `${host}:443`;
                         const active = (nodeModal.look_site || '').trim() === targetSite && (nodeModal.look_name || '').trim() === host;

@@ -18,6 +18,7 @@ final class SelfStealService
         'uninstall_failed',
         'invalid_domain',
         'invalid_port',
+        'invalid_xhttp',
         'port_80_in_use',
         'cert_invalid',
         'missing_tls13',
@@ -116,25 +117,53 @@ final class SelfStealService
         return $transport;
     }
 
+    public static function normalizeXhttp(?string $path, ?int $port, int $listenPort): array
+    {
+        $cleanPath = trim((string) ($path ?? ''));
+        $cleanPort = $port !== null ? (int) $port : 0;
+        if ($cleanPath === '' && $cleanPort === 0) {
+            return ['', 0];
+        }
+        if ($cleanPath === '' || $cleanPort === 0) {
+            abort(422, 'XHTTP 反代路径与本地端口须同时填写或同时留空');
+        }
+        if (
+            strlen($cleanPath) < 2
+            || strlen($cleanPath) > 128
+            || !str_starts_with($cleanPath, '/')
+            || str_contains($cleanPath, '..')
+            || trim($cleanPath, '/') === ''
+            || preg_match('/^\/[A-Za-z0-9\/_.-]{1,127}$/D', $cleanPath) !== 1
+        ) {
+            abort(422, 'XHTTP 反代路径格式无效（须以 / 开头，仅允许字母、数字、/、_、-、.，且不能为 / 或包含 ..）');
+        }
+        if ($cleanPort < 1 || $cleanPort > 65535 || $cleanPort === 80 || $cleanPort === $listenPort) {
+            abort(422, '本地 XHTTP 后端端口无效（需在 1–65535 之间，不能为 80 且不能与回落端口相同）');
+        }
+        return [$cleanPath, $cleanPort];
+    }
+
     public static function summaryForMachine(ServerMachine $m): array
     {
         try {
             $row = DB::table(self::AGENTS)->where('machine_id', $m->id)->first();
             if (!$row || (!$row->installed && !$row->running)) {
-                return ['installed' => false, 'domain' => '', 'port' => 0];
+                return ['installed' => false, 'domain' => '', 'port' => 0, 'xhttp_path' => '', 'xhttp_port' => 0];
             }
             $identity = (string) $m->onenew_identity;
             $credHash = hash('sha256', (string) $m->token);
             if (!hash_equals((string) $row->identity, $identity) || !hash_equals((string) $row->credential_hash, $credHash)) {
-                return ['installed' => false, 'domain' => '', 'port' => 0];
+                return ['installed' => false, 'domain' => '', 'port' => 0, 'xhttp_path' => '', 'xhttp_port' => 0];
             }
             return [
                 'installed' => true,
                 'domain' => (string) $row->domain,
                 'port' => (int) $row->port,
+                'xhttp_path' => (string) ($row->xhttp_path ?? ''),
+                'xhttp_port' => (int) ($row->xhttp_port ?? 0),
             ];
         } catch (\Throwable) {
-            return ['installed' => false, 'domain' => '', 'port' => 0];
+            return ['installed' => false, 'domain' => '', 'port' => 0, 'xhttp_path' => '', 'xhttp_port' => 0];
         }
     }
 
@@ -157,6 +186,8 @@ final class SelfStealService
                 'running' => (bool) $row->running,
                 'domain' => (string) $row->domain,
                 'port' => (int) $row->port,
+                'xhttp_path' => (string) ($row->xhttp_path ?? ''),
+                'xhttp_port' => (int) ($row->xhttp_port ?? 0),
             ];
         }
         return $out;
@@ -242,6 +273,8 @@ final class SelfStealService
                 'running' => $valid ? (bool) $a->running : false,
                 'domain' => $valid ? (string) $a->domain : '',
                 'port' => $valid ? (int) $a->port : 8443,
+                'xhttp_path' => $valid ? (string) ($a->xhttp_path ?? '') : '',
+                'xhttp_port' => $valid ? (int) ($a->xhttp_port ?? 0) : 0,
                 'version' => $valid && (string) $a->version !== '' ? (string) $a->version : null,
                 'arch' => $valid ? (string) $a->arch : null,
                 'assistant_version' => $valid ? (string) $a->assistant_version : null,
@@ -251,9 +284,9 @@ final class SelfStealService
         });
     }
 
-    public function create(int $machineId, string $action, ?string $domain, ?int $port, int $adminId): array
+    public function create(int $machineId, string $action, ?string $domain, ?int $port, int $adminId, ?string $xhttpPath = null, ?int $xhttpPort = null): array
     {
-        return $this->locked(function () use ($machineId, $action, $domain, $port, $adminId) {
+        return $this->locked(function () use ($machineId, $action, $domain, $port, $adminId, $xhttpPath, $xhttpPort) {
             $m = ServerMachine::lockForUpdate()->findOrFail($machineId);
             $a = DB::table(self::AGENTS)->where('machine_id', $m->id)->first();
             abort_unless($m->is_active && $this->matches($a, $m), 422, '请先在该服务器更新支持伪装站管理的升级助手');
@@ -276,6 +309,8 @@ final class SelfStealService
 
             $cleanDomain = '';
             $cleanPort = 8443;
+            $cleanXhttpPath = '';
+            $cleanXhttpPort = 0;
             if ($action === 'install') {
                 $cleanDomain = strtolower(trim((string) $domain));
                 abort_unless(
@@ -286,6 +321,7 @@ final class SelfStealService
                 );
                 $cleanPort = $port !== null && $port > 0 ? $port : 8443;
                 abort_unless($cleanPort >= 1 && $cleanPort <= 65535 && $cleanPort !== 80, 422, '本地回落端口无效（需在 1–65535 之间且不能为 80）');
+                [$cleanXhttpPath, $cleanXhttpPort] = self::normalizeXhttp($xhttpPath, $xhttpPort, $cleanPort);
             }
 
             $now = now()->timestamp;
@@ -296,6 +332,8 @@ final class SelfStealService
                 'action' => $action,
                 'domain' => $cleanDomain,
                 'port' => $cleanPort,
+                'xhttp_path' => $cleanXhttpPath,
+                'xhttp_port' => $cleanXhttpPort,
                 'state' => 'pending',
                 'lease_hash' => null,
                 'lease_expires_at' => null,
@@ -337,6 +375,8 @@ final class SelfStealService
                 'running' => (bool) $meta['running'],
                 'domain' => (string) ($meta['domain'] ?? ''),
                 'port' => (int) ($meta['port'] ?? 8443),
+                'xhttp_path' => (string) ($meta['xhttp_path'] ?? ''),
+                'xhttp_port' => (int) ($meta['xhttp_port'] ?? 0),
                 'version' => (string) ($meta['version'] ?? ''),
                 'assistant_version' => $meta['assistant_version'],
                 'seen_at' => $now,
@@ -374,6 +414,10 @@ final class SelfStealService
             if ($job->action === 'install') {
                 $payload['domain'] = (string) $job->domain;
                 $payload['port'] = (int) $job->port;
+                if (!empty($job->xhttp_path) && (int) ($job->xhttp_port ?? 0) > 0) {
+                    $payload['xhttp_path'] = (string) $job->xhttp_path;
+                    $payload['xhttp_port'] = (int) $job->xhttp_port;
+                }
             }
             return $payload;
         });
@@ -417,6 +461,8 @@ final class SelfStealService
                 'running' => (bool) $data['running'],
                 'domain' => (string) ($data['domain'] ?? ''),
                 'port' => (int) ($data['port'] ?? 8443),
+                'xhttp_path' => (string) ($data['xhttp_path'] ?? ''),
+                'xhttp_port' => (int) ($data['xhttp_port'] ?? 0),
                 'version' => (string) ($data['version'] ?? ''),
                 'seen_at' => $now,
                 'updated_at' => $now,
@@ -432,6 +478,8 @@ final class SelfStealService
             'action' => (string) $row->action,
             'domain' => (string) $row->domain,
             'port' => (int) $row->port,
+            'xhttp_path' => (string) ($row->xhttp_path ?? ''),
+            'xhttp_port' => (int) ($row->xhttp_port ?? 0),
             'state' => (string) $row->state,
             'error_code' => $row->error_code ? (string) $row->error_code : null,
             'created_at' => (int) $row->created_at,

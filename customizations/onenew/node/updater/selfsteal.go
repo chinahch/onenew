@@ -26,14 +26,17 @@ const disguiseCaddyBase = "https://github.com/caddyserver/caddy/releases/downloa
 
 var disguiseDomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 var disguiseVersionRE = regexp.MustCompile(`v([0-9]+\.[0-9]+\.[0-9]+)`)
+var disguiseXhttpPathRE = regexp.MustCompile(`^/[A-Za-z0-9/_.-]{1,127}$`)
 
 type SelfStealJob struct {
-	ID      string `json:"id"`
-	Lease   string `json:"lease"`
-	Expires int64  `json:"expires_at"`
-	Action  string `json:"action"`
-	Domain  string `json:"domain,omitempty"`
-	Port    int    `json:"port,omitempty"`
+	ID        string `json:"id"`
+	Lease     string `json:"lease"`
+	Expires   int64  `json:"expires_at"`
+	Action    string `json:"action"`
+	Domain    string `json:"domain,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	XhttpPath string `json:"xhttp_path,omitempty"`
+	XhttpPort int    `json:"xhttp_port,omitempty"`
 }
 
 type SelfStealStatus struct {
@@ -41,13 +44,17 @@ type SelfStealStatus struct {
 	Running   bool
 	Domain    string
 	Port      int
+	XhttpPath string
+	XhttpPort int
 	Version   string
 }
 
 type selfStealState struct {
-	Mode   string `json:"mode,omitempty"` // "existing" or "managed"
-	Domain string `json:"domain"`
-	Port   int    `json:"port"`
+	Mode      string `json:"mode,omitempty"` // "existing" or "managed"
+	Domain    string `json:"domain"`
+	Port      int    `json:"port"`
+	XhttpPath string `json:"xhttp_path,omitempty"`
+	XhttpPort int    `json:"xhttp_port,omitempty"`
 }
 
 type tlsProbeResult struct {
@@ -112,7 +119,36 @@ func validDisguiseDomain(raw string) (string, bool) {
 	return d, disguiseDomainRE.MatchString(d)
 }
 
-func renderDisguiseCaddyfile(domain string, port int, siteDir string) (string, error) {
+func validXhttpPath(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if len(p) < 2 || len(p) > 128 || !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	if strings.Contains(p, "..") || strings.Trim(p, "/") == "" {
+		return "", false
+	}
+	if !disguiseXhttpPathRE.MatchString(p) {
+		return "", false
+	}
+	return p, true
+}
+
+func validateDisguiseXhttp(rawPath string, rawPort int, listenPort int) (string, int, error) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" && rawPort == 0 {
+		return "", 0, nil
+	}
+	validPath, ok := validXhttpPath(p)
+	if !ok {
+		return "", 0, errors.New("invalid_xhttp")
+	}
+	if rawPort < 1 || rawPort > 65535 || rawPort == 80 || rawPort == listenPort {
+		return "", 0, errors.New("invalid_xhttp")
+	}
+	return validPath, rawPort, nil
+}
+
+func renderDisguiseCaddyfile(domain string, port int, siteDir string, xhttpPath string, xhttpPort int) (string, error) {
 	d, ok := validDisguiseDomain(domain)
 	if !ok {
 		return "", errors.New("invalid_domain")
@@ -120,10 +156,21 @@ func renderDisguiseCaddyfile(domain string, port int, siteDir string) (string, e
 	if port < 1 || port > 65535 || port == 80 {
 		return "", errors.New("invalid_port")
 	}
-	if port == 443 {
-		return fmt.Sprintf("{\n\tadmin off\n}\n\n%s {\n\troot * %s\n\tfile_server\n}\n", d, siteDir), nil
+	cleanXhttpPath, cleanXhttpPort, err := validateDisguiseXhttp(xhttpPath, xhttpPort, port)
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("{\n\tadmin off\n}\n\nhttp://%s:80 {\n\trespond \"OK\" 200\n}\n\nhttps://%s:%d {\n\tbind 127.0.0.1\n\troot * %s\n\tfile_server\n}\n", d, d, port, siteDir), nil
+	globalBlock := "{\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2 h3\n\t}\n}\n\n"
+	var body string
+	if cleanXhttpPath != "" {
+		body = fmt.Sprintf("\thandle %s* {\n\t\treverse_proxy h2c://127.0.0.1:%d {\n\t\t\tflush_interval -1\n\t\t}\n\t}\n\thandle {\n\t\troot * %s\n\t\tfile_server\n\t}\n", cleanXhttpPath, cleanXhttpPort, siteDir)
+	} else {
+		body = fmt.Sprintf("\troot * %s\n\tfile_server\n", siteDir)
+	}
+	if port == 443 {
+		return fmt.Sprintf("%s%s {\n%s}\n", globalBlock, d, body), nil
+	}
+	return fmt.Sprintf("%shttp://%s:80 {\n\trespond \"OK\" 200\n}\n\nhttps://%s:%d {\n\tbind 127.0.0.1\n%s}\n", globalBlock, d, d, port, body), nil
 }
 
 func (u *Updater) disguiseBin() string {
@@ -178,6 +225,8 @@ func (u *Updater) selfStealStatus() SelfStealStatus {
 		_ = json.Unmarshal(raw, &saved)
 		st.Domain = saved.Domain
 		st.Port = saved.Port
+		st.XhttpPath = saved.XhttpPath
+		st.XhttpPort = saved.XhttpPort
 	}
 	if saved.Mode == "existing" && saved.Domain != "" && saved.Port > 0 {
 		st.Installed = true
@@ -217,6 +266,8 @@ func (u *Updater) pollSelfSteal() (*SelfStealJob, error) {
 		"running":           {running},
 		"domain":            {st.Domain},
 		"port":              {strconv.Itoa(st.Port)},
+		"xhttp_path":        {st.XhttpPath},
+		"xhttp_port":        {strconv.Itoa(st.XhttpPort)},
 		"version":           {st.Version},
 		"assistant_version": {assistantVersion},
 	}
@@ -234,6 +285,8 @@ func (u *Updater) reportSelfSteal(j SelfStealJob, state, code string) error {
 		"running":    st.Running,
 		"domain":     st.Domain,
 		"port":       st.Port,
+		"xhttp_path": st.XhttpPath,
+		"xhttp_port": st.XhttpPort,
 		"version":    st.Version,
 		"error_code": code,
 	}, nil)
@@ -349,10 +402,15 @@ func (u *Updater) executeSelfSteal(j SelfStealJob) error {
 		if port < 1 || port > 65535 || port == 80 {
 			return fail("invalid_port")
 		}
+		xhttpPath, xhttpPort, err := validateDisguiseXhttp(j.XhttpPath, j.XhttpPort, port)
+		if err != nil {
+			return fail("invalid_xhttp")
+		}
 
 		// Auto-detect an existing local HTTPS server (e.g. OpenResty/Nginx on 127.0.0.1:443)
 		// before attempting to spin up a new Caddy instance on port 80/8443.
-		if !u.isManagedDisguiseRunning() {
+		// Skip when Caddy-fronted XHTTP reverse proxy is requested.
+		if xhttpPath == "" && !u.isManagedDisguiseRunning() {
 			checkPort := 443
 			if existing := u.probeTLS(domain, checkPort); existing.Reachable {
 				if !existing.CertValid {
@@ -396,14 +454,14 @@ func (u *Updater) executeSelfSteal(j SelfStealJob) error {
 				return fail("install_failed")
 			}
 		}
-		caddyfile, err := renderDisguiseCaddyfile(domain, port, siteDir)
+		caddyfile, err := renderDisguiseCaddyfile(domain, port, siteDir, xhttpPath, xhttpPort)
 		if err != nil {
-			return fail("install_failed")
+			return fail(err.Error())
 		}
 		if err := os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte(caddyfile), 0644); err != nil {
 			return fail("install_failed")
 		}
-		stateBytes, _ := json.Marshal(selfStealState{Mode: "managed", Domain: domain, Port: port})
+		stateBytes, _ := json.Marshal(selfStealState{Mode: "managed", Domain: domain, Port: port, XhttpPath: xhttpPath, XhttpPort: xhttpPort})
 		if err := os.WriteFile(filepath.Join(dir, "state.json"), stateBytes, 0644); err != nil {
 			return fail("install_failed")
 		}

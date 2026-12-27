@@ -47,6 +47,24 @@ final class YamabikoService
         return true;
     }
 
+    public static function isLoopbackLookSite(string $lookSite): bool
+    {
+        $raw = trim($lookSite);
+        if ($raw === '') {
+            return false;
+        }
+        if (str_starts_with($raw, '[')) {
+            $end = strpos($raw, ']');
+            $host = $end !== false ? substr($raw, 1, $end - 1) : trim($raw, '[]');
+        } elseif (substr_count($raw, ':') === 1) {
+            $host = explode(':', $raw, 2)[0];
+        } else {
+            $host = $raw;
+        }
+        $host = rtrim(strtolower(trim($host)), '.');
+        return in_array($host, ['127.0.0.1', '::1', 'localhost'], true);
+    }
+
     /**
      * Reject known multi-tenant shared CDN domains/IPs (Cloudflare, Fastly, CloudFront)
      * as -look-site to prevent ProxyIP traffic abuse. Returns a Chinese error string or null.
@@ -2785,8 +2803,11 @@ BASH;
         $landingJsonPath = "/etc/tsubasa/landing-node-{$nid}.json";
         $healthGroups = [];
         $clashSecret = self::landingClashSecret($server, $nid);
-        $lookSiteForBounce = ((string) ($node->channel ?? 'yamabiko') === 'yamabiko' && (string) ($eff->look_mode ?? 'quic') === 'quic')
+        $rawLookSiteForBounce = ((string) ($node->channel ?? 'yamabiko') === 'yamabiko' && (string) ($eff->look_mode ?? 'quic') === 'quic')
             ? (trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE)
+            : '';
+        $lookSiteForBounce = ($rawLookSiteForBounce !== '' && !self::isLoopbackLookSite($rawLookSiteForBounce))
+            ? $rawLookSiteForBounce
             : '';
         $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret, $lookSiteForBounce);
         $healthInstallBlock = self::renderLandingHealthInstallBlock($nid, $panelUrl, $server, $healthGroups, $clashSecret);
@@ -2947,9 +2968,10 @@ SBLK;
             $ymbkTr = trim((string) ($eff->ymbk_transport ?? ''));
             $lookFlags = '';
             if ($lookMode === 'quic') {
-                $lookSite = ($landingCfg !== null)
+                $rawLookSite = trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE;
+                $lookSite = ($landingCfg !== null && !self::isLoopbackLookSite($rawLookSite))
                     ? ('127.0.0.1:' . self::landingLookBouncePort($nid))
-                    : (trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE);
+                    : $rawLookSite;
                 $lookFlags = " -look-site \"{$lookSite}\"";
             }
             $streamsFlag = ((bool) ($eff->streams_tcp ?? true)) ? ' -streams' : '';

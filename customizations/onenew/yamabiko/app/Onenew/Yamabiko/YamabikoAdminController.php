@@ -174,11 +174,19 @@ class YamabikoAdminController extends Controller
             $landings = [];
         }
 
+        $selfStealSites = [];
+        try {
+            $selfStealSites = (new \App\Onenew\SelfSteal\SelfStealService())->listActive();
+        } catch (\Throwable) {
+            $selfStealSites = [];
+        }
+
         return response()->json([
             'servers' => $servers,
             'nodes' => $nodes,
             'groups' => $groups,
             'landings' => $landings,
+            'self_steal_sites' => $selfStealSites,
             'peers' => $peers,
             'settings' => [
                 'client_download_url' => (string) admin_setting('onenew_yamabiko_client_url', ''),
