@@ -2759,6 +2759,18 @@ cat > {$landingJsonPath} <<'EOF_L'
 {$landingJson}
 EOF_L
 chmod 600 {$landingJsonPath}
+if ! command -v nft >/dev/null 2>&1; then
+  echo "[landing] Installing nftables..."
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache nftables
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q nftables
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y -q nftables
+  fi
+fi
 NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
 NFT_APPLY_SYS='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
 if [ "\$INIT_SYS" = "systemd" ]; then
@@ -2791,7 +2803,7 @@ name="{$rcLandingUnit}"
 command="/usr/local/bin/sing-box-ymbk"
 command_args="run -c {$landingJsonPath}"
 command_background="yes"
-pidfile="/run/\${RC_SVCNAME}.pid"
+pidfile="/run/\\\${RC_SVCNAME}.pid"
 output_log="/var/log/{$rcLandingUnit}.log"
 error_log="/var/log/{$rcLandingUnit}.log"
 depend() { need net; after {$rcNodeUnit}; }
