@@ -1102,10 +1102,10 @@ YAML . "\n";
      * Render a clean subscription for iOS YamabikoVPN (NEPacketTunnelProvider):
      * - Omits synthetic info-banner nodes ("剩余流量" / "套餐到期")
      * - Omits faketcp-only nodes (unsupported on unjailbroken iOS)
-     * - Includes ip=<userTunnelIp>/24 so DNS/UDP source IP matches server peers.toml & NAT
-     * - Defaults to primary (10.9.0.1/24) nodes so switching nodes never breaks DNS
+     * - Includes ip=<userTunnelIp>/24 matching each node's server tun-addr & NAT
+     * - Defaults to all UDP nodes (YamabikoVPN switches tun-addr per node)
      */
-    public static function renderUserYamabikoIosSubscription(object $user, bool $includeAllUdp = false): string
+    public static function renderUserYamabikoIosSubscription(object $user, bool $includeAllUdp = true): string
     {
         if (self::userPeerStatus($user) !== 'active') {
             return '';

@@ -149,8 +149,9 @@ class YamabikoSyncController extends Controller
         $ua = strtolower((string) $request->userAgent());
         $userInfoHeader = YamabikoService::subscriptionUserInfoHeader($user);
         $flag = strtolower((string) $request->query('format', $request->query('flag', '')));
-        if ($flag === 'yamabiko-ios' || $flag === 'yamabiko-ios-all') {
-            $body = YamabikoService::renderUserYamabikoIosSubscription($user, $flag === 'yamabiko-ios-all');
+        if ($flag === 'yamabiko-ios' || $flag === 'yamabiko-ios-all' || $flag === 'yamabiko-ios-primary') {
+            $includeAllUdp = ($flag !== 'yamabiko-ios-primary');
+            $body = YamabikoService::renderUserYamabikoIosSubscription($user, $includeAllUdp);
             return response($body, 200, [
                 'Content-Type' => 'text/plain; charset=UTF-8',
                 'Cache-Control' => 'no-store',
