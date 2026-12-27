@@ -235,6 +235,13 @@ class YamabikoAdminController extends Controller
             return response()->json(['message' => '结束端口不能小于起始端口'], 422);
         }
 
+        if ($data['look_mode'] === 'quic') {
+            $cdnErr = YamabikoService::checkSharedCdnLookSite(trim((string) ($data['look_site'] ?? '')) ?: YamabikoService::DEFAULT_LOOK_SITE);
+            if ($cdnErr !== null) {
+                return response()->json(['message' => $cdnErr], 422);
+            }
+        }
+
         $payload = [
             'name' => trim($data['name']),
             'host' => trim($data['host']),
@@ -706,6 +713,12 @@ class YamabikoAdminController extends Controller
             $payload['tcp_listen_port'] = !empty($data['tcp_listen_port']) ? (int) $data['tcp_listen_port'] : null;
             $payload['look_mode'] = (string) ($data['look_mode'] ?? ($server->look_mode ?? 'quic'));
             $payload['look_site'] = trim((string) ($data['look_site'] ?? '')) ?: (string) ($server->look_site ?? YamabikoService::DEFAULT_LOOK_SITE);
+            if ($payload['look_mode'] === 'quic') {
+                $cdnErr = YamabikoService::checkSharedCdnLookSite($payload['look_site']);
+                if ($cdnErr !== null) {
+                    return response()->json(['message' => $cdnErr], 422);
+                }
+            }
             $payload['look_name'] = trim((string) ($data['look_name'] ?? '')) ?: (string) ($server->look_name ?? YamabikoService::DEFAULT_LOOK_NAME);
             $payload['hop_interval'] = trim((string) ($data['hop_interval'] ?? '')) ?: (string) ($server->hop_interval ?? '3m');
             $payload['paths'] = !empty($data['paths']) ? max(1, min(8, (int) $data['paths'])) : (int) ($server->paths ?? 4);

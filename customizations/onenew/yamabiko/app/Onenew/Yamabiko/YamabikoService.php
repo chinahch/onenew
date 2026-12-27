@@ -19,11 +19,122 @@ final class YamabikoService
         'www.bing.com',
         'www.intel.com',
         'www.dell.com',
-        'www.mozilla.org',
-        'cdn.jsdelivr.net',
-        'www.figma.com',
     ];
     public const LANDING_REDIRECT_PORT = 12345;
+
+    private static function ipInCidr(string $ip, string $cidr): bool
+    {
+        [$subnet, $bitsStr] = array_pad(explode('/', $cidr, 2), 2, '');
+        $ipBin = @inet_pton($ip);
+        $subBin = @inet_pton($subnet);
+        if ($ipBin === false || $subBin === false || strlen($ipBin) !== strlen($subBin)) {
+            return false;
+        }
+        $bits = (int) $bitsStr;
+        $maxBits = strlen($ipBin) * 8;
+        if ($bits < 0 || $bits > $maxBits) {
+            return false;
+        }
+        $bytes = intdiv($bits, 8);
+        $rem = $bits % 8;
+        if ($bytes > 0 && substr($ipBin, 0, $bytes) !== substr($subBin, 0, $bytes)) {
+            return false;
+        }
+        if ($rem > 0) {
+            $mask = (0xFF << (8 - $rem)) & 0xFF;
+            return (ord($ipBin[$bytes]) & $mask) === (ord($subBin[$bytes]) & $mask);
+        }
+        return true;
+    }
+
+    /**
+     * Reject known multi-tenant shared CDN domains/IPs (Cloudflare, Fastly, CloudFront)
+     * as -look-site to prevent ProxyIP traffic abuse. Returns a Chinese error string or null.
+     */
+    public static function checkSharedCdnLookSite(string $lookSite): ?string
+    {
+        $raw = trim($lookSite);
+        if ($raw === '') {
+            return null;
+        }
+        if (str_starts_with($raw, '[')) {
+            $end = strpos($raw, ']');
+            $host = $end !== false ? substr($raw, 1, $end - 1) : trim($raw, '[]');
+        } elseif (substr_count($raw, ':') === 1) {
+            $host = explode(':', $raw, 2)[0];
+        } else {
+            $host = $raw;
+        }
+        $host = rtrim(strtolower(trim($host)), '.');
+        if ($host === '' || $host === 'localhost' || $host === '127.0.0.1' || $host === '::1') {
+            return null;
+        }
+
+        $suffixes = [
+            'Cloudflare' => ['cloudflare.com', 'cloudflare.net', 'workers.dev', 'pages.dev', 'jsdelivr.net'],
+            'Fastly' => ['fastly.com', 'fastly.net', 'fastlylb.net', 'mozilla.org'],
+            'CloudFront' => ['cloudfront.net', 'figma.com'],
+        ];
+        foreach ($suffixes as $provider => $domains) {
+            foreach ($domains as $d) {
+                if ($host === $d || str_ends_with($host, '.' . $d)) {
+                    return "伪装回落站点 {$host} 属于 {$provider} 共享 CDN，存在被扫描器当成免费 ProxyIP 滥用封机的风险，请更换为非共享 CDN 站点或自建 HTTPS 站（如 www.bing.com:443 / www.intel.com:443 / www.dell.com:443）";
+                }
+            }
+        }
+
+        $cidrs = [
+            'Cloudflare' => [
+                '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
+                '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20',
+                '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+                '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+                '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32',
+                '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+            ],
+            'Fastly' => [
+                '23.235.32.0/20', '43.249.72.0/22', '103.244.50.0/24', '103.245.222.0/23',
+                '103.245.224.0/24', '104.156.80.0/20', '140.248.64.0/18', '140.248.128.0/17',
+                '146.75.0.0/17', '151.101.0.0/16', '157.52.64.0/18', '167.82.0.0/17',
+                '167.82.128.0/20', '167.82.160.0/20', '167.82.224.0/20', '172.111.64.0/18',
+                '185.31.16.0/22', '199.27.72.0/21', '199.232.0.0/16',
+                '2a04:4e40::/32', '2a04:4e42::/32',
+            ],
+            'CloudFront' => [
+                '13.32.0.0/15', '13.35.0.0/16', '13.224.0.0/14', '13.249.0.0/16',
+                '18.64.0.0/14', '18.154.0.0/15', '18.160.0.0/15', '18.164.0.0/14',
+                '18.172.0.0/15', '18.238.0.0/15', '18.244.0.0/15', '52.84.0.0/15',
+                '54.182.0.0/16', '54.192.0.0/16', '54.230.0.0/16', '54.239.128.0/18',
+                '54.239.192.0/19', '64.252.64.0/18', '64.252.128.0/18', '65.8.0.0/14',
+                '70.132.0.0/18', '71.152.0.0/17', '99.84.0.0/16', '99.86.0.0/16',
+                '108.138.0.0/15', '108.156.0.0/14', '116.129.226.0/25', '120.52.22.96/27',
+                '120.52.39.128/27', '120.52.153.192/26', '130.176.0.0/16', '143.204.0.0/16',
+                '144.220.0.0/16', '204.246.164.0/22', '204.246.168.0/22', '204.246.174.0/23',
+                '204.246.176.0/20', '205.251.192.0/19', '205.251.249.0/24', '205.251.250.0/23',
+                '205.251.252.0/23', '205.251.254.0/24', '216.137.32.0/19',
+            ],
+        ];
+
+        $ips = [];
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            $ips[] = $host;
+        } else {
+            $resolved = @gethostbynamel($host);
+            if (is_array($resolved)) {
+                $ips = $resolved;
+            }
+        }
+        foreach ($ips as $ip) {
+            foreach ($cidrs as $provider => $ranges) {
+                foreach ($ranges as $cidr) {
+                    if (self::ipInCidr($ip, $cidr)) {
+                        return "伪装回落站点 {$host}（解析至 {$ip}）位于 {$provider} 共享 CDN 网段（{$cidr}），存在被扫描器当成免费 ProxyIP 滥用封机的风险，请更换为非共享 CDN 站点或自建 HTTPS 站";
+                    }
+                }
+            }
+        }
+        return null;
+    }
 
     public static function isPrimaryYamabikoNode(object $node): bool
     {
@@ -2532,6 +2643,7 @@ if [ -f "$STATE_FILE" ]; then
       [ -x /usr/local/bin/ymbk-meter-rebuild-config.sh ] && /usr/local/bin/ymbk-meter-rebuild-config.sh || true
       nft delete table inet "kcp_landing_node_${ONID}" 2>/dev/null || true
       nft delete table inet "tsubasa_landing_node_${ONID}" 2>/dev/null || true
+      nft delete table inet "tsubasa_faketcp_syn_node_${ONID}" 2>/dev/null || true
       command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
     fi
   done < "$STATE_FILE"
@@ -2829,6 +2941,48 @@ SBLK;
                 $extraFlags .= ' -tail-repair';
             }
             $nftTable = "tsubasa_landing_node_{$nid}";
+            $faketcpSynTable = "tsubasa_faketcp_syn_node_{$nid}";
+            $faketcpPortExpr = ($udpStart === $udpEnd) ? (string) $udpStart : "{$udpStart}-{$udpEnd}";
+            $isFakeTcp = in_array($ymbkTr, ['faketcp', 'faketcp-auto', 'auto'], true);
+            $wantV4Only = ($landingCfg === null)
+                && (strtolower(trim((string) ($eff->ip_prefer ?? ''))) === 'v4')
+                && $isIpv4Host;
+            $v4OnlyInjectBlock = $wantV4Only
+                ? "  case \"\${BIND_LISTEN}\" in {$hostLiteral}:*) sed -i '/^RestartSec=3$/a RestrictAddressFamilies=~AF_INET6' \"\$TMP_UNIT\" ;; esac"
+                : '';
+            if ($isFakeTcp) {
+                $faketcpSynBlock = <<<FBLK
+if command -v nft >/dev/null 2>&1; then
+  nft delete table inet {$faketcpSynTable} 2>/dev/null || true
+  if nft -f - <<'EOF_FT_SYN'
+table inet {$faketcpSynTable} {
+  set syn4 {
+    type ipv4_addr
+    flags dynamic,timeout
+    timeout 1m
+  }
+  set syn6 {
+    type ipv6_addr
+    flags dynamic,timeout
+    timeout 1m
+  }
+  chain input {
+    type filter hook input priority -10; policy accept;
+    tcp dport {$faketcpPortExpr} tcp flags & (fin|syn|rst|ack) == syn ip saddr != 127.0.0.0/8 add @syn4 { ip saddr limit rate over 15/second burst 30 packets } counter drop
+    tcp dport {$faketcpPortExpr} tcp flags & (fin|syn|rst|ack) == syn ip6 saddr != ::1 add @syn6 { ip6 saddr limit rate over 15/second burst 30 packets } counter drop
+  }
+}
+EOF_FT_SYN
+  then
+    echo "[faketcp] Applied SYN rate limit (15/s burst 30) on tcp/{$faketcpPortExpr} ({$faketcpSynTable})."
+  else
+    echo "[faketcp] WARN: failed to apply nftables SYN rate limit ({$faketcpSynTable})." >&2
+  fi
+fi
+FBLK;
+            } else {
+                $faketcpSynBlock = "nft delete table inet {$faketcpSynTable} 2>/dev/null || true";
+            }
             $nodeUnit = "tsubasa-node-{$nid}.service";
             $rcNodeUnit = "tsubasa-node-{$nid}";
             $rcLandingUnit = "tsubasa-landing-node-{$nid}";
@@ -3027,6 +3181,10 @@ fi
 rm -f "\$TMP_PEERS"
 echo "[3/3] Starting isolated Yamabiko node {$nid} ({$tunName} / {$tunAddr}, hot-reload 127.0.0.1:{$ctrlPort})..."
 {$bindIpCheck}
+if ! /usr/local/bin/tsubasa-tun -check -mode server -listen "\${BIND_LISTEN}" -tun "{$tunName}" -tun-addr "{$tunAddr}" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -control "127.0.0.1:{$ctrlPort}" -peers {$peersFile}; then
+  echo "ERROR: tsubasa-tun -check failed for node {$nid}; aborting without interrupting running service." >&2
+  exit 1
+fi
 if [ "\$INIT_SYS" = "systemd" ]; then
   TMP_UNIT=\$(mktemp)
   cat > "\$TMP_UNIT" <<'EOF_N'
@@ -3046,6 +3204,7 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF_N
   sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" "\$TMP_UNIT"
+{$v4OnlyInjectBlock}
   UNIT_CHANGED=0
   if [ ! -f /etc/systemd/system/{$nodeUnit} ] || ! cmp -s "\$TMP_UNIT" /etc/systemd/system/{$nodeUnit}; then
     install -m 0600 "\$TMP_UNIT" /etc/systemd/system/{$nodeUnit}
@@ -3061,8 +3220,26 @@ EOF_N
   if [ -n "\$MAINPID" ] && [ "\$MAINPID" != "0" ] && readlink "/proc/\$MAINPID/exe" 2>/dev/null | grep -F "(deleted)" >/dev/null; then
     TS_STALE_EXE=1
   fi
-  if [ "\$UNIT_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || [ "\$TS_STALE_EXE" = "1" ] || ! systemctl is-active --quiet {$nodeUnit}; then
+  if [ "\$UNIT_CHANGED" = "1" ] || ! systemctl is-active --quiet {$nodeUnit}; then
     systemctl restart {$nodeUnit}
+  elif [ "\$TS_UPDATED" = "1" ] || [ "\$TS_STALE_EXE" = "1" ]; then
+    HANDOVER_OK=0
+    echo "[3/3] Attempting zero-downtime SIGHUP handover for {$nodeUnit}..."
+    systemctl reload {$nodeUnit} 2>/dev/null || systemctl kill -s HUP {$nodeUnit} 2>/dev/null || true
+    for _ in 1 2 3 4 5 6; do
+      sleep 0.5
+      NEWPID=\$(systemctl show -p MainPID --value {$nodeUnit} 2>/dev/null || echo "")
+      if systemctl is-active --quiet {$nodeUnit} && [ -n "\$NEWPID" ] && [ "\$NEWPID" != "0" ] && ! readlink "/proc/\$NEWPID/exe" 2>/dev/null | grep -F "(deleted)" >/dev/null; then
+        HANDOVER_OK=1
+        break
+      fi
+    done
+    if [ "\$HANDOVER_OK" = "1" ]; then
+      echo "[3/3] Zero-downtime SIGHUP handover succeeded for {$nodeUnit} (PID \$NEWPID)."
+    else
+      echo "[3/3] SIGHUP handover did not switch binary; falling back to restart for {$nodeUnit}."
+      systemctl restart {$nodeUnit}
+    fi
   elif [ "\$PEERS_CHANGED" = "1" ]; then
     curl -fsS -X POST --max-time 30 "http://127.0.0.1:{$ctrlPort}/v1/reload" >/dev/null 2>&1 || systemctl reload {$nodeUnit} 2>/dev/null || systemctl kill -s HUP {$nodeUnit} 2>/dev/null || true
   fi
@@ -3089,18 +3266,43 @@ EOF_RC_N
   rm -f "\$TMP_RC"
   rc-update add {$rcNodeUnit} default >/dev/null 2>&1 || true
   TS_STALE_EXE=0
+  RCPID=""
   if [ -f /run/{$rcNodeUnit}.pid ]; then
     RCPID=\$(cat /run/{$rcNodeUnit}.pid 2>/dev/null || echo "")
     if [ -n "\$RCPID" ] && readlink "/proc/\$RCPID/exe" 2>/dev/null | grep -F "(deleted)" >/dev/null; then
       TS_STALE_EXE=1
     fi
   fi
-  if [ "\$RC_CHANGED" = "1" ] || [ "\$TS_UPDATED" = "1" ] || [ "\$TS_STALE_EXE" = "1" ] || ! rc-service {$rcNodeUnit} status >/dev/null 2>&1; then
+  if [ "\$RC_CHANGED" = "1" ] || ! rc-service {$rcNodeUnit} status >/dev/null 2>&1; then
     rc-service {$rcNodeUnit} restart
+  elif [ "\$TS_UPDATED" = "1" ] || [ "\$TS_STALE_EXE" = "1" ]; then
+    HANDOVER_OK=0
+    if [ -n "\$RCPID" ]; then
+      echo "[3/3] Attempting zero-downtime SIGHUP handover for {$rcNodeUnit}..."
+      kill -HUP "\$RCPID" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6; do
+        sleep 0.5
+        NEWPID=\$(cat /run/{$rcNodeUnit}.pid 2>/dev/null || echo "")
+        if [ -z "\$NEWPID" ] || ! kill -0 "\$NEWPID" 2>/dev/null; then
+          NEWPID=\$(pgrep -f "tsubasa-tun.*-tun {$tunName} " 2>/dev/null | head -n 1 || echo "")
+        fi
+        if [ -n "\$NEWPID" ] && kill -0 "\$NEWPID" 2>/dev/null && ! readlink "/proc/\$NEWPID/exe" 2>/dev/null | grep -F "(deleted)" >/dev/null; then
+          HANDOVER_OK=1
+          break
+        fi
+      done
+    fi
+    if [ "\$HANDOVER_OK" = "1" ]; then
+      echo "[3/3] Zero-downtime SIGHUP handover succeeded for {$rcNodeUnit} (PID \$NEWPID)."
+    else
+      echo "[3/3] SIGHUP handover did not switch binary; falling back to restart for {$rcNodeUnit}."
+      rc-service {$rcNodeUnit} restart
+    fi
   elif [ "\$PEERS_CHANGED" = "1" ]; then
     curl -fsS -X POST --max-time 30 "http://127.0.0.1:{$ctrlPort}/v1/reload" >/dev/null 2>&1 || ( [ -f /run/{$rcNodeUnit}.pid ] && kill -HUP "\$(cat /run/{$rcNodeUnit}.pid)" 2>/dev/null || true )
   fi
 fi
+{$faketcpSynBlock}
 cat > {$peersSyncBin} <<'EOF_PS'
 #!/usr/bin/env bash
 set -euo pipefail
