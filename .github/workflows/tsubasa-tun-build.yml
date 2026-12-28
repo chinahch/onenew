@@ -84,6 +84,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="tsubasa-tun-${TS_VER}-p${MAX_CLIENTS}"
@@ -98,6 +99,7 @@ jobs:
             gh release upload "$TAG" "${FILES[@]}" --clobber
           else
             gh release create "$TAG" "${FILES[@]}" \
+              --target "${GITHUB_SHA}" \
               --title "tsubasa-tun ${TS_VER} (MaxClients=${MAX_CLIENTS})" \
               --notes "Built from AFK-in-RL/tsubasa@${TS_VER} with only relay/peers.go MaxClients patched from 64 to ${MAX_CLIENTS}. Static linux/amd64 & linux/arm64 binaries, client-compatible without any client changes."
           fi
