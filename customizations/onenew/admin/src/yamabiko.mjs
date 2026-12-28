@@ -276,22 +276,26 @@ export function YamabikoPage({ react: React, get, post }) {
   const [clientUrlDraft, setClientUrlDraft] = React.useState('');
   const [busy, setBusy] = React.useState(false);
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const load = React.useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await get(`${API}/overview`, { baseURL: '/' });
       setData(res || { servers: [], peers: [], settings: {} });
-      setClientUrlDraft(res?.settings?.client_download_url || '');
+      if (!silent) {
+        setClientUrlDraft(res?.settings?.client_download_url || '');
+      }
       const list = res?.servers || [];
       setSelectedServerId(prev => {
         if (prev && list.some(s => s.id === prev)) return prev;
         return list.length ? list[0].id : null;
       });
     } catch (e) {
-      setError(e?.message || '加载 Yamabiko 数据失败');
+      if (!silent) setError(e?.message || '加载 Yamabiko 数据失败');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [get]);
 
@@ -303,6 +307,45 @@ export function YamabikoPage({ react: React, get, post }) {
     setNotice(msg);
     setTimeout(() => setNotice(cur => (cur === msg ? '' : cur)), 2500);
   };
+
+  const pendingSyncNodes = (data.nodes || []).filter(n => {
+    if (!n.enabled || n.alias_of) return false;
+    if (n.server_ws_online && Number(n.server_wanted_rev || 0) > 0) {
+      return Number(n.server_applied_rev || 0) < Number(n.server_wanted_rev || 0);
+    }
+    const last = Number(n.server_last_sync_at || 0);
+    const upd = Number(n.updated_ts || 0);
+    return last > 0 && (Math.floor(Date.now() / 1000) - last <= 180) && upd > 0 && last < upd;
+  });
+  const hasPendingSync = pendingSyncNodes.length > 0;
+  const prevPendingRef = React.useRef(false);
+  const pollStartedRef = React.useRef(0);
+
+  React.useEffect(() => {
+    if (prevPendingRef.current && !hasPendingSync) {
+      const msVals = (data.servers || [])
+        .filter(s => s.ws_online && Number(s.last_sync_ms) > 0)
+        .map(s => Number(s.last_sync_ms));
+      const latestMs = msVals.length ? Math.min(...msVals) : null;
+      flash(latestMs ? `节点配置已热下发并生效（${latestMs}ms）` : '节点配置已热下发并生效');
+    }
+    prevPendingRef.current = hasPendingSync;
+    if (!hasPendingSync) {
+      pollStartedRef.current = 0;
+      return undefined;
+    }
+    if (!pollStartedRef.current) {
+      pollStartedRef.current = Date.now();
+    }
+    const timer = setInterval(() => {
+      if (Date.now() - pollStartedRef.current > 20000) {
+        clearInterval(timer);
+        return;
+      }
+      load({ silent: true });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasPendingSync, load]);
 
   const handleCopy = async (text, label) => {
     try {
@@ -569,7 +612,7 @@ export function YamabikoPage({ react: React, get, post }) {
       }, { baseURL: '/' });
       setPeerModal(null);
       await load();
-      flash('子账号已保存，VPS 将在 5 分钟内自动同步');
+      flash('子账号已保存，将秒级热下发到 VPS');
     } catch (err) {
       setError(err?.message || '保存子账号失败');
     } finally {
@@ -697,6 +740,13 @@ export function YamabikoPage({ react: React, get, post }) {
                       server.name),
                     (() => {
                       if (!server.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '已停用');
+                      if (server.ws_online) {
+                        const ms = server.last_sync_ms;
+                        const title = ms !== null && ms !== undefined && Number(ms) >= 0
+                          ? `WS 长连接在线 · 最近热下发 ${ms}ms`
+                          : 'WS 长连接实时在线';
+                        return h('span', { className: 'onenew-ymbk-badge ok', title }, '实时在线');
+                      }
                       const ts = Number(server.last_sync_at || 0);
                       if (!ts) return h('span', { className: 'onenew-ymbk-badge muted' }, '未对接');
                       const age = Math.floor(Date.now() / 1000) - ts;
@@ -826,6 +876,17 @@ export function YamabikoPage({ react: React, get, post }) {
                     h('td', null, (() => {
                       if (!n.enabled) return h('span', { className: 'onenew-ymbk-badge muted' }, '停用');
                       if (n.alias_of) return n.alias_target_enabled ? h('span', { className: 'onenew-ymbk-badge ok' }, '启用 · 复用中') : h('span', { className: 'onenew-ymbk-badge err' }, '原节点已停用');
+                      if (n.server_ws_online && Number(n.server_wanted_rev || 0) > 0) {
+                        const wanted = Number(n.server_wanted_rev || 0);
+                        const applied = Number(n.server_applied_rev || 0);
+                        const ms = n.server_last_sync_ms;
+                        const title = ms !== null && ms !== undefined && Number(ms) >= 0
+                          ? `最近热下发 ${ms}ms`
+                          : 'WS 实时热下发通道已连接';
+                        if (applied < wanted) return h('span', { className: 'onenew-ymbk-badge warn', title }, '热下发中…');
+                        if (n.server_last_sync_ok === false) return h('span', { className: 'onenew-ymbk-badge err', title }, '同步失败');
+                        return h('span', { className: 'onenew-ymbk-badge ok', title }, '启用 · 已同步');
+                      }
                       const last = Number(n.server_last_sync_at || 0);
                       const upd = Number(n.updated_ts || 0);
                       if (!last) return h('span', { className: 'onenew-ymbk-badge muted' }, '启用 · 未同步');
@@ -1260,7 +1321,7 @@ export function YamabikoPage({ react: React, get, post }) {
     cmdModal && h('div', backdropClose(() => setCmdModal(null)),
       h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
         h('h3', null, `VPS 接入命令 · ${cmdModal.name}`),
-        h('p', { className: 'onenew-ymbk-note' }, '每台服务器只需以 root 执行 1 次。之后在该服务器上新建、编辑、停用或删除任意 kcp-over-tcp / Yamabiko 节点，都会在 1 分钟内自动同步生效（无需再登录 SSH）。命令前自带 unset HISTFILE，不会写入历史记录。'),
+        h('p', { className: 'onenew-ymbk-note' }, '每台服务器只需以 root 执行 1 次。之后在该服务器上新建、编辑、停用或删除任意 Yamabiko 节点，都会秒级热下发自动生效（WS 实时推送 + 定时兜底，无需再登录 SSH）。命令前自带 unset HISTFILE，不会写入历史记录。'),
         h('div', { className: 'onenew-ymbk-field' },
           h('strong', null, '服务器总同步安装命令（只需执行 1 次）'),
           h('pre', { className: 'onenew-ymbk-code' }, cmdModal.command),

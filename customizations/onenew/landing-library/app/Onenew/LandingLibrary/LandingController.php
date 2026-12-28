@@ -32,7 +32,9 @@ final class LandingController extends Controller
             else{$values['created_at']=now();$id=DB::table(Library::TABLE)->insertGetId($values);}
             foreach($nodes as $node){$node->forceFill($compiled[$node->id]);$node->save();}
             return ['id'=>(int)$id,'version'=>$version];
-        });return $this->response($result);
+        });
+        try { \App\Onenew\Yamabiko\YamabikoService::notifyLandingUpdated((int) $result['id']); } catch (\Throwable) {}
+        return $this->response($result);
     }
     public function delete(Request $request,int $id) {
         $p=$request->validate(['version'=>'required|integer|min:1']);

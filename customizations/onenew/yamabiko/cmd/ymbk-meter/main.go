@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	version                 = "1.3.0"
+	version                 = "1.4.0"
 	defaultHalfCloseTimeout = 60 * time.Second
 )
 
@@ -957,13 +957,40 @@ func main() {
 	tsubasaReport := flag.Bool("tsubasa-report", false, "run one-shot tsubasa-tun traffic & online_count report and exit")
 	ctrlURL := flag.String("ctrl-url", "", "tsubasa-tun /v1/users URL (for -tsubasa-report)")
 	stateFile := flag.String("state-file", "", "durable state JSON file path (for -tsubasa-report)")
-	curlCfg := flag.String("curl-cfg", "", "curl config file with url & header lines (for -tsubasa-report)")
+	curlCfg := flag.String("curl-cfg", "", "curl config file with url & header lines (for -tsubasa-report / -ws-sync)")
+	wsSync := flag.Bool("ws-sync", false, "run persistent WebSocket push listener for instant server/node sync")
+	syncCmd := flag.String("sync-cmd", "", "path to master sync script (for -ws-sync)")
+	serverID := flag.Int64("server-id", 0, "optional server id override (for -ws-sync)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	checkConfig := flag.Bool("check", false, "validate -config JSON file and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("ymbk-meter %s\n", version)
+		return
+	}
+
+	if *wsSync {
+		if strings.TrimSpace(*curlCfg) == "" || strings.TrimSpace(*syncCmd) == "" {
+			fmt.Fprintln(os.Stderr, "error: -ws-sync requires -curl-cfg and -sync-cmd")
+			os.Exit(1)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sigCh := make(chan os.Signal, 2)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			<-sigCh
+			cancel()
+		}()
+		if err := runWSSync(ctx, wsSyncOptions{
+			curlCfg:          strings.TrimSpace(*curlCfg),
+			syncCmd:          strings.TrimSpace(*syncCmd),
+			serverIDOverride: *serverID,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "ws-sync error: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 

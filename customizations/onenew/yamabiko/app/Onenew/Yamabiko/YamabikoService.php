@@ -2,7 +2,9 @@
 
 namespace App\Onenew\Yamabiko;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 
 final class YamabikoService
 {
@@ -12,11 +14,11 @@ final class YamabikoService
     public const DEFAULT_TSUBASA_ARM64_SHA256 = '5ccf25300d79c6442f0436c62db35efd8d3de9133e6390069e4c684f1c9a36b0';
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.43/yamabiko-313.43-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
-    public const DEFAULT_METER_VERSION = '1.3.0';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.3.0/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.3.0/ymbk-meter-linux-arm64';
-    public const DEFAULT_METER_AMD64_SHA256 = '4ac54b5d65804ee3057672eec931f87ba5b669e37cf552573ef54181be0e3e82';
-    public const DEFAULT_METER_ARM64_SHA256 = 'd13ad21114dd24cb17002664ce0763758144153dbfb4e10492cfc0e84b754c32';
+    public const DEFAULT_METER_VERSION = '1.4.0';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.0/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.0/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_AMD64_SHA256 = '8bd98847631dc41044a18240452dd15b140e042782933c29a5600de33ee0980a';
+    public const DEFAULT_METER_ARM64_SHA256 = 'e0b640a673296c0817e0ea0aa82173eb039db07f96b140312b0adc20f7d7a320';
     public const MAX_PEERS_PER_NODE = 250;
     public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
     public const DEFAULT_LOOK_NAME = 'www.bing.com';
@@ -26,6 +28,207 @@ final class YamabikoService
         'www.dell.com',
     ];
     public const LANDING_REDIRECT_PORT = 12345;
+
+    public static function bumpServerWantedRev(int $serverId): int
+    {
+        if ($serverId <= 0) {
+            return 0;
+        }
+        $key = "onenew:ymbk:server_wanted_rev:{$serverId}";
+        try {
+            Cache::add($key, 0, 86400 * 30);
+            $rev = (int) Cache::increment($key);
+            if ($rev > 0) {
+                return $rev;
+            }
+        } catch (\Throwable) {
+        }
+        $rev = (int) time();
+        try {
+            Cache::put($key, $rev, 86400 * 30);
+        } catch (\Throwable) {
+        }
+        return $rev;
+    }
+
+    public static function notifyServerSync(int $serverId, ?int $nodeId = null, string $reason = 'updated'): int
+    {
+        if ($serverId <= 0) {
+            return 0;
+        }
+        $rev = self::bumpServerWantedRev($serverId);
+        try {
+            Redis::publish('node:push', json_encode([
+                'ymbk_server_id' => $serverId,
+                'event' => 'ymbk.sync',
+                'data' => [
+                    'server_id' => $serverId,
+                    'node_id' => (int) ($nodeId ?? 0),
+                    'reason' => $reason,
+                    'rev' => $rev,
+                ],
+            ]));
+        } catch (\Throwable) {
+        }
+        return $rev;
+    }
+
+    public static function notifyServerPeers(int $serverId, ?int $nodeId = null): int
+    {
+        if ($serverId <= 0) {
+            return 0;
+        }
+        $rev = self::bumpServerWantedRev($serverId);
+        try {
+            Redis::publish('node:push', json_encode([
+                'ymbk_server_id' => $serverId,
+                'event' => 'ymbk.peers',
+                'data' => [
+                    'server_id' => $serverId,
+                    'node_id' => (int) ($nodeId ?? 0),
+                    'rev' => $rev,
+                ],
+            ]));
+        } catch (\Throwable) {
+        }
+        return $rev;
+    }
+
+    public static function notifyLandingUpdated(int $landingId): void
+    {
+        if ($landingId <= 0) {
+            return;
+        }
+        try {
+            $rows = DB::table('v2_onenew_yamabiko_nodes')
+                ->whereNull('alias_of')
+                ->where('enabled', true)
+                ->get(['id', 'server_id', 'landing_id', 'landing_backup_id', 'landing_rules']);
+            $serverIds = [];
+            foreach ($rows as $r) {
+                $hit = ((int) ($r->landing_id ?? 0) === $landingId)
+                    || ((int) ($r->landing_backup_id ?? 0) === $landingId);
+                if (!$hit && !empty($r->landing_rules)) {
+                    foreach (self::parseLandingRules($r->landing_rules) as $rule) {
+                        if ((int) ($rule['landing_id'] ?? 0) === $landingId
+                            || (int) ($rule['backup_landing_id'] ?? 0) === $landingId) {
+                            $hit = true;
+                            break;
+                        }
+                    }
+                }
+                if ($hit) {
+                    $serverIds[(int) $r->server_id] = true;
+                }
+            }
+            foreach (array_keys($serverIds) as $sid) {
+                self::notifyServerSync($sid, null, 'landing_updated');
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    public static function renderServerWsDaemonBlock(int $sid): string
+    {
+        $unit = "ymbk-server-{$sid}-ws";
+        $curlCfg = "/etc/ymbk-server/server-{$sid}.curl";
+        $syncCmd = "/usr/local/bin/ymbk-server-{$sid}-sync.sh";
+        return <<<WSBLK
+if [ -f "{$curlCfg}" ] && [ -x "{$syncCmd}" ] && [ -x /usr/local/bin/ymbk-meter ]; then
+  _WS_HELP=\$(/usr/local/bin/ymbk-meter -h 2>&1 || true)
+  case "\$_WS_HELP" in
+    *-ws-sync*)
+      WS_UNIT_CHANGED=0
+      if [ "\$INIT_SYS" = "systemd" ]; then
+        TMP_WSU=\$(mktemp)
+        cat > "\$TMP_WSU" <<'EOF_WSU'
+[Unit]
+Description=Yamabiko instant push sync daemon ({$sid})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+KillMode=process
+Environment="GOMEMLIMIT=24MiB"
+MemoryMax=64M
+ExecStart=/usr/local/bin/ymbk-meter -ws-sync -curl-cfg {$curlCfg} -sync-cmd {$syncCmd}
+StandardOutput=null
+StandardError=null
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF_WSU
+        if [ ! -f /etc/systemd/system/{$unit}.service ] || ! cmp -s "\$TMP_WSU" /etc/systemd/system/{$unit}.service; then
+          install -m 0600 "\$TMP_WSU" /etc/systemd/system/{$unit}.service
+          WS_UNIT_CHANGED=1
+        fi
+        rm -f "\$TMP_WSU"
+        if [ "\$WS_UNIT_CHANGED" = "1" ]; then
+          systemctl daemon-reload
+        fi
+        WS_STALE=0
+        WS_PID=\$(systemctl show -p MainPID --value {$unit}.service 2>/dev/null || echo "")
+        if [ -n "\$WS_PID" ] && [ "\$WS_PID" != "0" ] && [ -e "/proc/\$WS_PID/exe" ]; then
+          WS_EXE=\$(readlink "/proc/\$WS_PID/exe" 2>/dev/null || echo "")
+          case "\$WS_EXE" in
+            *" (deleted)") WS_STALE=1 ;;
+          esac
+          if [ "\$WS_STALE" = "0" ] && ! cmp -s "/proc/\$WS_PID/exe" /usr/local/bin/ymbk-meter 2>/dev/null; then
+            WS_STALE=1
+          fi
+        fi
+        if [ "\$WS_UNIT_CHANGED" = "1" ] || [ "\$WS_STALE" = "1" ] || ! systemctl is-active --quiet {$unit}.service; then
+          systemctl enable {$unit}.service >/dev/null 2>&1 || true
+          systemctl restart --no-block {$unit}.service >/dev/null 2>&1 || true
+        fi
+      elif [ "\$INIT_SYS" = "openrc" ]; then
+        TMP_WSR=\$(mktemp)
+        cat > "\$TMP_WSR" <<'EOF_WSR'
+#!/sbin/openrc-run
+name="{$unit}"
+description="Yamabiko instant push sync daemon ({$sid})"
+command="/usr/local/bin/ymbk-meter"
+command_args="-ws-sync -curl-cfg {$curlCfg} -sync-cmd {$syncCmd}"
+command_background="yes"
+pidfile="/run/\${RC_SVCNAME}.pid"
+output_log="/dev/null"
+error_log="/dev/null"
+export GOMEMLIMIT="24MiB"
+depend() { need net; }
+EOF_WSR
+        if [ ! -f /etc/init.d/{$unit} ] || ! cmp -s "\$TMP_WSR" /etc/init.d/{$unit}; then
+          install -m 0700 "\$TMP_WSR" /etc/init.d/{$unit}
+          WS_UNIT_CHANGED=1
+        fi
+        rm -f "\$TMP_WSR"
+        rc-update add {$unit} default >/dev/null 2>&1 || true
+        WS_STALE=0
+        WS_PID=""
+        if [ -f /run/{$unit}.pid ]; then
+          WS_PID=\$(cat /run/{$unit}.pid 2>/dev/null || echo "")
+          if [ -n "\$WS_PID" ] && [ -e "/proc/\$WS_PID/exe" ]; then
+            WS_EXE=\$(readlink "/proc/\$WS_PID/exe" 2>/dev/null || echo "")
+            case "\$WS_EXE" in
+              *" (deleted)") WS_STALE=1 ;;
+            esac
+            if [ "\$WS_STALE" = "0" ] && ! cmp -s "/proc/\$WS_PID/exe" /usr/local/bin/ymbk-meter 2>/dev/null; then
+              WS_STALE=1
+            fi
+          fi
+        fi
+        if [ "\$WS_UNIT_CHANGED" = "1" ] || [ "\$WS_STALE" = "1" ] || [ -z "\$WS_PID" ] || ! kill -0 "\$WS_PID" 2>/dev/null; then
+          (rc-service {$unit} restart >/dev/null 2>&1 &)
+        fi
+      fi
+      ;;
+  esac
+fi
+WSBLK;
+    }
 
     private static function ipInCidr(string $ip, string $cidr): bool
     {
@@ -300,9 +503,13 @@ METER_HAS_CFG() {
         *-check*)
           case "\$_h" in
             *-tsubasa-report*)
-              _v=\$("\$_b" -version 2>/dev/null || true)
-              case "\$_v" in
-                *"1.3.0"*) return 0 ;;
+              case "\$_h" in
+                *-ws-sync*)
+                  _v=\$("\$_b" -version 2>/dev/null || true)
+                  case "\$_v" in
+                    *"1.4.0"*) return 0 ;;
+                  esac
+                  ;;
               esac
               ;;
           esac
@@ -314,7 +521,7 @@ METER_HAS_CFG() {
 }
 METER_BIN_UPDATED=0
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] Downloading ymbk-meter v1.3.0..."
+  echo "[meter] Downloading ymbk-meter v1.4.0..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
     x86_64|amd64) M_URL="{$amd64Url}"; M_EXPECTED_SHA="{$amd64Sha}" ;;
@@ -337,14 +544,14 @@ if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   chmod 0755 /usr/local/bin/ymbk-meter.tmp
   if ! METER_HAS_CFG /usr/local/bin/ymbk-meter.tmp; then
     rm -f /usr/local/bin/ymbk-meter.tmp
-    echo "[meter] ERROR: downloaded ymbk-meter missing v1.3.0 -config/-check/-tsubasa-report support" >&2
+    echo "[meter] ERROR: downloaded ymbk-meter missing v1.4.0 -config/-check/-tsubasa-report/-ws-sync support" >&2
     exit 1
   fi
   mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
   METER_BIN_UPDATED=1
 fi
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] ERROR: ymbk-meter v1.3.0+ not available" >&2
+  echo "[meter] ERROR: ymbk-meter v1.4.0+ not available" >&2
   exit 1
 fi
 mkdir -p /etc/ymbk-meter /etc/ymbk-meter/nodes.d
@@ -355,8 +562,15 @@ header = "Authorization: Bearer {$syncToken}"
 EOF_MC
 chmod 0600 {$curlCfgPath}.tmp && mv -f {$curlCfgPath}.tmp {$curlCfgPath}
 {$reportSetup}
+USERS_CHANGED=0
 if curl -fsSL --max-time 20 -K {$curlCfgPath} -o {$usersPath}.tmp && [ -s {$usersPath}.tmp ]; then
-  chmod 0600 {$usersPath}.tmp && mv -f {$usersPath}.tmp {$usersPath}
+  chmod 0600 {$usersPath}.tmp
+  if [ ! -f {$usersPath} ] || ! cmp -s {$usersPath}.tmp {$usersPath}; then
+    mv -f {$usersPath}.tmp {$usersPath}
+    USERS_CHANGED=1
+  else
+    rm -f {$usersPath}.tmp
+  fi
 else
   rm -f {$usersPath}.tmp
   if [ ! -s {$usersPath} ]; then
@@ -663,6 +877,39 @@ cat > {$nodeCfgPath}.tmp <<'EOF_MN'
 {$nodeCfgJson}
 EOF_MN
 chmod 0600 {$nodeCfgPath}.tmp
+NODE_CFG_CHANGED=1
+if [ -f {$nodeCfgPath} ] && cmp -s {$nodeCfgPath}.tmp {$nodeCfgPath}; then
+  NODE_CFG_CHANGED=0
+fi
+if [ "\$METER_BIN_UPDATED" = "0" ] && [ "\$M_UNIT_CHANGED" = "0" ] && [ "\$NEED_RESTART" = "0" ] && [ "\$HAD_LEGACY" = "0" ] && [ "\$NODE_CFG_CHANGED" = "0" ]; then
+  METER_FAST_OK=0
+  if [ "\$INIT_SYS" = "systemd" ]; then
+    systemctl is-active --quiet ymbk-meter.service && METER_FAST_OK=1
+  elif [ -f /run/ymbk-meter.pid ] && kill -0 "\$(cat /run/ymbk-meter.pid 2>/dev/null)" 2>/dev/null; then
+    METER_FAST_OK=1
+  fi
+  if [ "\$METER_FAST_OK" = "1" ] && command -v ss >/dev/null 2>&1; then
+    if ! ss -H -tln 2>/dev/null | grep -F "{$meterHost}:{$meterPort}" >/dev/null; then
+      METER_FAST_OK=0
+    fi
+  fi
+  if [ "\$METER_FAST_OK" = "1" ]; then
+    rm -f {$nodeCfgPath}.tmp "\$PREV_NODE_CFG"
+    if [ "\$USERS_CHANGED" = "1" ]; then
+      if [ "\$INIT_SYS" = "systemd" ]; then
+        systemctl reload ymbk-meter.service 2>/dev/null || systemctl kill -s HUP ymbk-meter.service 2>/dev/null || true
+      elif [ -f /run/ymbk-meter.pid ]; then
+        kill -HUP "\$(cat /run/ymbk-meter.pid)" 2>/dev/null || true
+      fi
+    fi
+    echo "[meter] shared ymbk-meter unchanged for node {$nid} (fast-path)."
+  else
+    METER_FAST_OK=0
+  fi
+else
+  METER_FAST_OK=0
+fi
+if [ "\$METER_FAST_OK" != "1" ]; then
 TMP_DRY_CFG=\$(mktemp)
 {
   printf '{"nodes":[\n'
@@ -781,6 +1028,7 @@ else
 fi
 rm -f /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh
 echo "[meter] shared ymbk-meter verified node {$nid} on {$meterHost}:{$meterPort}."
+fi
 MBLK;
     }
 
@@ -2606,17 +2854,26 @@ PS;
         $groupsText = implode("\n", $lines);
 
         return <<<HBLK
-cat > {$clashCurl} <<'EOF_HC'
+TMP_HC=\$(mktemp)
+cat > "\$TMP_HC" <<'EOF_HC'
 header = "Authorization: Bearer {$clashSecret}"
 EOF_HC
-chmod 600 {$clashCurl}
-cat > {$reportCurl} <<'EOF_HR'
+if [ ! -f {$clashCurl} ] || ! cmp -s "\$TMP_HC" {$clashCurl}; then
+  install -m 0600 "\$TMP_HC" {$clashCurl}
+fi
+rm -f "\$TMP_HC"
+TMP_HR=\$(mktemp)
+cat > "\$TMP_HR" <<'EOF_HR'
 url = "{$reportUrl}"
 header = "Authorization: Bearer {$syncToken}"
 header = "Content-Type: application/json"
 EOF_HR
-chmod 600 {$reportCurl}
-cat > {$scriptPath} <<'EOF_HS'
+if [ ! -f {$reportCurl} ] || ! cmp -s "\$TMP_HR" {$reportCurl}; then
+  install -m 0600 "\$TMP_HR" {$reportCurl}
+fi
+rm -f "\$TMP_HR"
+TMP_HS=\$(mktemp)
+cat > "\$TMP_HS" <<'EOF_HS'
 #!/usr/bin/env bash
 set -euo pipefail
 CLASH_PORT="{$clashPort}"
@@ -2726,9 +2983,16 @@ if [ -n "\$JSON_ITEMS" ]; then
   curl -fsS --max-time 10 -K "\$REPORT_CURL" -X POST -d "{\"groups\":{\${JSON_ITEMS}}}" >/dev/null 2>&1 || true
 fi
 EOF_HS
-chmod 0700 {$scriptPath}
+LH_SCRIPT_CHANGED=0
+if [ ! -f {$scriptPath} ] || ! cmp -s "\$TMP_HS" {$scriptPath}; then
+  install -m 0700 "\$TMP_HS" {$scriptPath}
+  LH_SCRIPT_CHANGED=1
+fi
+rm -f "\$TMP_HS"
 if [ "\$INIT_SYS" = "systemd" ]; then
-  cat > /etc/systemd/system/{$unit}.service <<'EOF_HUS'
+  TMP_HUS=\$(mktemp)
+  TMP_HUT=\$(mktemp)
+  cat > "\$TMP_HUS" <<'EOF_HUS'
 [Unit]
 Description=Landing Health Probe ({$nid})
 After=network-online.target tsubasa-landing-node-{$nid}.service
@@ -2737,7 +3001,7 @@ After=network-online.target tsubasa-landing-node-{$nid}.service
 Type=oneshot
 ExecStart={$scriptPath}
 EOF_HUS
-  cat > /etc/systemd/system/{$unit}.timer <<'EOF_HUT'
+  cat > "\$TMP_HUT" <<'EOF_HUT'
 [Unit]
 Description=Landing Health Probe Timer ({$nid})
 
@@ -2749,9 +3013,25 @@ AccuracySec=2s
 [Install]
 WantedBy=timers.target
 EOF_HUT
-  systemctl daemon-reload
-  systemctl enable --now {$unit}.timer
-  systemctl start {$unit}.service >/dev/null 2>&1 || true
+  LH_UNIT_CHANGED=0
+  if [ ! -f /etc/systemd/system/{$unit}.service ] || ! cmp -s "\$TMP_HUS" /etc/systemd/system/{$unit}.service; then
+    install -m 0600 "\$TMP_HUS" /etc/systemd/system/{$unit}.service
+    LH_UNIT_CHANGED=1
+  fi
+  if [ ! -f /etc/systemd/system/{$unit}.timer ] || ! cmp -s "\$TMP_HUT" /etc/systemd/system/{$unit}.timer; then
+    install -m 0600 "\$TMP_HUT" /etc/systemd/system/{$unit}.timer
+    LH_UNIT_CHANGED=1
+  fi
+  rm -f "\$TMP_HUS" "\$TMP_HUT"
+  if [ "\$LH_UNIT_CHANGED" = "1" ]; then
+    systemctl daemon-reload
+  fi
+  if [ "\$LH_UNIT_CHANGED" = "1" ] || ! systemctl is-active --quiet {$unit}.timer; then
+    systemctl enable --now {$unit}.timer >/dev/null 2>&1 || true
+  fi
+  if [ "\$LH_SCRIPT_CHANGED" = "1" ] || [ "\${LANDING_CFG_CHANGED:-0}" = "1" ]; then
+    systemctl start --no-block {$unit}.service >/dev/null 2>&1 || true
+  fi
 else
   mkdir -p /etc/crontabs
   touch /etc/crontabs/root
@@ -2813,12 +3093,16 @@ HCBLK;
 
         return <<<'EOF_W'
 #!/usr/bin/env bash
-# ymbk-server-sync-v4
+# ymbk-server-sync-v5
 set -euo pipefail
 umask 077
 if command -v flock >/dev/null 2>&1; then
   exec 9>/run/ymbk-server-__SID__-sync.lock
-  flock -n 9 || exit 0
+  if [ "${YMBK_SYNC_WAIT:-0}" = "1" ]; then
+    flock -w 60 9 || exit 1
+  else
+    flock -n 9 || exit 0
+  fi
 fi
 DIR="/etc/ymbk-server"
 LOG_FILE="/var/log/ymbk-server-__SID__-sync.log"
@@ -2914,6 +3198,12 @@ EOF_W;
             self::renderMasterSyncWorkerBody($server, $panelUrl)
         );
 
+        $amd64Url = self::DEFAULT_METER_AMD64_URL;
+        $arm64Url = self::DEFAULT_METER_ARM64_URL;
+        $amd64Sha = self::DEFAULT_METER_AMD64_SHA256;
+        $arm64Sha = self::DEFAULT_METER_ARM64_SHA256;
+        $wsDaemonBlock = self::renderServerWsDaemonBlock($sid);
+
         return <<<BASH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -2978,7 +3268,27 @@ fi
 
 echo "[sync] Running initial full sync for server {$sid}..."
 "\$SYNC_BIN"
-echo "Done! Server {$sid} master auto-sync active (every 1m on \$INIT_SYS). New/edited/deleted nodes apply automatically."
+if ! [ -x /usr/local/bin/ymbk-meter ] || ! (/usr/local/bin/ymbk-meter -h 2>&1 | grep -q -- "-ws-sync"); then
+  echo "[ws-sync] Downloading ymbk-meter v1.4.0..."
+  M_ARCH=\$(uname -m)
+  case "\$M_ARCH" in
+    x86_64|amd64) M_URL="{$amd64Url}"; M_EXPECTED_SHA="{$amd64Sha}" ;;
+    aarch64|arm64) M_URL="{$arm64Url}"; M_EXPECTED_SHA="{$arm64Sha}" ;;
+    *) M_URL=""; M_EXPECTED_SHA="" ;;
+  esac
+  if [ -n "\$M_URL" ] && curl -fsSL --max-time 30 "\$M_URL" -o /usr/local/bin/ymbk-meter.tmp && [ -s /usr/local/bin/ymbk-meter.tmp ]; then
+    if ! command -v sha256sum >/dev/null 2>&1 || [ "\$(sha256sum /usr/local/bin/ymbk-meter.tmp | awk '{print \$1}')" = "\$M_EXPECTED_SHA" ]; then
+      chmod 0755 /usr/local/bin/ymbk-meter.tmp
+      mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
+    else
+      rm -f /usr/local/bin/ymbk-meter.tmp
+    fi
+  else
+    rm -f /usr/local/bin/ymbk-meter.tmp
+  fi
+fi
+{$wsDaemonBlock}
+echo "Done! Server {$sid} master auto-sync active (WS instant push + 15s timer fallback on \$INIT_SYS)."
 BASH;
     }
 
@@ -3030,8 +3340,9 @@ BASH;
             [(string) $sid, rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node', (string) $server->sync_token],
             self::renderMasterSyncWorkerBody($server, $panelUrl)
         );
+        $wsDaemonBlock = self::renderServerWsDaemonBlock($sid);
         $vpsSyncBlock = <<<SBLK
-if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v4" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
+if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v5" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
   TMP_MSU=\$(mktemp)
   cat > "\$TMP_MSU" <<'EOF_MSU'
 {$masterWorkerBody}
@@ -3039,11 +3350,12 @@ EOF_MSU
   if bash -n "\$TMP_MSU" 2>/dev/null; then
     chmod 0700 "\$TMP_MSU"
     mv -f "\$TMP_MSU" /usr/local/bin/ymbk-server-{$sid}-sync.sh
-    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v4: shared ymbk-meter cleanup)"
+    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v5: WS wait-lock)"
   else
     rm -f "\$TMP_MSU"
   fi
 fi
+{$wsDaemonBlock}
 if [ -f /usr/local/bin/{$syncUnit}.sh ] && ! grep -q "yamabiko-node-sync-v2" /usr/local/bin/{$syncUnit}.sh 2>/dev/null; then
   TMP_NSU=\$(mktemp)
   cat > "\$TMP_NSU" <<'EOF_NSU'
@@ -3277,10 +3589,17 @@ if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
   rm -rf "\$TMP_SB"
 fi
 mkdir -p /etc/tsubasa
-cat > {$landingJsonPath} <<'EOF_L'
+TMP_LANDING_JSON=\$(mktemp)
+cat > "\$TMP_LANDING_JSON" <<'EOF_L'
 {$landingJson}
 EOF_L
-chmod 600 {$landingJsonPath}
+chmod 600 "\$TMP_LANDING_JSON"
+LANDING_CFG_CHANGED=0
+if [ ! -f {$landingJsonPath} ] || ! cmp -s "\$TMP_LANDING_JSON" {$landingJsonPath}; then
+  install -m 0600 "\$TMP_LANDING_JSON" {$landingJsonPath}
+  LANDING_CFG_CHANGED=1
+fi
+rm -f "\$TMP_LANDING_JSON"
 if ! command -v nft >/dev/null 2>&1; then
   echo "[landing] Installing nftables..."
   if command -v apt-get >/dev/null 2>&1; then
@@ -3320,11 +3639,19 @@ EOF_U
   if [ -n "\$SB_MEMMAX" ]; then
     sed -i "/^RestartSec=3$/a MemoryMax=\${SB_MEMMAX}" "\$TMP_SB_UNIT"
   fi
-  install -m 0600 "\$TMP_SB_UNIT" /etc/systemd/system/{$landingUnit}
+  LANDING_UNIT_CHANGED=0
+  if [ ! -f /etc/systemd/system/{$landingUnit} ] || ! cmp -s "\$TMP_SB_UNIT" /etc/systemd/system/{$landingUnit}; then
+    install -m 0600 "\$TMP_SB_UNIT" /etc/systemd/system/{$landingUnit}
+    LANDING_UNIT_CHANGED=1
+  fi
   rm -f "\$TMP_SB_UNIT"
-  systemctl daemon-reload
-  systemctl enable --now {$landingUnit}
-  systemctl restart {$landingUnit}
+  if [ "\$LANDING_UNIT_CHANGED" = "1" ]; then
+    systemctl daemon-reload
+    systemctl enable {$landingUnit} >/dev/null 2>&1 || true
+  fi
+  if [ "\$LANDING_CFG_CHANGED" = "1" ] || [ "\$LANDING_UNIT_CHANGED" = "1" ] || ! systemctl is-active --quiet {$landingUnit}; then
+    systemctl restart {$landingUnit}
+  fi
 else
   TMP_RC_L=\$(mktemp)
   cat > "\$TMP_RC_L" <<EOF_RC_L
@@ -3341,10 +3668,16 @@ start_post() { /bin/sh -c '\${NFT_APPLY}'; }
 stop_post() { nft delete table inet {$nftTable} 2>/dev/null || true; }
 EOF_RC_L
   sed -i "/^depend()/i export GOMEMLIMIT=\"\${SB_GOMEM}\"" "\$TMP_RC_L"
-  install -m 0755 "\$TMP_RC_L" /etc/init.d/{$rcLandingUnit}
+  LANDING_UNIT_CHANGED=0
+  if [ ! -f /etc/init.d/{$rcLandingUnit} ] || ! cmp -s "\$TMP_RC_L" /etc/init.d/{$rcLandingUnit}; then
+    install -m 0755 "\$TMP_RC_L" /etc/init.d/{$rcLandingUnit}
+    LANDING_UNIT_CHANGED=1
+  fi
   rm -f "\$TMP_RC_L"
   rc-update add {$rcLandingUnit} default >/dev/null 2>&1 || true
-  rc-service {$rcLandingUnit} restart
+  if [ "\$LANDING_CFG_CHANGED" = "1" ] || [ "\$LANDING_UNIT_CHANGED" = "1" ] || ! rc-service {$rcLandingUnit} status >/dev/null 2>&1; then
+    rc-service {$rcLandingUnit} restart
+  fi
 fi
 echo "[landing] {$rcLandingUnit} active on :{$redirPort} for {$tunName}."
 {$healthInstallBlock}

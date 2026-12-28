@@ -18,8 +18,13 @@ class YamabikoAdminController extends Controller
             ->orderBy('id')
             ->get()
             ->map(function ($s) use ($panelUrl) {
+                $sid = (int) $s->id;
+                $wsOnline = (bool) \Illuminate\Support\Facades\Cache::get('ymbk_ws_alive:' . $sid);
+                $wantedRev = (int) \Illuminate\Support\Facades\Cache::get('onenew:ymbk:server_wanted_rev:' . $sid, 0);
+                $syncStatus = \Illuminate\Support\Facades\Cache::get('onenew:ymbk:server_sync_status:' . $sid);
+                $syncStatusArr = is_array($syncStatus) ? $syncStatus : [];
                 return [
-                    'id' => (int) $s->id,
+                    'id' => $sid,
                     'name' => (string) $s->name,
                     'host' => (string) $s->host,
                     'udp_port_start' => (int) $s->udp_port_start,
@@ -34,6 +39,12 @@ class YamabikoAdminController extends Controller
                     'streams_tcp' => (bool) $s->streams_tcp,
                     'last_sync_at' => $s->last_sync_at !== null ? (int) $s->last_sync_at : null,
                     'last_peer_count' => (int) $s->last_peer_count,
+                    'ws_online' => $wsOnline,
+                    'wanted_rev' => $wantedRev,
+                    'applied_rev' => isset($syncStatusArr['applied_rev']) ? (int) $syncStatusArr['applied_rev'] : 0,
+                    'last_sync_ms' => isset($syncStatusArr['ms']) ? (int) $syncStatusArr['ms'] : null,
+                    'last_sync_ok' => array_key_exists('ok', $syncStatusArr) ? (bool) $syncStatusArr['ok'] : null,
+                    'last_applied_at' => isset($syncStatusArr['at']) ? (int) $syncStatusArr['at'] : null,
                     'kcp_port' => $s->kcp_port !== null ? (int) $s->kcp_port : 40443,
                     'kcp_ipv4' => (string) ($s->kcp_ipv4 ?? ''),
                     'kcp_sni' => (string) ($s->kcp_sni ?? 'www.microsoft.com'),
@@ -154,6 +165,11 @@ class YamabikoAdminController extends Controller
                     'enabled' => (bool) $n->enabled,
                     'updated_ts' => $n->updated_at ? strtotime((string) $n->updated_at) : null,
                     'server_last_sync_at' => $srv && $srv['last_sync_at'] !== null ? (int) $srv['last_sync_at'] : null,
+                    'server_ws_online' => $srv ? (bool) ($srv['ws_online'] ?? false) : false,
+                    'server_wanted_rev' => $srv ? (int) ($srv['wanted_rev'] ?? 0) : 0,
+                    'server_applied_rev' => $srv ? (int) ($srv['applied_rev'] ?? 0) : 0,
+                    'server_last_sync_ms' => $srv && array_key_exists('last_sync_ms', $srv) ? $srv['last_sync_ms'] : null,
+                    'server_last_sync_ok' => $srv && array_key_exists('last_sync_ok', $srv) ? $srv['last_sync_ok'] : null,
                     'sort' => (int) $n->sort,
                     'remarks' => (string) ($n->remarks ?? ''),
                     'socks_link' => YamabikoService::nodeSocksLink($linkNode),
@@ -309,6 +325,8 @@ class YamabikoAdminController extends Controller
             $id = DB::table('v2_onenew_yamabiko_servers')->insertGetId($payload);
         }
 
+        YamabikoService::notifyServerSync((int) $id, null, 'server_saved');
+
         return response()->json(['ok' => true, 'id' => (int) $id]);
     }
 
@@ -414,13 +432,19 @@ class YamabikoAdminController extends Controller
             $id = DB::table('v2_onenew_yamabiko_peers')->insertGetId($payload);
         }
 
+        YamabikoService::notifyServerPeers((int) $server->id);
+
         return response()->json(['ok' => true, 'id' => (int) $id]);
     }
 
     public function deletePeer(Request $request): JsonResponse
     {
         $data = $request->validate(['id' => 'required|integer|min:1']);
+        $peer = DB::table('v2_onenew_yamabiko_peers')->where('id', (int) $data['id'])->first();
         DB::table('v2_onenew_yamabiko_peers')->where('id', (int) $data['id'])->delete();
+        if ($peer) {
+            YamabikoService::notifyServerPeers((int) $peer->server_id);
+        }
         return response()->json(['ok' => true]);
     }
 
@@ -430,10 +454,14 @@ class YamabikoAdminController extends Controller
             'id' => 'required|integer|min:1',
             'enabled' => 'required|boolean',
         ]);
+        $peer = DB::table('v2_onenew_yamabiko_peers')->where('id', (int) $data['id'])->first();
         DB::table('v2_onenew_yamabiko_peers')->where('id', (int) $data['id'])->update([
             'enabled' => (bool) $data['enabled'],
             'updated_at' => now(),
         ]);
+        if ($peer) {
+            YamabikoService::notifyServerPeers((int) $peer->server_id);
+        }
         return response()->json(['ok' => true]);
     }
 
@@ -456,6 +484,7 @@ class YamabikoAdminController extends Controller
             'enabled' => true,
             'updated_at' => now(),
         ]);
+        YamabikoService::notifyServerPeers((int) $peer->server_id);
         return response()->json(['ok' => true, 'expires_at' => $next]);
     }
 
@@ -471,6 +500,7 @@ class YamabikoAdminController extends Controller
             'install_token' => bin2hex(random_bytes(24)),
             'updated_at' => now(),
         ]);
+        YamabikoService::notifyServerPeers((int) $peer->server_id);
         return response()->json(['ok' => true]);
     }
 
@@ -626,6 +656,7 @@ class YamabikoAdminController extends Controller
                 $payload['created_at'] = now();
                 $id = DB::table('v2_onenew_yamabiko_nodes')->insertGetId($payload);
             }
+            YamabikoService::notifyServerPeers((int) $target->server_id, (int) $target->id);
             return response()->json(['ok' => true, 'id' => (int) $id]);
         }
 
@@ -811,8 +842,15 @@ class YamabikoAdminController extends Controller
                 ], 422);
             }
         }
+        $oldServerId = 0;
+        $oldGroupIds = null;
+        $isNew = !$id;
         if ($id) {
             $existing = DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $id)->first();
+            if ($existing) {
+                $oldServerId = (int) $existing->server_id;
+                $oldGroupIds = (string) ($existing->group_ids ?? '');
+            }
             if ($channel === 'kcp' && empty($existing->kcp_psk)) {
                 $payload['kcp_psk'] = (string) ($server->kcp_psk ?: bin2hex(random_bytes(24)));
             }
@@ -823,6 +861,14 @@ class YamabikoAdminController extends Controller
             }
             $payload['created_at'] = now();
             $id = DB::table('v2_onenew_yamabiko_nodes')->insertGetId($payload);
+        }
+
+        YamabikoService::notifyServerSync((int) $payload['server_id'], (int) $id, 'node_saved');
+        if ($oldServerId > 0 && $oldServerId !== (int) $payload['server_id']) {
+            YamabikoService::notifyServerSync($oldServerId, (int) $id, 'node_moved');
+        }
+        if ($isNew || $oldGroupIds !== (string) $payload['group_ids']) {
+            YamabikoService::notifyServerPeers((int) $payload['server_id'], (int) $id);
         }
 
         return response()->json(['ok' => true, 'id' => (int) $id]);
@@ -866,7 +912,18 @@ class YamabikoAdminController extends Controller
         if (!empty($aliases)) {
             return response()->json(['message' => '请先删除复用此节点的别名：' . implode('、', $aliases)], 422);
         }
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
         DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->delete();
+        if ($node) {
+            if (!empty($node->alias_of)) {
+                $target = DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $node->alias_of)->first();
+                if ($target) {
+                    YamabikoService::notifyServerPeers((int) $target->server_id, (int) $target->id);
+                }
+            } else {
+                YamabikoService::notifyServerSync((int) $node->server_id, $id, 'node_deleted');
+            }
+        }
         return response()->json(['ok' => true]);
     }
 
@@ -876,10 +933,22 @@ class YamabikoAdminController extends Controller
             'id' => 'required|integer|min:1',
             'enabled' => 'required|boolean',
         ]);
-        DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $data['id'])->update([
+        $id = (int) $data['id'];
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->first();
+        DB::table('v2_onenew_yamabiko_nodes')->where('id', $id)->update([
             'enabled' => (bool) $data['enabled'],
             'updated_at' => now(),
         ]);
+        if ($node) {
+            if (!empty($node->alias_of)) {
+                $target = DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $node->alias_of)->first();
+                if ($target) {
+                    YamabikoService::notifyServerPeers((int) $target->server_id, (int) $target->id);
+                }
+            } else {
+                YamabikoService::notifyServerSync((int) $node->server_id, $id, 'node_toggled');
+            }
+        }
         return response()->json(['ok' => true]);
     }
 

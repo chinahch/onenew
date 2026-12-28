@@ -16,6 +16,9 @@ class NodeRegistry
     /** @var array<int, TcpConnection> machineId → connection */
     private static array $machineConnections = [];
 
+    /** @var array<int, TcpConnection> ymbk serverId → connection */
+    private static array $yamabikoConnections = [];
+
     public static function add(int $nodeId, TcpConnection $conn): void
     {
         if (isset(self::$connections[$nodeId]) && self::$connections[$nodeId] !== $conn) {
@@ -165,6 +168,57 @@ class NodeRegistry
     public static function machineCount(): int
     {
         return count(self::$machineConnections);
+    }
+
+    public static function addYamabikoServer(int $serverId, TcpConnection $conn): void
+    {
+        if (isset(self::$yamabikoConnections[$serverId]) && self::$yamabikoConnections[$serverId] !== $conn) {
+            self::$yamabikoConnections[$serverId]->close();
+        }
+        self::$yamabikoConnections[$serverId] = $conn;
+    }
+
+    public static function removeYamabikoServer(int $serverId, ?TcpConnection $conn = null): void
+    {
+        if ($conn !== null && isset(self::$yamabikoConnections[$serverId]) && self::$yamabikoConnections[$serverId] !== $conn) {
+            return;
+        }
+        unset(self::$yamabikoConnections[$serverId]);
+    }
+
+    public static function getYamabikoServer(int $serverId): ?TcpConnection
+    {
+        return self::$yamabikoConnections[$serverId] ?? null;
+    }
+
+    public static function sendYamabikoServer(int $serverId, string $event, array $data): bool
+    {
+        $conn = self::getYamabikoServer($serverId);
+        if (!$conn) {
+            return false;
+        }
+
+        $payload = json_encode([
+            'event' => $event,
+            'data' => $data,
+            'timestamp' => time(),
+        ]);
+
+        $conn->send($payload);
+        return true;
+    }
+
+    /**
+     * @return int[]
+     */
+    public static function getConnectedYamabikoServerIds(): array
+    {
+        return array_keys(self::$yamabikoConnections);
+    }
+
+    public static function yamabikoServerCount(): int
+    {
+        return count(self::$yamabikoConnections);
     }
 }
 
