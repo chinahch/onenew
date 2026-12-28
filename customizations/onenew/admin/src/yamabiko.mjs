@@ -939,7 +939,7 @@ export function YamabikoPage({ react: React, get, post }) {
               allLandings.filter(l => l.id !== Number(nodeModal.landing_id || 0)).map(l => h('option', { key: l.id, value: String(l.id) }, `${l.name} (${l.protocol})`)))),
           h('label', { className: 'onenew-ymbk-field' }, '出口 IP 优先',
             h('select', { value: nodeModal.ip_prefer || '', onChange: e => setNodeModal({ ...nodeModal, ip_prefer: e.target.value }) },
-              h('option', { value: '' }, '默认（跟随系统）'),
+              h('option', { value: '' }, '默认（落地自动解析 / 直连跟随系统）'),
               h('option', { value: 'v4' }, '纯 IPv4 出口（兼容 IPv6/域名入口）'),
               h('option', { value: 'v6' }, '纯 IPv6 出口（兼容 IPv4/域名入口）')))
         ),
