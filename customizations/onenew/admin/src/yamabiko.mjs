@@ -231,7 +231,7 @@ const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
   ymbk_max_rate: '',
   ymbk_window: '',
   ymbk_fec_target: '',
-  ymbk_tail_repair: false,
+  ymbk_tail_repair: true,
   landing_enabled: false,
   landing_id: '',
   landing_backup_id: '',
@@ -1045,12 +1045,16 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('div', { className: 'onenew-ymbk-chips' },
                     [
                       { key: 'premium', label: '⚡ 优质专线 / CN2（省流量低延迟）', cfg: { paths: noMultiPath ? 1 : 2, ymbk_fec_target: 0.01, ymbk_tail_repair: false, ymbk_window: '', hop_interval: '5m' } },
-                      { key: 'balanced', label: '⚖️ 均衡默认（推荐）', cfg: { paths: noMultiPath ? 1 : 4, ymbk_fec_target: 0.001, ymbk_tail_repair: false, ymbk_window: '', hop_interval: '3m' } },
+                      { key: 'balanced', label: '⚖️ 均衡默认（推荐）', cfg: { paths: noMultiPath ? 1 : 4, ymbk_fec_target: 0.001, ymbk_tail_repair: true, ymbk_window: '', hop_interval: '3m' } },
                       { key: 'lossy', label: '🛡️ 晚高峰高丢包（强抗丢包）', cfg: { paths: noMultiPath ? 1 : 6, ymbk_fec_target: 0.0005, ymbk_tail_repair: true, ymbk_window: 'auto', hop_interval: '2m' } },
                     ].map(preset => {
-                      const active = Number(nodeModal.paths ?? 4) === preset.cfg.paths
-                        && Number(nodeModal.ymbk_fec_target ?? 0.001) === preset.cfg.ymbk_fec_target
-                        && !!nodeModal.ymbk_tail_repair === preset.cfg.ymbk_tail_repair
+                      const rawFec = nodeModal.ymbk_fec_target;
+                      const effectiveFec = (rawFec === '' || rawFec === null || rawFec === undefined) ? 0.001 : Number(rawFec);
+                      const effectivePaths = noMultiPath ? 1 : Number(nodeModal.paths ?? 4);
+                      const effectiveTail = nodeModal.ymbk_tail_repair === null || nodeModal.ymbk_tail_repair === undefined ? true : !!nodeModal.ymbk_tail_repair;
+                      const active = effectivePaths === preset.cfg.paths
+                        && Math.abs(effectiveFec - preset.cfg.ymbk_fec_target) < 1e-6
+                        && effectiveTail === preset.cfg.ymbk_tail_repair
                         && String(nodeModal.ymbk_window || '') === preset.cfg.ymbk_window
                         && String(nodeModal.hop_interval || '3m') === preset.cfg.hop_interval;
                       return h('button', {
@@ -1126,9 +1130,9 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('label', { className: 'onenew-ymbk-field' }, 'FEC 目标残余丢包率 (-fec-target)',
                     h('input', { type: 'number', step: 'any', min: '0.0001', max: '0.5', value: nodeModal.ymbk_fec_target ?? '', onChange: e => setNodeModal({ ...nodeModal, ymbk_fec_target: e.target.value }), placeholder: '默认 0.001' })),
                   h('label', { className: 'onenew-ymbk-field' }, '尾包主动纠错 (-tail-repair)',
-                    h('select', { value: nodeModal.ymbk_tail_repair ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, ymbk_tail_repair: e.target.value === '1' }) },
-                      h('option', { value: '0' }, '关闭（默认）'),
-                      h('option', { value: '1' }, '开启（降高丢包尾延迟）')))
+                    h('select', { value: nodeModal.ymbk_tail_repair === false ? '0' : '1', onChange: e => setNodeModal({ ...nodeModal, ymbk_tail_repair: e.target.value === '1' }) },
+                      h('option', { value: '1' }, '开启（默认，降高丢包尾延迟）'),
+                      h('option', { value: '0' }, '关闭（-tail-repair=false，省冗余流量）')))
                 )
               );
             })()),

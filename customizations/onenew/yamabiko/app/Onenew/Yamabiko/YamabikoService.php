@@ -3188,8 +3188,8 @@ SBLK;
             if (isset($eff->ymbk_fec_target) && $eff->ymbk_fec_target !== null && (float) $eff->ymbk_fec_target > 0) {
                 $extraFlags .= ' -fec-target ' . rtrim(rtrim(number_format((float) $eff->ymbk_fec_target, 4, '.', ''), '0'), '.');
             }
-            if (!empty($eff->ymbk_tail_repair)) {
-                $extraFlags .= ' -tail-repair';
+            if (property_exists($eff, 'ymbk_tail_repair') && $eff->ymbk_tail_repair === false) {
+                $extraFlags .= ' -tail-repair=false';
             }
             $nftTable = "tsubasa_landing_node_{$nid}";
             $faketcpSynTable = "tsubasa_faketcp_syn_node_{$nid}";

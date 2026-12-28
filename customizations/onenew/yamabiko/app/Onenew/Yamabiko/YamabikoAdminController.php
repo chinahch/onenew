@@ -140,7 +140,7 @@ class YamabikoAdminController extends Controller
                     'ymbk_max_rate' => (string) ($eff->ymbk_max_rate ?? ''),
                     'ymbk_window' => (string) ($eff->ymbk_window ?? ''),
                     'ymbk_fec_target' => isset($eff->ymbk_fec_target) && $eff->ymbk_fec_target !== null ? (float) $eff->ymbk_fec_target : null,
-                    'ymbk_tail_repair' => isset($eff->ymbk_tail_repair) && $eff->ymbk_tail_repair !== null ? (bool) $eff->ymbk_tail_repair : false,
+                    'ymbk_tail_repair' => isset($eff->ymbk_tail_repair) && $eff->ymbk_tail_repair !== null ? (bool) $eff->ymbk_tail_repair : true,
                     'landing_enabled' => (bool) ($eff->landing_enabled ?? false),
                     'landing_id' => $eff->landing_id !== null ? (int) $eff->landing_id : null,
                     'landing_backup_id' => isset($eff->landing_backup_id) && $eff->landing_backup_id !== null ? (int) $eff->landing_backup_id : null,
@@ -790,7 +790,7 @@ class YamabikoAdminController extends Controller
             $payload['ymbk_fec_target'] = (isset($data['ymbk_fec_target']) && $data['ymbk_fec_target'] !== '' && $data['ymbk_fec_target'] !== null)
                 ? round((float) $data['ymbk_fec_target'], 4)
                 : null;
-            $payload['ymbk_tail_repair'] = array_key_exists('ymbk_tail_repair', $data) ? (bool) $data['ymbk_tail_repair'] : false;
+            $payload['ymbk_tail_repair'] = (array_key_exists('ymbk_tail_repair', $data) && $data['ymbk_tail_repair'] !== null) ? (bool) $data['ymbk_tail_repair'] : true;
         }
 
         $id = $data['id'] ?? null;
