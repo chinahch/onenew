@@ -86,13 +86,26 @@ class YamabikoAdminController extends Controller
         foreach ($rawNodes as $rn) {
             $nodeById[(int) $rn->id] = $rn;
         }
+        $nodePeerCountCache = [];
         $nodes = $rawNodes
-            ->map(function ($n) use ($panelUrl, $servers, $nodeById) {
+            ->map(function ($n) use ($panelUrl, $servers, $nodeById, $now, &$nodePeerCountCache) {
                 $aliasOf = isset($n->alias_of) && (int) $n->alias_of > 0 ? (int) $n->alias_of : null;
                 $target = $aliasOf ? ($nodeById[$aliasOf] ?? null) : null;
                 $eff = $target ?: $n;
                 $srv = $servers->firstWhere('id', (int) $eff->server_id);
                 $srvObj = $srv ? (object) $srv : null;
+                $effId = (int) $eff->id;
+                if (!array_key_exists($effId, $nodePeerCountCache)) {
+                    $nodePeerCountCache[$effId] = ($srvObj && (string) $eff->channel === 'yamabiko')
+                        ? YamabikoService::countActiveNodePeers($srvObj, $eff, $now)
+                        : 0;
+                }
+                $onlineData = \Illuminate\Support\Facades\Cache::get('onenew:ymbk:node_online:' . $effId);
+                $onlineUpdatedAt = is_array($onlineData) && isset($onlineData['updated_at']) ? (int) $onlineData['updated_at'] : null;
+                $onlineFresh = $onlineUpdatedAt !== null && ($now - $onlineUpdatedAt) <= 180;
+                $onlinePeerCount = ($onlineFresh && is_array($onlineData) && array_key_exists('online_count', $onlineData))
+                    ? max(0, (int) $onlineData['online_count'])
+                    : null;
                 $uninstall = YamabikoService::renderNodeUninstallCommands($eff);
                 $linkNode = clone $eff;
                 $linkNode->name = (string) $n->name;
@@ -133,6 +146,10 @@ class YamabikoAdminController extends Controller
                     'landing_backup_id' => isset($eff->landing_backup_id) && $eff->landing_backup_id !== null ? (int) $eff->landing_backup_id : null,
                     'landing_rules' => YamabikoService::parseLandingRules($eff->landing_rules ?? null),
                     'landing_health' => \Illuminate\Support\Facades\Cache::get('onenew:ymbk:landing_health:' . (int) $eff->id),
+                    'peer_limit' => YamabikoService::MAX_PEERS_PER_NODE,
+                    'configured_peer_count' => $nodePeerCountCache[$effId],
+                    'online_peer_count' => $onlinePeerCount,
+                    'online_updated_at' => $onlineUpdatedAt,
                     'ip_prefer' => in_array((string) ($eff->ip_prefer ?? ''), ['v4', 'v6'], true) ? (string) $eff->ip_prefer : '',
                     'enabled' => (bool) $n->enabled,
                     'updated_ts' => $n->updated_at ? strtotime((string) $n->updated_at) : null,
@@ -551,12 +568,42 @@ class YamabikoAdminController extends Controller
                 return response()->json(['message' => '不能多层嵌套复用，请直接复用原始节点'], 422);
             }
             $id = $data['id'] ?? null;
+            $aliasEnabled = array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true;
+            $aliasGroups = YamabikoService::parseGroupIds($data['group_ids'] ?? []);
+            if ($aliasEnabled && (bool) $target->enabled && (string) $target->channel === 'yamabiko') {
+                $targetServer = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $target->server_id)->first();
+                if ($targetServer) {
+                    $mergedGroups = YamabikoService::parseGroupIds($target->group_ids ?? null);
+                    foreach ($aliasGroups as $gid) {
+                        $mergedGroups[] = $gid;
+                    }
+                    $otherAliases = DB::table('v2_onenew_yamabiko_nodes')
+                        ->where('alias_of', $aliasOf)
+                        ->where('enabled', true)
+                        ->when($id, fn ($q) => $q->where('id', '!=', (int) $id))
+                        ->get(['group_ids']);
+                    foreach ($otherAliases as $oa) {
+                        foreach (YamabikoService::parseGroupIds($oa->group_ids ?? null) as $gid) {
+                            $mergedGroups[] = $gid;
+                        }
+                    }
+                    $mergedGroups = array_values(array_unique($mergedGroups));
+                    $simTarget = clone $target;
+                    $simTarget->id = 0;
+                    $peerTotal = YamabikoService::countActiveNodePeers($targetServer, $simTarget, null, $mergedGroups);
+                    if ($peerTotal > YamabikoService::MAX_PEERS_PER_NODE) {
+                        return response()->json([
+                            'message' => "该节点（含复用别名）绑定的活跃用户数为 {$peerTotal}，超过 tsubasa-tun 单进程 " . YamabikoService::MAX_PEERS_PER_NODE . ' 上限，请拆分为独立节点或减少权限组',
+                        ], 422);
+                    }
+                }
+            }
             $payload = [
                 'name' => trim($data['name']),
                 'alias_of' => $aliasOf,
                 'channel' => (string) $target->channel,
                 'server_id' => (int) $target->server_id,
-                'group_ids' => json_encode(YamabikoService::parseGroupIds($data['group_ids'] ?? [])),
+                'group_ids' => json_encode($aliasGroups),
                 'host' => (string) $target->host,
                 'port' => (int) $target->port,
                 'landing_enabled' => false,
@@ -564,7 +611,7 @@ class YamabikoAdminController extends Controller
                 'landing_backup_id' => null,
                 'landing_rules' => null,
                 'ip_prefer' => null,
-                'enabled' => array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true,
+                'enabled' => $aliasEnabled,
                 'sort' => (int) ($data['sort'] ?? 0),
                 'remarks' => trim((string) ($data['remarks'] ?? '')),
                 'updated_at' => now(),
@@ -747,6 +794,23 @@ class YamabikoAdminController extends Controller
         }
 
         $id = $data['id'] ?? null;
+        if ((bool) $payload['enabled'] && $channel === 'yamabiko') {
+            $simNode = (object) [
+                'id' => $id ? (int) $id : 0,
+                'group_ids' => $payload['group_ids'],
+            ];
+            $peerTotal = YamabikoService::countActiveNodePeers(
+                $server,
+                $simNode,
+                null,
+                YamabikoService::parseGroupIds($data['group_ids'] ?? [])
+            );
+            if ($peerTotal > YamabikoService::MAX_PEERS_PER_NODE) {
+                return response()->json([
+                    'message' => "该节点（含复用别名）绑定的活跃用户数为 {$peerTotal}，超过 tsubasa-tun 单进程 " . YamabikoService::MAX_PEERS_PER_NODE . ' 上限，请拆分为独立节点或减少权限组',
+                ], 422);
+            }
+        }
         if ($id) {
             $existing = DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $id)->first();
             if ($channel === 'kcp' && empty($existing->kcp_psk)) {

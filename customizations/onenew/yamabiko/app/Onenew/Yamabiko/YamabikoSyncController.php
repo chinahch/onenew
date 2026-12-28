@@ -388,6 +388,12 @@ class YamabikoSyncController extends Controller
             }
         }
         $nowTs = time();
+        if ($request->has('online_count') && is_numeric($request->input('online_count'))) {
+            \Illuminate\Support\Facades\Cache::put('onenew:ymbk:node_online:' . $id, [
+                'online_count' => max(0, (int) $request->input('online_count')),
+                'updated_at' => $nowTs,
+            ], 600);
+        }
         $recordAt = now()->startOfDay()->timestamp;
         DB::transaction(function () use ($id, $batchId, $items, $maxChunk, $nowTs, $recordAt, &$updated, &$dedup) {
             if ($batchId !== '') {

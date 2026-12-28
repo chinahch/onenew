@@ -242,3 +242,293 @@ func TestManagerRejectsMalformedConfigsWithoutDroppingListeners(t *testing.T) {
 		t.Fatalf("listener 2 should close on explicit empty nodes")
 	}
 }
+
+func socksConnectLoopback(t *testing.T, proxyAddr, user, pass string, targetAddr string) net.Conn {
+	t.Helper()
+	// ymbk-meter blocks loopback destinations intentionally, so this helper dials
+	// the test server via a direct local upstream SOCKS5 isn't needed if we inject
+	// via handleConn or a tiny test upstream. See below.
+	c, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Write([]byte{0x05, 0x01, 0x02}); err != nil {
+		t.Fatalf("greeting write: %v", err)
+	}
+	rep := make([]byte, 2)
+	if _, err := io.ReadFull(c, rep); err != nil || rep[1] != 0x02 {
+		t.Fatalf("greeting reply: %v %v", rep, err)
+	}
+	auth := append([]byte{0x01, byte(len(user))}, []byte(user)...)
+	auth = append(auth, byte(len(pass)))
+	auth = append(auth, []byte(pass)...)
+	if _, err := c.Write(auth); err != nil {
+		t.Fatalf("auth write: %v", err)
+	}
+	authRep := make([]byte, 2)
+	if _, err := io.ReadFull(c, authRep); err != nil || authRep[1] != 0x00 {
+		t.Fatalf("auth reply: %v %v", authRep, err)
+	}
+	host, portStr, _ := net.SplitHostPort(targetAddr)
+	var port int
+	fmt.Sscanf(portStr, "%d", &port)
+	req := []byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}
+	req = append(req, []byte(host)...)
+	req = append(req, byte(port>>8), byte(port&0xff))
+	if _, err := c.Write(req); err != nil {
+		t.Fatalf("connect write: %v", err)
+	}
+	head := make([]byte, 10)
+	if _, err := io.ReadFull(c, head); err != nil || head[1] != 0x00 {
+		t.Fatalf("connect reply: %v %v", head, err)
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c
+}
+
+func startTestUpstreamSocks(t *testing.T, targetAddr string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("upstream listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(cc net.Conn) {
+				defer cc.Close()
+				buf := make([]byte, 3)
+				_, _ = io.ReadFull(cc, buf)
+				_, _ = cc.Write([]byte{0x05, 0x00})
+				head := make([]byte, 4)
+				if _, err := io.ReadFull(cc, head); err != nil {
+					return
+				}
+				switch head[3] {
+				case 0x01:
+					_, _ = io.ReadFull(cc, make([]byte, 6))
+				case 0x03:
+					l := make([]byte, 1)
+					_, _ = io.ReadFull(cc, l)
+					_, _ = io.ReadFull(cc, make([]byte, int(l[0])+2))
+				case 0x04:
+					_, _ = io.ReadFull(cc, make([]byte, 18))
+				}
+				rc, err := net.DialTimeout("tcp", targetAddr, 2*time.Second)
+				if err != nil {
+					return
+				}
+				defer rc.Close()
+				_, _ = cc.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				done := make(chan struct{}, 2)
+				go func() {
+					_, _ = io.Copy(rc, cc)
+					if tc, ok := rc.(*net.TCPConn); ok {
+						_ = tc.CloseWrite()
+					}
+					done <- struct{}{}
+				}()
+				go func() {
+					_, _ = io.Copy(cc, rc)
+					if tc, ok := cc.(*net.TCPConn); ok {
+						_ = tc.CloseWrite()
+					}
+					done <- struct{}{}
+				}()
+				<-done
+				<-done
+			}(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestHalfCloseTimeoutAndActiveProgress(t *testing.T) {
+	// Target 1: stalls after client half-closes (never replies or closes).
+	stallLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("stall listen: %v", err)
+	}
+	defer stallLn.Close()
+	stallClosed := make(chan struct{}, 1)
+	go func() {
+		c, err := stallLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c)
+		// Hold open without writing back so meter must reap it via half-close timeout.
+		time.Sleep(3 * time.Second)
+		stallClosed <- struct{}{}
+	}()
+
+	upstreamAddr := startTestUpstreamSocks(t, stallLn.Addr().String())
+	dir := t.TempDir()
+	uFile := filepath.Join(dir, "u.json")
+	writeJSON(t, uFile, UsersFile{Users: []UserEntry{{UserID: 7, Username: "u7", Password: "p7"}}})
+
+	mAddr := freeAddr(t)
+	m := newMeter(mAddr, meterSettings{
+		usersFile:        uFile,
+		upstreamAddr:     upstreamAddr,
+		halfCloseTimeout: 160 * time.Millisecond,
+	})
+	if err := m.loadUsers(); err != nil {
+		t.Fatalf("loadUsers: %v", err)
+	}
+	ln, err := net.Listen("tcp", mAddr)
+	if err != nil {
+		t.Fatalf("meter listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go m.handleConn(c)
+		}
+	}()
+
+	// Case 1: stalled half-close should be closed quickly (< 1s).
+	client := socksConnectLoopback(t, mAddr, "u7", "p7", "example.com:80")
+	defer client.Close()
+	_, _ = client.Write([]byte("hello"))
+	_ = client.(*net.TCPConn).CloseWrite()
+	start := time.Now()
+	_ = client.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+	buf := make([]byte, 16)
+	_, rerr := client.Read(buf)
+	elapsed := time.Since(start)
+	if rerr == nil || elapsed > 1200*time.Millisecond {
+		t.Fatalf("expected stalled half-close reap within 1.2s, got err=%v elapsed=%v", rerr, elapsed)
+	}
+
+	// Case 2: active reverse streaming after client half-close must NOT be cut off prematurely.
+	streamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("stream listen: %v", err)
+	}
+	defer streamLn.Close()
+	go func() {
+		c, err := streamLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c) // wait for client EOF
+		for i := 0; i < 6; i++ {
+			time.Sleep(60 * time.Millisecond)
+			if _, err := c.Write([]byte("x")); err != nil {
+				return
+			}
+		}
+	}()
+	upstream2 := startTestUpstreamSocks(t, streamLn.Addr().String())
+	m.updateSettings(meterSettings{
+		usersFile:        uFile,
+		upstreamAddr:     upstream2,
+		halfCloseTimeout: 160 * time.Millisecond,
+	})
+	client2 := socksConnectLoopback(t, mAddr, "u7", "p7", "example.com:80")
+	defer client2.Close()
+	_ = client2.(*net.TCPConn).CloseWrite()
+	_ = client2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got, err := io.ReadAll(client2)
+	if err != nil || string(got) != "xxxxxx" {
+		t.Fatalf("active half-close response truncated: got=%q err=%v", string(got), err)
+	}
+}
+
+func TestLoadUsersKicksRevokedAndRotatedUsers(t *testing.T) {
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("echo listen: %v", err)
+	}
+	defer echoLn.Close()
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(cc net.Conn) {
+				defer cc.Close()
+				_, _ = io.Copy(cc, cc)
+			}(c)
+		}
+	}()
+
+	upstreamAddr := startTestUpstreamSocks(t, echoLn.Addr().String())
+	dir := t.TempDir()
+	uFile := filepath.Join(dir, "u.json")
+	writeJSON(t, uFile, UsersFile{Users: []UserEntry{
+		{UserID: 10, Username: "u10", Password: "p10"},
+		{UserID: 20, Username: "u20", Password: "p20"},
+		{UserID: 30, Username: "u30", Password: "p30"},
+	}})
+
+	mAddr := freeAddr(t)
+	m := newMeter(mAddr, meterSettings{
+		usersFile:        uFile,
+		upstreamAddr:     upstreamAddr,
+		halfCloseTimeout: 5 * time.Second,
+	})
+	if err := m.loadUsers(); err != nil {
+		t.Fatalf("loadUsers: %v", err)
+	}
+	ln, err := net.Listen("tcp", mAddr)
+	if err != nil {
+		t.Fatalf("meter listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go m.handleConn(c)
+		}
+	}()
+
+	c10 := socksConnectLoopback(t, mAddr, "u10", "p10", "example.com:80")
+	defer c10.Close()
+	c20 := socksConnectLoopback(t, mAddr, "u20", "p20", "example.com:80")
+	defer c20.Close()
+	c30 := socksConnectLoopback(t, mAddr, "u30", "p30", "example.com:80")
+	defer c30.Close()
+
+	// Remove u10, rotate u20 password, keep u30 untouched.
+	writeJSON(t, uFile, UsersFile{Users: []UserEntry{
+		{UserID: 20, Username: "u20", Password: "p20-new"},
+		{UserID: 30, Username: "u30", Password: "p30"},
+	}})
+	if err := m.loadUsers(); err != nil {
+		t.Fatalf("reload loadUsers: %v", err)
+	}
+
+	_ = c10.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := c10.Read(make([]byte, 8)); err == nil {
+		t.Fatalf("expected removed user u10 connection to be closed")
+	}
+	_ = c20.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := c20.Read(make([]byte, 8)); err == nil {
+		t.Fatalf("expected rotated user u20 connection to be closed")
+	}
+	_ = c30.SetDeadline(time.Now().Add(1 * time.Second))
+	if _, err := c30.Write([]byte("ping")); err != nil {
+		t.Fatalf("u30 write failed: %v", err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c30, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("expected unaffected user u30 to stay connected: got=%q err=%v", string(buf), err)
+	}
+}

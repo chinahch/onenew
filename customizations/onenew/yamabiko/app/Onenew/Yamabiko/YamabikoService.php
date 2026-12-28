@@ -11,8 +11,10 @@ final class YamabikoService
     public const DEFAULT_TSUBASA_ARM64_SHA256 = 'b46975a6e4e631561d805ec0cbf4b2b7e7526247db7478835fb0f6bb0d698d6e';
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.43/yamabiko-313.43-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.1/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.1/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_VERSION = '1.2.0';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.2.0/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.2.0/ymbk-meter-linux-arm64';
+    public const MAX_PEERS_PER_NODE = 64;
     public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
     public const DEFAULT_LOOK_NAME = 'www.bing.com';
     public const LOOK_SITE_PRESETS = [
@@ -266,6 +268,7 @@ final class YamabikoService
             'listen' => "{$meterHost}:{$meterPort}",
             'users' => $usersPath,
             'report_interval' => 60,
+            'half_close_timeout' => 60,
         ];
         if ($enableReport) {
             $nodeCfg['report_url_file'] = $reportFile;
@@ -283,13 +286,18 @@ final class YamabikoService
 
         return <<<MBLK
 METER_HAS_CFG() {
-  local _b="\$1" _h
+  local _b="\$1" _h _v
   [ -x "\$_b" ] || return 1
   _h=\$("\$_b" -h 2>&1 || true)
   case "\$_h" in
     *-config*)
       case "\$_h" in
-        *-check*) return 0 ;;
+        *-check*)
+          _v=\$("\$_b" -version 2>/dev/null || true)
+          case "\$_v" in
+            *"1.2.0"*) return 0 ;;
+          esac
+          ;;
       esac
       ;;
   esac
@@ -297,7 +305,7 @@ METER_HAS_CFG() {
 }
 METER_BIN_UPDATED=0
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] Downloading ymbk-meter v1.1.1..."
+  echo "[meter] Downloading ymbk-meter v1.2.0..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
     x86_64|amd64) M_URL="{$amd64Url}" ;;
@@ -312,14 +320,14 @@ if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   chmod 0755 /usr/local/bin/ymbk-meter.tmp
   if ! METER_HAS_CFG /usr/local/bin/ymbk-meter.tmp; then
     rm -f /usr/local/bin/ymbk-meter.tmp
-    echo "[meter] ERROR: downloaded ymbk-meter missing -config/-check support" >&2
+    echo "[meter] ERROR: downloaded ymbk-meter missing v1.2.0 -config/-check support" >&2
     exit 1
   fi
   mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
   METER_BIN_UPDATED=1
 fi
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] ERROR: ymbk-meter v1.1.1+ not available" >&2
+  echo "[meter] ERROR: ymbk-meter v1.2.0+ not available" >&2
   exit 1
 fi
 mkdir -p /etc/ymbk-meter /etc/ymbk-meter/nodes.d
@@ -403,17 +411,30 @@ if command -v flock >/dev/null 2>&1; then
   exec 9>/run/ymbk-meter-sync.lock
   flock -n 9 || exit 0
 fi
+CHANGED=0
 for CFG in /etc/ymbk-meter/node-*.curl; do
   [ -f "\$CFG" ] || continue
   BASE=\$(basename "\$CFG" .curl)
   OUT="/etc/ymbk-meter/\${BASE}-users.json"
   if curl -fsSL --max-time 15 -K "\$CFG" -o "\${OUT}.tmp" && [ -s "\${OUT}.tmp" ]; then
     chmod 0600 "\${OUT}.tmp"
-    mv -f "\${OUT}.tmp" "\$OUT"
+    if [ ! -f "\$OUT" ] || ! cmp -s "\${OUT}.tmp" "\$OUT"; then
+      mv -f "\${OUT}.tmp" "\$OUT"
+      CHANGED=1
+    else
+      rm -f "\${OUT}.tmp"
+    fi
   else
     rm -f "\${OUT}.tmp"
   fi
 done
+if [ "\$CHANGED" = "1" ]; then
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl reload ymbk-meter.service 2>/dev/null || systemctl kill -s HUP ymbk-meter.service 2>/dev/null || true
+  elif [ -f /run/ymbk-meter.pid ] && kill -0 "\$(cat /run/ymbk-meter.pid 2>/dev/null)" 2>/dev/null; then
+    kill -HUP "\$(cat /run/ymbk-meter.pid)" 2>/dev/null || true
+  fi
+fi
 EOF_MSYNC
 chmod 0700 "\$TMP_MSYNC"
 if [ ! -f /usr/local/bin/ymbk-meter-sync.sh ] || ! cmp -s "\$TMP_MSYNC" /usr/local/bin/ymbk-meter-sync.sh; then
@@ -493,6 +514,17 @@ else
   rm -f "\$TMP_MRB"
 fi
 
+# Compute memory guardrails based on host RAM (MiB)
+MM_TOTAL_MB=\$(awk '/^MemTotal:/ {print int(\$2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)
+MM_TOTAL_MB=\${MM_TOTAL_MB:-1024}
+if [ "\$MM_TOTAL_MB" -le 768 ] 2>/dev/null; then
+  MM_GOMEM="128MiB"; MM_MEMMAX="192M"
+elif [ "\$MM_TOTAL_MB" -le 1536 ] 2>/dev/null; then
+  MM_GOMEM="192MiB"; MM_MEMMAX="256M"
+else
+  MM_GOMEM="256MiB"; MM_MEMMAX=""
+fi
+
 # Prepare shared unit files & validate candidate config BEFORE stopping legacy service
 M_UNIT_CHANGED=0
 if [ "\$INIT_SYS" = "systemd" ]; then
@@ -516,6 +548,10 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF_MS
+  sed -i "/^RestartSec=3$/a Environment=\"GOMEMLIMIT=\${MM_GOMEM}\"" "\$TMP_MS"
+  if [ -n "\$MM_MEMMAX" ]; then
+    sed -i "/^RestartSec=3$/a MemoryMax=\${MM_MEMMAX}" "\$TMP_MS"
+  fi
   if [ ! -f /etc/systemd/system/ymbk-meter.service ] || ! cmp -s "\$TMP_MS" /etc/systemd/system/ymbk-meter.service; then
     install -m 0600 "\$TMP_MS" /etc/systemd/system/ymbk-meter.service
     M_UNIT_CHANGED=1
@@ -574,6 +610,7 @@ output_log="/dev/null"
 error_log="/dev/null"
 depend() { need net; }
 EOF_MR
+  sed -i "/^depend()/i export GOMEMLIMIT=\"\${MM_GOMEM}\"" "\$TMP_MR"
   if [ ! -f /etc/init.d/ymbk-meter ] || ! cmp -s "\$TMP_MR" /etc/init.d/ymbk-meter; then
     install -m 0700 "\$TMP_MR" /etc/init.d/ymbk-meter
     M_UNIT_CHANGED=1
@@ -1549,6 +1586,67 @@ YAML . "\n";
         ];
     }
 
+    /**
+     * Count active peers (manual + deduplicated group users across the node and its enabled aliases)
+     * matching renderPeersToml() semantics for 64-peer capacity checks.
+     *
+     * @param int[]|null $groupIdsOverride Optional simulated group_ids for $node before saving.
+     * @param array<int, int[]> $aliasGroupOverrides Optional map of alias node id => simulated group_ids.
+     */
+    public static function countActiveNodePeers(object $server, object $node, ?int $now = null, ?array $groupIdsOverride = null): int
+    {
+        $now ??= time();
+        $seenNames = [];
+        $activeCount = 0;
+
+        $peers = DB::table('v2_onenew_yamabiko_peers')
+            ->where('server_id', (int) $server->id)
+            ->get(['id', 'name', 'enabled', 'expires_at']);
+        foreach ($peers as $peer) {
+            if (!self::isPeerActive($peer, $now)) {
+                continue;
+            }
+            $name = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
+            $seenNames[$name] = true;
+            $activeCount++;
+        }
+
+        $groupIds = [];
+        $ownGroups = $groupIdsOverride !== null ? $groupIdsOverride : self::parseGroupIds($node->group_ids ?? null);
+        foreach ($ownGroups as $gid) {
+            $groupIds[$gid] = true;
+        }
+        if (!empty($node->id)) {
+            $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('alias_of', (int) $node->id)
+                ->where('enabled', true)
+                ->get(['group_ids']);
+            foreach ($aliasRows as $ar) {
+                foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
+            }
+        }
+        if (!empty($groupIds)) {
+            $users = DB::table('v2_user')
+                ->whereIn('group_id', array_keys($groupIds))
+                ->get(['id', 'email', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
+            foreach ($users as $user) {
+                if (!self::isV2UserActive($user, $now)) {
+                    continue;
+                }
+                $name = self::userPeerName($user);
+                if (isset($seenNames[$name])) {
+                    continue;
+                }
+                $seenNames[$name] = true;
+                $activeCount++;
+            }
+        }
+
+        return $activeCount;
+    }
+
     public static function renderClientToml(object $server, object $peer): string
     {
         $exit = self::formatHostPort((string) $server->host, (int) $server->udp_port_start);
@@ -2256,7 +2354,7 @@ PS;
      * selector-based strict primary-priority failover (with backup -> never direct; without backup -> direct),
      * and loopback Clash API for zero-restart health probing & switching.
      */
-    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0, ?array &$healthGroups = null, string $clashSecret = '', string $lookSite = ''): ?array
+    public static function buildNodeLandingSingboxConfig(object $node, int $redirPort, int $meterSocksPort = 0, ?array &$healthGroups = null, string $clashSecret = '', string $lookSite = '', bool $allowDirectIpPrefer = false): ?array
     {
         $nid = (int) ($node->id ?? 0);
         $ipPrefer = (string) ($node->ip_prefer ?? '');
@@ -2343,9 +2441,60 @@ PS;
             $hasRules = true;
         }
 
+        $prefVal = strtolower(trim($ipPrefer));
         if (!$hasGlobal && !$hasRules) {
             $healthGroups = [];
-            return null;
+            if (!$allowDirectIpPrefer || !in_array($prefVal, ['v4', 'v6'], true)) {
+                return null;
+            }
+            $directInbounds = [
+                [
+                    'type' => 'redirect',
+                    'tag' => 'ymbk-node-redirect',
+                    'listen' => '::',
+                    'listen_port' => $redirPort,
+                ],
+            ];
+            $directSniff = ['ymbk-node-redirect'];
+            if ($meterSocksPort > 0) {
+                $directInbounds[] = [
+                    'type' => 'socks',
+                    'tag' => 'ymbk-meter-socks',
+                    'listen' => '127.0.0.1',
+                    'listen_port' => $meterSocksPort,
+                ];
+                $directSniff[] = 'ymbk-meter-socks';
+            }
+            if ($useLookBounce) {
+                [$lookHost, $lookPort] = self::parseLookSiteHostPort($lookSite);
+                $directInbounds[] = [
+                    'type' => 'direct',
+                    'tag' => 'ymbk-look-bounce',
+                    'listen' => '127.0.0.1',
+                    'listen_port' => self::landingLookBouncePort($nid),
+                    'override_address' => $lookHost,
+                    'override_port' => $lookPort,
+                ];
+            }
+            $directRules = [
+                ['inbound' => $directSniff, 'action' => 'sniff'],
+                ['inbound' => $directSniff, 'action' => 'resolve', 'strategy' => $prefVal === 'v4' ? 'ipv4_only' : 'ipv6_only'],
+            ];
+            if ($useLookBounce) {
+                $directRules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
+            }
+            $directRules[] = ['ip_is_private' => true, 'outbound' => 'direct'];
+            return [
+                'log' => ['level' => 'warn', 'timestamp' => true],
+                'inbounds' => $directInbounds,
+                'outbounds' => [
+                    ['type' => 'direct', 'tag' => 'direct'],
+                ],
+                'route' => [
+                    'rules' => $directRules,
+                    'final' => 'direct',
+                ],
+            ];
         }
 
         $healthGroups = $groups;
@@ -2825,7 +2974,14 @@ BASH;
         $lookSiteForBounce = ($rawLookSiteForBounce !== '' && !self::isLoopbackLookSite($rawLookSiteForBounce))
             ? $rawLookSiteForBounce
             : '';
-        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret, $lookSiteForBounce);
+        $hostLiteralForMode = trim((string) ($server->host ?? ''));
+        $isIpv4HostForMode = filter_var($hostLiteralForMode, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        $ipPrefForMode = strtolower(trim((string) ($node->ip_prefer ?? '')));
+        // Decouple entry IP family from exit IP preference:
+        // - pure-IPv4 direct nodes with ip_prefer=v4 use zero-overhead RestrictAddressFamilies=~AF_INET6 on systemd
+        // - IPv6/domain-entry nodes with ip_prefer=v4, or any direct node with ip_prefer=v6, route via local sing-box resolve
+        $allowDirectIpPrefer = ($ipPrefForMode === 'v6') || ($ipPrefForMode === 'v4' && !$isIpv4HostForMode);
+        $landingCfg = self::buildNodeLandingSingboxConfig($node, $redirPort, $meterSocksPort, $healthGroups, $clashSecret, $lookSiteForBounce, $allowDirectIpPrefer);
         $healthInstallBlock = self::renderLandingHealthInstallBlock($nid, $panelUrl, $server, $healthGroups, $clashSecret);
         $healthCleanupBlock = self::renderLandingHealthCleanupBlock($nid);
         $meterBlock = self::renderNodeMeterBlock($server, $node, $panelUrl, $landingCfg !== null ? $meterSocksPort : 0, false);
@@ -3115,7 +3271,8 @@ fi
 NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; if [ -d "/sys/fs/cgroup/openrc.{$rcNodeUnit}" ]; then nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" meta l4proto tcp redirect to :{$redirPort}; fi; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
 NFT_APPLY_SYS='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
 if [ "\$INIT_SYS" = "systemd" ]; then
-  cat > /etc/systemd/system/{$landingUnit} <<EOF_U
+  TMP_SB_UNIT=\$(mktemp)
+  cat > "\$TMP_SB_UNIT" <<EOF_U
 [Unit]
 Description=Local Forwarder Service ({$nid})
 After=network-online.target {$nodeUnit}
@@ -3134,11 +3291,18 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target {$nodeUnit}
 EOF_U
+  sed -i "/^RestartSec=3$/a Environment=\"GOMEMLIMIT=\${SB_GOMEM}\"" "\$TMP_SB_UNIT"
+  if [ -n "\$SB_MEMMAX" ]; then
+    sed -i "/^RestartSec=3$/a MemoryMax=\${SB_MEMMAX}" "\$TMP_SB_UNIT"
+  fi
+  install -m 0600 "\$TMP_SB_UNIT" /etc/systemd/system/{$landingUnit}
+  rm -f "\$TMP_SB_UNIT"
   systemctl daemon-reload
   systemctl enable --now {$landingUnit}
   systemctl restart {$landingUnit}
 else
-  cat > /etc/init.d/{$rcLandingUnit} <<EOF_RC_L
+  TMP_RC_L=\$(mktemp)
+  cat > "\$TMP_RC_L" <<EOF_RC_L
 #!/sbin/openrc-run
 name="{$rcLandingUnit}"
 command="/usr/local/bin/sing-box-ymbk"
@@ -3151,7 +3315,9 @@ depend() { need net; after {$rcNodeUnit}; }
 start_post() { /bin/sh -c '\${NFT_APPLY}'; }
 stop_post() { nft delete table inet {$nftTable} 2>/dev/null || true; }
 EOF_RC_L
-  chmod +x /etc/init.d/{$rcLandingUnit}
+  sed -i "/^depend()/i export GOMEMLIMIT=\"\${SB_GOMEM}\"" "\$TMP_RC_L"
+  install -m 0755 "\$TMP_RC_L" /etc/init.d/{$rcLandingUnit}
+  rm -f "\$TMP_RC_L"
   rc-update add {$rcLandingUnit} default >/dev/null 2>&1 || true
   rc-service {$rcLandingUnit} restart
 fi
@@ -3189,6 +3355,37 @@ else
   exit 1
 fi
 echo "Detected init system: \$INIT_SYS"
+TOTAL_MEM_MB=\$(awk '/^MemTotal:/ {print int(\$2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)
+TOTAL_MEM_MB=\${TOTAL_MEM_MB:-1024}
+if [ "\$TOTAL_MEM_MB" -le 768 ] 2>/dev/null; then
+  TS_GOMEM="256MiB"; TS_MEMMAX="384M"
+  SB_GOMEM="160MiB"; SB_MEMMAX="256M"
+  SYSCTL_DEF_BUF="1048576"
+elif [ "\$TOTAL_MEM_MB" -le 1536 ] 2>/dev/null; then
+  TS_GOMEM="448MiB"; TS_MEMMAX="640M"
+  SB_GOMEM="256MiB"; SB_MEMMAX="384M"
+  SYSCTL_DEF_BUF="1048576"
+else
+  TS_GOMEM="768MiB"; TS_MEMMAX=""
+  SB_GOMEM="384MiB"; SB_MEMMAX=""
+  SYSCTL_DEF_BUF="2097152"
+fi
+if [ -d /etc/sysctl.d ] && [ -w /etc/sysctl.d ]; then
+  TMP_SC=\$(mktemp)
+  cat > "\$TMP_SC" <<EOF_SC
+net.core.rmem_default=\${SYSCTL_DEF_BUF}
+net.core.wmem_default=\${SYSCTL_DEF_BUF}
+net.core.rmem_max=8388608
+net.core.wmem_max=8388608
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF_SC
+  if [ ! -f /etc/sysctl.d/99-tsubasa.conf ] || ! cmp -s "\$TMP_SC" /etc/sysctl.d/99-tsubasa.conf; then
+    install -m 0644 "\$TMP_SC" /etc/sysctl.d/99-tsubasa.conf 2>/dev/null || true
+    sysctl -p /etc/sysctl.d/99-tsubasa.conf >/dev/null 2>&1 || true
+  fi
+  rm -f "\$TMP_SC"
+fi
 if [ ! -e /dev/net/tun ]; then
   echo "ERROR: /dev/net/tun not found! This VPS/LXC container does not have TUN/TAP enabled. Yamabiko (tsubasa-tun) requires /dev/net/tun — please enable TUN/TAP in your provider panel or switch this node to kcp-over-tcp." >&2
   exit 1
@@ -3281,6 +3478,10 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF_N
   sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" "\$TMP_UNIT"
+  sed -i "/^RestartSec=3$/a Environment=\"GOMEMLIMIT=\${TS_GOMEM}\"" "\$TMP_UNIT"
+  if [ -n "\$TS_MEMMAX" ]; then
+    sed -i "/^RestartSec=3$/a MemoryMax=\${TS_MEMMAX}" "\$TMP_UNIT"
+  fi
 {$v4OnlyInjectBlock}
   UNIT_CHANGED=0
   if [ ! -f /etc/systemd/system/{$nodeUnit} ] || ! cmp -s "\$TMP_UNIT" /etc/systemd/system/{$nodeUnit}; then
@@ -3335,6 +3536,7 @@ error_log="/var/log/{$rcNodeUnit}.log"
 depend() { need net; after firewall; }
 EOF_RC_N
   sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" "\$TMP_RC"
+  sed -i "/^depend()/i export GOMEMLIMIT=\"\${TS_GOMEM}\"" "\$TMP_RC"
   RC_CHANGED=0
   if [ ! -f /etc/init.d/{$rcNodeUnit} ] || ! cmp -s "\$TMP_RC" /etc/init.d/{$rcNodeUnit}; then
     install -m 0755 "\$TMP_RC" /etc/init.d/{$rcNodeUnit}
@@ -3477,8 +3679,11 @@ def save_state(obj):
         json.dump(obj, f)
     os.replace(tmp, STATE_FILE)
 
-def post_batch(batch_id, deltas):
-    payload = json.dumps({"batch_id": batch_id, "users": deltas})
+def post_batch(batch_id, deltas, online_count=None):
+    body = {"batch_id": batch_id, "users": deltas}
+    if online_count is not None:
+        body["online_count"] = int(online_count)
+    payload = json.dumps(body)
     res = subprocess.run(
         ["curl", "-fsS", "--max-time", "15", "-K", CURL_CFG, "-X", "POST", "--data-binary", "@-"],
         input=payload.encode("utf-8"),
@@ -3554,7 +3759,9 @@ try:
 except Exception:
     cur = None
 
+online_count = None
 if isinstance(cur, list):
+    online_count = len(cur)
     next_watermark = dict(watermark)
     for item in cur:
         if not isinstance(item, dict):
@@ -3581,7 +3788,7 @@ if isinstance(cur, list):
 
 # If an unconfirmed batch is already in flight, retry it with the exact same batch_id & users.
 if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
-    if post_batch(pending["batch_id"], pending["users"]):
+    if post_batch(pending["batch_id"], pending["users"], online_count):
         pending = None
         persist_v3()
     sys.exit(0)
@@ -3610,13 +3817,15 @@ for key in sorted(list(backlog.keys()), key=lambda k: int(k) if k.isdigit() else
 
 if not deltas:
     persist_v3()
+    if online_count is not None:
+        post_batch("", [], online_count)
     sys.exit(0)
 
 batch_id = uuid.uuid4().hex
 pending = {"batch_id": batch_id, "users": deltas}
 # Persist watermark + remaining backlog + pending chunk atomically BEFORE sending HTTP POST.
 persist_v3()
-if post_batch(batch_id, deltas):
+if post_batch(batch_id, deltas, online_count):
     pending = None
     persist_v3()
 PY_TR

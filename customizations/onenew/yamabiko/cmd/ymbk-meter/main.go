@@ -22,7 +22,17 @@ import (
 	"time"
 )
 
-const version = "1.1.1"
+const (
+	version                 = "1.2.0"
+	defaultHalfCloseTimeout = 60 * time.Second
+)
+
+var relayBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
 
 type UserEntry struct {
 	UserID   int64  `json:"user_id"`
@@ -35,14 +45,15 @@ type UsersFile struct {
 }
 
 type NodeConfig struct {
-	ID             int64  `json:"id"`
-	Listen         string `json:"listen"`
-	Users          string `json:"users"`
-	ReportURL      string `json:"report_url,omitempty"`
-	ReportURLFile  string `json:"report_url_file,omitempty"`
-	ReportInterval int    `json:"report_interval,omitempty"`
-	Upstream       string `json:"upstream,omitempty"`
-	IPPrefer       string `json:"ip_prefer,omitempty"`
+	ID               int64  `json:"id"`
+	Listen           string `json:"listen"`
+	Users            string `json:"users"`
+	ReportURL        string `json:"report_url,omitempty"`
+	ReportURLFile    string `json:"report_url_file,omitempty"`
+	ReportInterval   int    `json:"report_interval,omitempty"`
+	Upstream         string `json:"upstream,omitempty"`
+	IPPrefer         string `json:"ip_prefer,omitempty"`
+	HalfCloseTimeout int    `json:"half_close_timeout,omitempty"` // seconds; 0=default 60s, <0=disabled
 }
 
 type ConfigFile struct {
@@ -54,12 +65,26 @@ type userCounters struct {
 	down atomic.Int64
 }
 
+type activePair struct {
+	client net.Conn
+	remote net.Conn
+	once   sync.Once
+}
+
+func (p *activePair) closeBoth() {
+	p.once.Do(func() {
+		_ = p.client.Close()
+		_ = p.remote.Close()
+	})
+}
+
 type meterSettings struct {
-	usersFile    string
-	reportURL    string
-	reportEvery  time.Duration
-	upstreamAddr string
-	ipPrefer     string // "", "v4", "v6"
+	usersFile        string
+	reportURL        string
+	reportEvery      time.Duration
+	upstreamAddr     string
+	ipPrefer         string // "", "v4", "v6"
+	halfCloseTimeout time.Duration
 }
 
 type Meter struct {
@@ -70,6 +95,9 @@ type Meter struct {
 
 	mu    sync.RWMutex
 	users map[string]UserEntry // username -> entry
+
+	connMu      sync.Mutex
+	activeConns map[int64]map[*activePair]struct{}
 
 	statsMu sync.Mutex
 	stats   map[int64]*userCounters // userID -> counters
@@ -111,23 +139,93 @@ func normalizeNodeConfig(n NodeConfig) (NodeConfig, bool) {
 	return n, true
 }
 
+func halfCloseDurationFromSeconds(sec int) time.Duration {
+	if sec < 0 {
+		return 0
+	}
+	if sec == 0 {
+		return defaultHalfCloseTimeout
+	}
+	return time.Duration(sec) * time.Second
+}
+
 func settingsFromNodeConfig(n NodeConfig) meterSettings {
 	return meterSettings{
-		usersFile:    n.Users,
-		reportURL:    resolveReportURL(n.ReportURL, n.ReportURLFile),
-		reportEvery:  time.Duration(n.ReportInterval) * time.Second,
-		upstreamAddr: n.Upstream,
-		ipPrefer:     n.IPPrefer,
+		usersFile:        n.Users,
+		reportURL:        resolveReportURL(n.ReportURL, n.ReportURLFile),
+		reportEvery:      time.Duration(n.ReportInterval) * time.Second,
+		upstreamAddr:     n.Upstream,
+		ipPrefer:         n.IPPrefer,
+		halfCloseTimeout: halfCloseDurationFromSeconds(n.HalfCloseTimeout),
 	}
 }
 
 func newMeter(listenAddr string, s meterSettings) *Meter {
 	return &Meter{
-		listenAddr: listenAddr,
-		cfg:        s,
-		users:      make(map[string]UserEntry),
-		stats:      make(map[int64]*userCounters),
-		client:     &http.Client{Timeout: 15 * time.Second},
+		listenAddr:  listenAddr,
+		cfg:         s,
+		users:       make(map[string]UserEntry),
+		activeConns: make(map[int64]map[*activePair]struct{}),
+		stats:       make(map[int64]*userCounters),
+		client:      &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+func (m *Meter) registerConn(userID int64, p *activePair) {
+	m.connMu.Lock()
+	set, ok := m.activeConns[userID]
+	if !ok {
+		set = make(map[*activePair]struct{})
+		m.activeConns[userID] = set
+	}
+	set[p] = struct{}{}
+	m.connMu.Unlock()
+}
+
+func (m *Meter) unregisterConn(userID int64, p *activePair) {
+	m.connMu.Lock()
+	if set, ok := m.activeConns[userID]; ok {
+		delete(set, p)
+		if len(set) == 0 {
+			delete(m.activeConns, userID)
+		}
+	}
+	m.connMu.Unlock()
+}
+
+func (m *Meter) kickUsers(userIDs []int64) int {
+	if len(userIDs) == 0 {
+		return 0
+	}
+	var toClose []*activePair
+	m.connMu.Lock()
+	for _, uid := range userIDs {
+		if set, ok := m.activeConns[uid]; ok {
+			for p := range set {
+				toClose = append(toClose, p)
+			}
+			delete(m.activeConns, uid)
+		}
+	}
+	m.connMu.Unlock()
+	for _, p := range toClose {
+		p.closeBoth()
+	}
+	return len(toClose)
+}
+
+func (m *Meter) closeAllConns() {
+	var toClose []*activePair
+	m.connMu.Lock()
+	for uid, set := range m.activeConns {
+		for p := range set {
+			toClose = append(toClose, p)
+		}
+		delete(m.activeConns, uid)
+	}
+	m.connMu.Unlock()
+	for _, p := range toClose {
+		p.closeBoth()
 	}
 }
 
@@ -163,9 +261,21 @@ func (m *Meter) loadUsers() error {
 			next[u.Username] = u
 		}
 	}
+	var revokedIDs []int64
 	m.mu.Lock()
+	for username, oldEntry := range m.users {
+		newEntry, exists := next[username]
+		if !exists || newEntry.Password != oldEntry.Password || newEntry.UserID != oldEntry.UserID {
+			revokedIDs = append(revokedIDs, oldEntry.UserID)
+		}
+	}
 	m.users = next
 	m.mu.Unlock()
+	if len(revokedIDs) > 0 {
+		if kicked := m.kickUsers(revokedIDs); kicked > 0 {
+			log.Printf("[users] kicked %d active connection(s) for revoked/rotated user(s)", kicked)
+		}
+	}
 	return nil
 }
 
@@ -495,28 +605,105 @@ func (m *Meter) handleConn(c net.Conn) {
 	_ = c.SetDeadline(time.Time{})
 
 	counters := m.counterFor(uid)
+	pair := &activePair{client: c, remote: remote}
+	m.registerConn(uid, pair)
+	defer m.unregisterConn(uid, pair)
+	defer pair.closeBoth()
+
+	timeout := m.getSettings().halfCloseTimeout
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+
+	copyWithActivity := func(dst, src net.Conn, counter *atomic.Int64) {
+		bufPtr := relayBufPool.Get().(*[]byte)
+		defer relayBufPool.Put(bufPtr)
+		buf := *bufPtr
+		for {
+			nr, rerr := src.Read(buf)
+			if nr > 0 {
+				lastActivity.Store(time.Now().UnixNano())
+				written := 0
+				for written < nr {
+					nw, werr := dst.Write(buf[written:nr])
+					if nw > 0 {
+						written += nw
+						counter.Add(int64(nw))
+						lastActivity.Store(time.Now().UnixNano())
+					}
+					if werr != nil {
+						return
+					}
+					if nw == 0 {
+						return
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}
+
+	halfClosedCh := make(chan struct{})
+	var halfCloseOnce sync.Once
+	allDoneCh := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
+
+	if timeout > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case <-allDoneCh:
+				return
+			case <-halfClosedCh:
+			}
+			poll := timeout / 4
+			if poll > 2*time.Second {
+				poll = 2 * time.Second
+			}
+			if poll < 20*time.Millisecond {
+				poll = 20 * time.Millisecond
+			}
+			ticker := time.NewTicker(poll)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-allDoneCh:
+					return
+				case <-ticker.C:
+					if time.Since(time.Unix(0, lastActivity.Load())) >= timeout {
+						pair.closeBoth()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	var copyWG sync.WaitGroup
+	copyWG.Add(2)
 	go func() {
+		defer copyWG.Done()
 		defer wg.Done()
-		n, _ := io.Copy(remote, c)
-		if n > 0 {
-			counters.up.Add(n)
-		}
+		copyWithActivity(remote, c, &counters.up)
 		if tc, ok := remote.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
+		halfCloseOnce.Do(func() { close(halfClosedCh) })
 	}()
 	go func() {
+		defer copyWG.Done()
 		defer wg.Done()
-		n, _ := io.Copy(c, remote)
-		if n > 0 {
-			counters.down.Add(n)
-		}
+		copyWithActivity(c, remote, &counters.down)
 		if tc, ok := c.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
+		halfCloseOnce.Do(func() { close(halfClosedCh) })
 	}()
+	copyWG.Wait()
+	close(allDoneCh)
 	wg.Wait()
 }
 
@@ -608,6 +795,9 @@ func (r *nodeRunner) stop() {
 	}
 	if r.ln != nil {
 		_ = r.ln.Close()
+	}
+	if r.meter != nil {
+		r.meter.closeAllConns()
 	}
 	if r.done != nil {
 		<-r.done
@@ -763,6 +953,7 @@ func main() {
 	reportSec := flag.Int("report-interval", 60, "traffic report interval in seconds")
 	upstream := flag.String("upstream", "", "optional upstream plain SOCKS5 address")
 	ipPrefer := flag.String("ip-prefer", "", "outbound IP preference: v4, v6, or empty for default")
+	halfCloseSec := flag.Int("half-close-timeout", 60, "TCP half-close inactivity timeout in seconds (0=default 60, <0=disable)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	checkConfig := flag.Bool("check", false, "validate -config JSON file and exit")
 	flag.Parse()
@@ -832,11 +1023,12 @@ func main() {
 	}
 
 	m := newMeter(*listen, meterSettings{
-		usersFile:    *usersFile,
-		reportURL:    resolvedReportURL,
-		reportEvery:  time.Duration(*reportSec) * time.Second,
-		upstreamAddr: *upstream,
-		ipPrefer:     pref,
+		usersFile:        *usersFile,
+		reportURL:        resolvedReportURL,
+		reportEvery:      time.Duration(*reportSec) * time.Second,
+		upstreamAddr:     *upstream,
+		ipPrefer:         pref,
+		halfCloseTimeout: halfCloseDurationFromSeconds(*halfCloseSec),
 	})
 
 	if err := m.loadUsers(); err != nil {

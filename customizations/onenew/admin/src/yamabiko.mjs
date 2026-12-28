@@ -833,6 +833,17 @@ export function YamabikoPage({ react: React, get, post }) {
                       if (age > 180) return h('span', { className: 'onenew-ymbk-badge warn' }, '启用 · 离线');
                       if (upd > 0 && last < upd) return h('span', { className: 'onenew-ymbk-badge warn' }, '等待同步…');
                       return h('span', { className: 'onenew-ymbk-badge ok' }, '启用 · 已同步');
+                    })(),
+                    (() => {
+                      if (n.alias_of || n.channel === 'kcp') return null;
+                      const limit = Number(n.peer_limit || 64);
+                      const cfg = Number(n.configured_peer_count || 0);
+                      const hasOnline = n.online_peer_count !== null && n.online_peer_count !== undefined;
+                      const online = hasOnline ? Number(n.online_peer_count) : null;
+                      const text = hasOnline ? `在线 ${online} · ${cfg}/${limit}` : `用户 ${cfg}/${limit}`;
+                      const cls = cfg >= 60 ? 'err' : (cfg >= 50 ? 'warn' : (hasOnline && online > 0 ? 'ok' : 'muted'));
+                      const title = cfg >= 60 ? '接近或达到 64 上限，建议拆节点' : '当前活跃用户容量与实时在线人数';
+                      return h('span', { className: `onenew-ymbk-badge ${cls}`, style: { marginLeft: '4px' }, title }, text);
                     })()),
                     h('td', null,
                       h('div', { className: 'onenew-ymbk-actions' },
@@ -927,8 +938,8 @@ export function YamabikoPage({ react: React, get, post }) {
           h('label', { className: 'onenew-ymbk-field' }, '出口 IP 优先',
             h('select', { value: nodeModal.ip_prefer || '', onChange: e => setNodeModal({ ...nodeModal, ip_prefer: e.target.value }) },
               h('option', { value: '' }, '默认（跟随系统）'),
-              h('option', { value: 'v4' }, 'IPv4 优先'),
-              h('option', { value: 'v6' }, 'IPv6 优先')))
+              h('option', { value: 'v4' }, '纯 IPv4 出口（兼容 IPv6/域名入口）'),
+              h('option', { value: 'v6' }, '纯 IPv6 出口（兼容 IPv4/域名入口）')))
         ),
         !nodeModal.alias_of && (() => {
           const rules = Array.isArray(nodeModal.landing_rules) ? nodeModal.landing_rules : [];
@@ -1027,6 +1038,28 @@ export function YamabikoPage({ react: React, get, post }) {
               const disStyle = off => off ? { opacity: 0.5, cursor: 'not-allowed' } : undefined;
               return h('div', { style: { borderTop: '1px solid var(--border, #e5e7eb)', paddingTop: '10px', marginTop: '6px' } },
                 h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' } }, 'Yamabiko 专属设置'),
+                h('div', { className: 'onenew-ymbk-field', style: { marginBottom: '8px' } },
+                  h('span', { className: 'onenew-ymbk-rules-sub', style: { marginTop: 0 } }, '线路质量预设（一键填充路径 / FEC / 尾包纠错 / 避让窗口 / 跳端口周期）'),
+                  h('div', { className: 'onenew-ymbk-chips' },
+                    [
+                      { key: 'premium', label: '⚡ 优质专线 / CN2（省流量低延迟）', cfg: { paths: noMultiPath ? 1 : 2, ymbk_fec_target: 0.01, ymbk_tail_repair: false, ymbk_window: '', hop_interval: '5m' } },
+                      { key: 'balanced', label: '⚖️ 均衡默认（推荐）', cfg: { paths: noMultiPath ? 1 : 4, ymbk_fec_target: 0.001, ymbk_tail_repair: false, ymbk_window: '', hop_interval: '3m' } },
+                      { key: 'lossy', label: '🛡️ 晚高峰高丢包（强抗丢包）', cfg: { paths: noMultiPath ? 1 : 6, ymbk_fec_target: 0.0005, ymbk_tail_repair: true, ymbk_window: 'auto', hop_interval: '2m' } },
+                    ].map(preset => {
+                      const active = Number(nodeModal.paths ?? 4) === preset.cfg.paths
+                        && Number(nodeModal.ymbk_fec_target ?? 0.001) === preset.cfg.ymbk_fec_target
+                        && !!nodeModal.ymbk_tail_repair === preset.cfg.ymbk_tail_repair
+                        && String(nodeModal.ymbk_window || '') === preset.cfg.ymbk_window
+                        && String(nodeModal.hop_interval || '3m') === preset.cfg.hop_interval;
+                      return h('button', {
+                        key: preset.key,
+                        type: 'button',
+                        className: `onenew-ymbk-chip${active ? ' is-on' : ''}`,
+                        onClick: () => setNodeModal({ ...nodeModal, ...preset.cfg }),
+                      }, preset.label);
+                    })
+                  )
+                ),
                 h('div', { className: 'onenew-ymbk-grid' },
                   h('label', { className: 'onenew-ymbk-field' }, 'UDP 起始端口',
                     h('input', { type: 'number', min: 1, max: 65535, value: nodeModal.udp_port_start ?? '', onChange: e => setNodeModal({ ...nodeModal, udp_port_start: e.target.value }), placeholder: '留空随机分配 10 个端口' })),
