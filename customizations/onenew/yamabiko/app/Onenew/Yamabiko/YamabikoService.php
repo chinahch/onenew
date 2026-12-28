@@ -1434,7 +1434,7 @@ YAML . "\n";
     /**
      * @return array{toml: string, active_count: int}
      */
-    public static function renderPeersToml(object $server, ?int $now = null, ?string $tunAddrOverride = null): array
+    public static function renderPeersToml(object $server, ?int $now = null, ?string $tunAddrOverride = null, ?object $node = null): array
     {
         $now ??= time();
         $ipServer = ($tunAddrOverride !== null && trim($tunAddrOverride) !== '')
@@ -1468,16 +1468,32 @@ YAML . "\n";
             $blocks[] = "ips = [\"{$tunnelIp}\"]";
         }
 
-        // Collect all permission groups attached via Yamabiko SOCKS nodes on this server
-        $nodeRows = DB::table('v2_onenew_yamabiko_nodes')
-            ->where('server_id', (int) $server->id)
-            ->where('channel', 'yamabiko')
-            ->where('enabled', true)
-            ->get(['group_ids']);
+        // Collect permission groups: scoped to $node (+ its enabled aliases) when provided,
+        // otherwise fall back to the union across all enabled Yamabiko nodes on this server.
         $groupIds = [];
-        foreach ($nodeRows as $nr) {
-            foreach (self::parseGroupIds($nr->group_ids ?? null) as $gid) {
+        if ($node !== null) {
+            foreach (self::parseGroupIds($node->group_ids ?? null) as $gid) {
                 $groupIds[$gid] = true;
+            }
+            $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('alias_of', (int) $node->id)
+                ->where('enabled', true)
+                ->get(['group_ids']);
+            foreach ($aliasRows as $ar) {
+                foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
+            }
+        } else {
+            $nodeRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('server_id', (int) $server->id)
+                ->where('channel', 'yamabiko')
+                ->where('enabled', true)
+                ->get(['group_ids']);
+            foreach ($nodeRows as $nr) {
+                foreach (self::parseGroupIds($nr->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
             }
         }
         if (!empty($groupIds)) {
@@ -3057,7 +3073,7 @@ FBLK;
             $peersSyncUnit = "tsubasa-node-{$nid}-peers-sync";
             $peersUrl = rtrim($panelUrl, '/')
                 . '/api/onenew/yamabiko/server/' . (int) $server->id
-                . '/peers.toml' . ($isPrimaryNode ? '' : ('?node=' . $nid));
+                . '/peers.toml?node=' . $nid;
             $syncToken = (string) $server->sync_token;
             $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -control \"127.0.0.1:{$ctrlPort}\" -peers {$peersFile}";
 

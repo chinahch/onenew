@@ -17,6 +17,7 @@ class YamabikoSyncController extends Controller
         }
 
         $tunOverride = null;
+        $node = null;
         $nodeId = (int) $request->query('node', 0);
         if ($nodeId > 0) {
             $node = DB::table('v2_onenew_yamabiko_nodes')
@@ -27,7 +28,7 @@ class YamabikoSyncController extends Controller
                 $tunOverride = YamabikoService::nodeTunAddr($server, $node);
             }
         }
-        $rendered = YamabikoService::renderPeersToml($server, null, $tunOverride);
+        $rendered = YamabikoService::renderPeersToml($server, null, $tunOverride, $node);
         DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update([
             'last_sync_at' => time(),
             'last_peer_count' => $rendered['active_count'],
