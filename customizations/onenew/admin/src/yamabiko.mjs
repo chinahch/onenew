@@ -1124,7 +1124,7 @@ export function YamabikoPage({ react: React, get, post }) {
                   h('label', { className: 'onenew-ymbk-field' }, '包长避让窗口 (-window)',
                     h('input', { value: nodeModal.ymbk_window || '', onChange: e => setNodeModal({ ...nodeModal, ymbk_window: e.target.value }), placeholder: '留空默认，可填 auto / none' })),
                   h('label', { className: 'onenew-ymbk-field' }, 'FEC 目标残余丢包率 (-fec-target)',
-                    h('input', { type: 'number', step: '0.001', min: '0.0001', max: '0.5', value: nodeModal.ymbk_fec_target ?? '', onChange: e => setNodeModal({ ...nodeModal, ymbk_fec_target: e.target.value }), placeholder: '默认 0.001' })),
+                    h('input', { type: 'number', step: 'any', min: '0.0001', max: '0.5', value: nodeModal.ymbk_fec_target ?? '', onChange: e => setNodeModal({ ...nodeModal, ymbk_fec_target: e.target.value }), placeholder: '默认 0.001' })),
                   h('label', { className: 'onenew-ymbk-field' }, '尾包主动纠错 (-tail-repair)',
                     h('select', { value: nodeModal.ymbk_tail_repair ? '1' : '0', onChange: e => setNodeModal({ ...nodeModal, ymbk_tail_repair: e.target.value === '1' }) },
                       h('option', { value: '0' }, '关闭（默认）'),
