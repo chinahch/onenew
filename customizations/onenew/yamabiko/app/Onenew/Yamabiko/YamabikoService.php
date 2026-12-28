@@ -3718,31 +3718,16 @@ TOTAL_MEM_MB=\${TOTAL_MEM_MB:-1024}
 if [ "\$TOTAL_MEM_MB" -le 768 ] 2>/dev/null; then
   TS_GOMEM="256MiB"; TS_MEMMAX="384M"
   SB_GOMEM="160MiB"; SB_MEMMAX="256M"
-  SYSCTL_DEF_BUF="1048576"
 elif [ "\$TOTAL_MEM_MB" -le 1536 ] 2>/dev/null; then
   TS_GOMEM="448MiB"; TS_MEMMAX="640M"
   SB_GOMEM="256MiB"; SB_MEMMAX="384M"
-  SYSCTL_DEF_BUF="1048576"
 else
   TS_GOMEM="768MiB"; TS_MEMMAX=""
   SB_GOMEM="384MiB"; SB_MEMMAX=""
-  SYSCTL_DEF_BUF="2097152"
 fi
-if [ -d /etc/sysctl.d ] && [ -w /etc/sysctl.d ]; then
-  TMP_SC=\$(mktemp)
-  cat > "\$TMP_SC" <<EOF_SC
-net.core.rmem_default=\${SYSCTL_DEF_BUF}
-net.core.wmem_default=\${SYSCTL_DEF_BUF}
-net.core.rmem_max=8388608
-net.core.wmem_max=8388608
-net.core.default_qdisc=fq
-net.ipv4.tcp_congestion_control=bbr
-EOF_SC
-  if [ ! -f /etc/sysctl.d/99-tsubasa.conf ] || ! cmp -s "\$TMP_SC" /etc/sysctl.d/99-tsubasa.conf; then
-    install -m 0644 "\$TMP_SC" /etc/sysctl.d/99-tsubasa.conf 2>/dev/null || true
-    sysctl -p /etc/sysctl.d/99-tsubasa.conf >/dev/null 2>&1 || true
-  fi
-  rm -f "\$TMP_SC"
+if [ -f /etc/sysctl.d/99-tsubasa.conf ]; then
+  rm -f /etc/sysctl.d/99-tsubasa.conf 2>/dev/null || true
+  sysctl --system >/dev/null 2>&1 || true
 fi
 if [ ! -e /dev/net/tun ]; then
   echo "ERROR: /dev/net/tun not found! This VPS/LXC container does not have TUN/TAP enabled. Yamabiko (tsubasa-tun) requires /dev/net/tun — please enable TUN/TAP in your provider panel or switch this node to kcp-over-tcp." >&2
