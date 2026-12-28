@@ -93,6 +93,8 @@ copyOverlay($custom . '/telegram-ops/app', $root . '/app');
 copyOverlay($custom . '/ai-operations/app', $root . '/app');
 copyOverlay($custom . '/runtime-logs/app', $root . '/app');
 copyOverlay($custom . '/yamabiko/app', $root . '/app');
+require $custom . '/yamabiko/install.php';
+applyOnenewYamabikoWs($root);
 copyOverlay($custom . '/landing-library/app', $root . '/app');
 require $custom . '/landing-library/install.php';
 applyOnenewLandingLibrary($root);
