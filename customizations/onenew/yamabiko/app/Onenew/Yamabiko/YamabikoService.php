@@ -12,9 +12,11 @@ final class YamabikoService
     public const DEFAULT_TSUBASA_ARM64_SHA256 = '5ccf25300d79c6442f0436c62db35efd8d3de9133e6390069e4c684f1c9a36b0';
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.43/yamabiko-313.43-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
-    public const DEFAULT_METER_VERSION = '1.2.0';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.2.0/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.2.0/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_VERSION = '1.3.0';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.3.0/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.3.0/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_AMD64_SHA256 = '4ac54b5d65804ee3057672eec931f87ba5b669e37cf552573ef54181be0e3e82';
+    public const DEFAULT_METER_ARM64_SHA256 = 'd13ad21114dd24cb17002664ce0763758144153dbfb4e10492cfc0e84b754c32';
     public const MAX_PEERS_PER_NODE = 250;
     public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
     public const DEFAULT_LOOK_NAME = 'www.bing.com';
@@ -264,6 +266,8 @@ final class YamabikoService
         $ipPreferVal = ($prefVal === 'v4' || $prefVal === 'v6') ? $prefVal : '';
         $amd64Url = self::DEFAULT_METER_AMD64_URL;
         $arm64Url = self::DEFAULT_METER_ARM64_URL;
+        $amd64Sha = self::DEFAULT_METER_AMD64_SHA256;
+        $arm64Sha = self::DEFAULT_METER_ARM64_SHA256;
         $nodeCfg = [
             'id' => $nid,
             'listen' => "{$meterHost}:{$meterPort}",
@@ -294,9 +298,13 @@ METER_HAS_CFG() {
     *-config*)
       case "\$_h" in
         *-check*)
-          _v=\$("\$_b" -version 2>/dev/null || true)
-          case "\$_v" in
-            *"1.2.0"*) return 0 ;;
+          case "\$_h" in
+            *-tsubasa-report*)
+              _v=\$("\$_b" -version 2>/dev/null || true)
+              case "\$_v" in
+                *"1.3.0"*) return 0 ;;
+              esac
+              ;;
           esac
           ;;
       esac
@@ -306,11 +314,11 @@ METER_HAS_CFG() {
 }
 METER_BIN_UPDATED=0
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] Downloading ymbk-meter v1.2.0..."
+  echo "[meter] Downloading ymbk-meter v1.3.0..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
-    x86_64|amd64) M_URL="{$amd64Url}" ;;
-    aarch64|arm64) M_URL="{$arm64Url}" ;;
+    x86_64|amd64) M_URL="{$amd64Url}"; M_EXPECTED_SHA="{$amd64Sha}" ;;
+    aarch64|arm64) M_URL="{$arm64Url}"; M_EXPECTED_SHA="{$arm64Sha}" ;;
     *) echo "[meter] ERROR: unsupported arch \$M_ARCH" >&2; exit 1 ;;
   esac
   if ! curl -fsSL --max-time 30 "\$M_URL" -o /usr/local/bin/ymbk-meter.tmp || [ ! -s /usr/local/bin/ymbk-meter.tmp ]; then
@@ -318,17 +326,25 @@ if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
     echo "[meter] ERROR: download ymbk-meter failed; keeping previous service untouched" >&2
     exit 1
   fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_M_SHA=\$(sha256sum /usr/local/bin/ymbk-meter.tmp | awk '{print \$1}')
+    if [ "\$ACTUAL_M_SHA" != "\$M_EXPECTED_SHA" ]; then
+      rm -f /usr/local/bin/ymbk-meter.tmp
+      echo "[meter] ERROR: ymbk-meter SHA-256 mismatch (got \$ACTUAL_M_SHA, want \$M_EXPECTED_SHA)" >&2
+      exit 1
+    fi
+  fi
   chmod 0755 /usr/local/bin/ymbk-meter.tmp
   if ! METER_HAS_CFG /usr/local/bin/ymbk-meter.tmp; then
     rm -f /usr/local/bin/ymbk-meter.tmp
-    echo "[meter] ERROR: downloaded ymbk-meter missing v1.2.0 -config/-check support" >&2
+    echo "[meter] ERROR: downloaded ymbk-meter missing v1.3.0 -config/-check/-tsubasa-report support" >&2
     exit 1
   fi
   mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
   METER_BIN_UPDATED=1
 fi
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] ERROR: ymbk-meter v1.2.0+ not available" >&2
+  echo "[meter] ERROR: ymbk-meter v1.3.0+ not available" >&2
   exit 1
 fi
 mkdir -p /etc/ymbk-meter /etc/ymbk-meter/nodes.d
@@ -3669,169 +3685,11 @@ cat > {$trafficReportBin} <<'EOF_TR'
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-command -v python3 >/dev/null 2>&1 || exit 0
-python3 - <<'PY_TR'
-import json, os, re, subprocess, sys, urllib.request, uuid
-CTRL_URL = "http://127.0.0.1:{$ctrlPort}/v1/users"
-STATE_FILE = "{$trafficStateFile}"
-CURL_CFG = "{$trafficCurlCfg}"
-
-def save_state(obj):
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f)
-    os.replace(tmp, STATE_FILE)
-
-def post_batch(batch_id, deltas, online_count=None):
-    body = {"batch_id": batch_id, "users": deltas}
-    if online_count is not None:
-        body["online_count"] = int(online_count)
-    payload = json.dumps(body)
-    res = subprocess.run(
-        ["curl", "-fsS", "--max-time", "15", "-K", CURL_CFG, "-X", "POST", "--data-binary", "@-"],
-        input=payload.encode("utf-8"),
-        capture_output=True,
-    )
-    if res.returncode != 0:
-        return False
-    try:
-        ack = json.loads(res.stdout.decode("utf-8", "replace"))
-    except Exception:
-        return False
-    return ack.get("ok") is True
-
-raw_state = {}
-if os.path.exists(STATE_FILE):
-    try:
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            raw_state = json.load(f) or {}
-    except Exception:
-        raw_state = {}
-
-if isinstance(raw_state, dict) and raw_state.get("version") == 3:
-    watermark = raw_state.get("watermark") if isinstance(raw_state.get("watermark"), dict) else {}
-    backlog = raw_state.get("backlog") if isinstance(raw_state.get("backlog"), dict) else {}
-    pending = raw_state.get("pending") if isinstance(raw_state.get("pending"), dict) else None
-elif isinstance(raw_state, dict) and raw_state.get("version") == 2:
-    watermark = raw_state.get("watermark") if isinstance(raw_state.get("watermark"), dict) else {}
-    backlog = {}
-    pending = raw_state.get("pending") if isinstance(raw_state.get("pending"), dict) else None
-else:
-    watermark = raw_state if isinstance(raw_state, dict) else {}
-    backlog = {}
-    pending = None
-
-MAX_CHUNK = 100 * 1024 * 1024 * 1024
-
-def add_backlog(uid, du, dd):
-    if uid <= 0 or (du <= 0 and dd <= 0):
-        return
-    key = str(uid)
-    cur_b = backlog.get(key) if isinstance(backlog.get(key), dict) else {"u": 0, "d": 0}
-    backlog[key] = {"u": max(0, int(cur_b.get("u") or 0)) + du, "d": max(0, int(cur_b.get("d") or 0)) + dd}
-
-def persist_v3():
-    save_state({"version": 3, "watermark": watermark, "backlog": backlog, "pending": pending})
-
-# Migrate legacy v2 state to v3 BEFORE sampling so sampling NEVER skips a tick while retrying.
-if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
-    oversized = any(
-        int(x.get("u") or 0) > MAX_CHUNK or int(x.get("d") or 0) > MAX_CHUNK
-        for x in pending["users"] if isinstance(x, dict)
-    )
-    if oversized:
-        for x in pending["users"]:
-            if not isinstance(x, dict):
-                continue
-            add_backlog(int(x.get("user_id") or 0), max(0, int(x.get("u") or 0)), max(0, int(x.get("d") or 0)))
-        if isinstance(pending.get("next_watermark"), dict):
-            watermark = dict(pending["next_watermark"])
-        pending = None
-        persist_v3()
-    elif isinstance(raw_state, dict) and raw_state.get("version") == 2:
-        if isinstance(pending.get("next_watermark"), dict):
-            watermark = dict(pending["next_watermark"])
-        pending = {"batch_id": pending["batch_id"], "users": pending["users"]}
-        persist_v3()
-
-# ALWAYS sample /v1/users and fold newly accrued deltas into durable backlog (even while retrying pending),
-# so a lost ACK followed by growth and a session counter reset never drops a byte.
-try:
-    with urllib.request.urlopen(CTRL_URL, timeout=5) as r:
-        cur = json.loads(r.read().decode("utf-8"))
-except Exception:
-    cur = None
-
-online_count = None
-if isinstance(cur, list):
-    online_count = sum(1 for item in cur if isinstance(item, dict) and int(item.get("sessions") or 0) > 0)
-    next_watermark = dict(watermark)
-    for item in cur:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name", ""))
-        m = re.fullmatch(r"u(\d+)", name)
-        if not m:
-            continue
-        uid = int(m.group(1))
-        since = str(item.get("since", ""))
-        bu = max(0, int(item.get("bytes_from_client") or 0))
-        bd = max(0, int(item.get("bytes_to_client") or 0))
-        p = watermark.get(name) if isinstance(watermark.get(name), dict) else None
-        if p and p.get("since") == since and bu >= int(p.get("u", 0)) and bd >= int(p.get("d", 0)):
-            base_u = int(p.get("u", 0))
-            base_d = int(p.get("d", 0))
-        else:
-            base_u = 0
-            base_d = 0
-        add_backlog(uid, bu - base_u, bd - base_d)
-        next_watermark[name] = {"since": since, "u": bu, "d": bd}
-    watermark = next_watermark
-    persist_v3()
-
-# If an unconfirmed batch is already in flight, retry it with the exact same batch_id & users.
-if pending and pending.get("batch_id") and isinstance(pending.get("users"), list):
-    if post_batch(pending["batch_id"], pending["users"], online_count):
-        pending = None
-        persist_v3()
-    sys.exit(0)
-
-# Slice at most MAX_CHUNK per user from backlog into a single stable pending batch.
-deltas = []
-for key in sorted(list(backlog.keys()), key=lambda k: int(k) if k.isdigit() else 0):
-    entry = backlog.get(key)
-    if not isinstance(entry, dict) or not key.isdigit():
-        backlog.pop(key, None)
-        continue
-    bu = max(0, int(entry.get("u") or 0))
-    bd = max(0, int(entry.get("d") or 0))
-    if bu == 0 and bd == 0:
-        backlog.pop(key, None)
-        continue
-    su = min(bu, MAX_CHUNK)
-    sd = min(bd, MAX_CHUNK)
-    rem_u = bu - su
-    rem_d = bd - sd
-    if rem_u > 0 or rem_d > 0:
-        backlog[key] = {"u": rem_u, "d": rem_d}
-    else:
-        backlog.pop(key, None)
-    deltas.append({"user_id": int(key), "u": su, "d": sd})
-
-if not deltas:
-    persist_v3()
-    if online_count is not None:
-        post_batch("", [], online_count)
-    sys.exit(0)
-
-batch_id = uuid.uuid4().hex
-pending = {"batch_id": batch_id, "users": deltas}
-# Persist watermark + remaining backlog + pending chunk atomically BEFORE sending HTTP POST.
-persist_v3()
-if post_batch(batch_id, deltas, online_count):
-    pending = None
-    persist_v3()
-PY_TR
+[ -x /usr/local/bin/ymbk-meter ] || exit 0
+exec /usr/local/bin/ymbk-meter -tsubasa-report \
+  -ctrl-url "http://127.0.0.1:{$ctrlPort}/v1/users" \
+  -state-file "{$trafficStateFile}" \
+  -curl-cfg "{$trafficCurlCfg}"
 EOF_TR
 chmod 0700 {$trafficReportBin}
 if [ "\$INIT_SYS" = "systemd" ]; then
@@ -3877,8 +3735,10 @@ EOF_RST
   if [ "\$RS_CHANGED" = "1" ] || ! systemctl is-active --quiet {$trafficReportUnit}.timer; then
     systemctl enable --now {$trafficReportUnit}.timer >/dev/null 2>&1 || true
   fi
+  systemctl start --no-block {$trafficReportUnit}.service >/dev/null 2>&1 || true
 else
   (crontab -l 2>/dev/null | grep -v "{$trafficReportBin}" || true; echo "* * * * * {$trafficReportBin} >/dev/null 2>&1") | crontab -
+  "{$trafficReportBin}" >/dev/null 2>&1 &
 fi
 {$vpsSyncBlock}
 # Auto-clean old kcp-over-tcp service if this node was switched from kcp to yamabiko

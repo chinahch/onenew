@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	version                 = "1.2.0"
+	version                 = "1.3.0"
 	defaultHalfCloseTimeout = 60 * time.Second
 )
 
@@ -954,12 +954,28 @@ func main() {
 	upstream := flag.String("upstream", "", "optional upstream plain SOCKS5 address")
 	ipPrefer := flag.String("ip-prefer", "", "outbound IP preference: v4, v6, or empty for default")
 	halfCloseSec := flag.Int("half-close-timeout", 60, "TCP half-close inactivity timeout in seconds (0=default 60, <0=disable)")
+	tsubasaReport := flag.Bool("tsubasa-report", false, "run one-shot tsubasa-tun traffic & online_count report and exit")
+	ctrlURL := flag.String("ctrl-url", "", "tsubasa-tun /v1/users URL (for -tsubasa-report)")
+	stateFile := flag.String("state-file", "", "durable state JSON file path (for -tsubasa-report)")
+	curlCfg := flag.String("curl-cfg", "", "curl config file with url & header lines (for -tsubasa-report)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	checkConfig := flag.Bool("check", false, "validate -config JSON file and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("ymbk-meter %s\n", version)
+		return
+	}
+
+	if *tsubasaReport {
+		if strings.TrimSpace(*ctrlURL) == "" || strings.TrimSpace(*stateFile) == "" || strings.TrimSpace(*curlCfg) == "" {
+			fmt.Fprintln(os.Stderr, "error: -tsubasa-report requires -ctrl-url, -state-file, and -curl-cfg")
+			os.Exit(1)
+		}
+		if err := runTsubasaReport(strings.TrimSpace(*ctrlURL), strings.TrimSpace(*stateFile), strings.TrimSpace(*curlCfg)); err != nil {
+			fmt.Fprintf(os.Stderr, "tsubasa-report error: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
