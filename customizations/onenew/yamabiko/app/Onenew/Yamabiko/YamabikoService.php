@@ -6,15 +6,16 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v313.43';
-    public const DEFAULT_TSUBASA_AMD64_SHA256 = '7602b5024d66b56d0b546d570c5fe7ea928478d445b0319ab530f4db08e890ae';
-    public const DEFAULT_TSUBASA_ARM64_SHA256 = 'b46975a6e4e631561d805ec0cbf4b2b7e7526247db7478835fb0f6bb0d698d6e';
+    public const DEFAULT_TSUBASA_VERSION = 'v313.43-p250';
+    public const DEFAULT_TSUBASA_RELEASE_BASE = 'https://github.com/chinahch/onenew/releases/download/tsubasa-tun-v313.43-p250';
+    public const DEFAULT_TSUBASA_AMD64_SHA256 = 'abf6d2d88bbe147ae99ae686f8c1f401dc51fbe50c1b03fb0d100050a9555488';
+    public const DEFAULT_TSUBASA_ARM64_SHA256 = '5ccf25300d79c6442f0436c62db35efd8d3de9133e6390069e4c684f1c9a36b0';
     public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.43/yamabiko-313.43-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
     public const DEFAULT_METER_VERSION = '1.2.0';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.2.0/ymbk-meter-linux-amd64';
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.2.0/ymbk-meter-linux-arm64';
-    public const MAX_PEERS_PER_NODE = 64;
+    public const MAX_PEERS_PER_NODE = 250;
     public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
     public const DEFAULT_LOOK_NAME = 'www.bing.com';
     public const LOOK_SITE_PRESETS = [
@@ -1797,6 +1798,7 @@ YAML . "\n";
     public static function renderServerInstallScript(object $server, string $panelUrl): string
     {
         $version = self::DEFAULT_TSUBASA_VERSION;
+        $tsReleaseBase = self::DEFAULT_TSUBASA_RELEASE_BASE;
         $tsShaAmd64 = self::DEFAULT_TSUBASA_AMD64_SHA256;
         $tsShaArm64 = self::DEFAULT_TSUBASA_ARM64_SHA256;
         $syncUrl = rtrim($panelUrl, '/')
@@ -1908,8 +1910,8 @@ trap 'rm -rf "\$TMP_DIR"' EXIT
 
 if [ ! -x /usr/local/bin/tsubasa-tun ]; then
   echo "[1/4] Downloading tsubasa-tun \${VERSION} (\${T_ARCH})..."
-  VER_NO_V="\${VERSION#v}"
-  URL="https://github.com/AFK-in-RL/tsubasa/releases/download/\${VERSION}/tsubasa-\${VER_NO_V}-linux-\${T_ARCH}.tar.gz"
+  VER_NO_V="\$(echo "\${VERSION}" | sed 's/^v//; s/-p[0-9]*$//')"
+  URL="{$tsReleaseBase}/tsubasa-\${VER_NO_V}-linux-\${T_ARCH}.tar.gz"
   curl -fsSL "\$URL" -o "\$TMP_DIR/tsubasa.tar.gz"
   if command -v sha256sum >/dev/null 2>&1; then
     ACTUAL_SHA="\$(sha256sum "\$TMP_DIR/tsubasa.tar.gz" | awk '{print \$1}')"
@@ -3220,6 +3222,7 @@ FBLK;
             $rcNodeUnit = "tsubasa-node-{$nid}";
             $rcLandingUnit = "tsubasa-landing-node-{$nid}";
             $tsVer = self::DEFAULT_TSUBASA_VERSION;
+            $tsReleaseBase = self::DEFAULT_TSUBASA_RELEASE_BASE;
             $tsShaAmd64 = self::DEFAULT_TSUBASA_AMD64_SHA256;
             $tsShaArm64 = self::DEFAULT_TSUBASA_ARM64_SHA256;
             $ctrlPort = 19401 + (($nid > 0 ? $nid - 1 : 0) % 500);
@@ -3416,9 +3419,9 @@ if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
     aarch64|arm64) T_ARCH=arm64; TS_EXPECTED_SHA="{$tsShaArm64}" ;;
     *) echo "ERROR: Unsupported arch: \$ARCH" >&2; exit 1 ;;
   esac
-  TS_VER=\$(echo "{$tsVer}" | sed 's/^v//')
+  TS_VER=\$(echo "{$tsVer}" | sed 's/^v//; s/-p[0-9]*$//')
   TMP_TS=\$(mktemp -d)
-  curl -fSL "https://github.com/AFK-in-RL/tsubasa/releases/download/{$tsVer}/tsubasa-\${TS_VER}-linux-\${T_ARCH}.tar.gz" -o "\$TMP_TS/ts.tar.gz"
+  curl -fSL "{$tsReleaseBase}/tsubasa-\${TS_VER}-linux-\${T_ARCH}.tar.gz" -o "\$TMP_TS/ts.tar.gz"
   if command -v sha256sum >/dev/null 2>&1; then
     ACTUAL_SHA=\$(sha256sum "\$TMP_TS/ts.tar.gz" | awk '{print \$1}')
     if [ "\$ACTUAL_SHA" != "\$TS_EXPECTED_SHA" ]; then
@@ -3761,7 +3764,7 @@ except Exception:
 
 online_count = None
 if isinstance(cur, list):
-    online_count = len(cur)
+    online_count = sum(1 for item in cur if isinstance(item, dict) and int(item.get("sessions") or 0) > 0)
     next_watermark = dict(watermark)
     for item in cur:
         if not isinstance(item, dict):

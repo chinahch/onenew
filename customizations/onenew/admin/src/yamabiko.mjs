@@ -836,13 +836,15 @@ export function YamabikoPage({ react: React, get, post }) {
                     })(),
                     (() => {
                       if (n.alias_of || n.channel === 'kcp') return null;
-                      const limit = Number(n.peer_limit || 64);
+                      const limit = Number(n.peer_limit || 250);
                       const cfg = Number(n.configured_peer_count || 0);
                       const hasOnline = n.online_peer_count !== null && n.online_peer_count !== undefined;
                       const online = hasOnline ? Number(n.online_peer_count) : null;
                       const text = hasOnline ? `在线 ${online} · ${cfg}/${limit}` : `用户 ${cfg}/${limit}`;
-                      const cls = cfg >= 60 ? 'err' : (cfg >= 50 ? 'warn' : (hasOnline && online > 0 ? 'ok' : 'muted'));
-                      const title = cfg >= 60 ? '接近或达到 64 上限，建议拆节点' : '当前活跃用户容量与实时在线人数';
+                      const warnAt = Math.floor(limit * 0.8);
+                      const errAt = Math.floor(limit * 0.92);
+                      const cls = cfg >= errAt ? 'err' : (cfg >= warnAt ? 'warn' : (hasOnline && online > 0 ? 'ok' : 'muted'));
+                      const title = cfg >= errAt ? `接近或达到 ${limit} 单进程上限，建议拆节点` : '当前活跃用户容量与实时在线人数';
                       return h('span', { className: `onenew-ymbk-badge ${cls}`, style: { marginLeft: '4px' }, title }, text);
                     })()),
                     h('td', null,
