@@ -6,10 +6,10 @@ use Illuminate\Support\Facades\DB;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v313.05';
-    public const DEFAULT_TSUBASA_AMD64_SHA256 = '1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9';
-    public const DEFAULT_TSUBASA_ARM64_SHA256 = '383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.05/yamabiko-313.05-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v313.34';
+    public const DEFAULT_TSUBASA_AMD64_SHA256 = '3b021ad7aa36b9c31b0aa3940bccf31f66a40106e9891218618b9243a04ea95b';
+    public const DEFAULT_TSUBASA_ARM64_SHA256 = '3bb2efcc7d868d6e393a38afd4812283125e4a2b50091b2f426eaf07389f7654';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.34/yamabiko-313.34-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.1/ymbk-meter-linux-amd64';
     public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.1.1/ymbk-meter-linux-arm64';
@@ -1552,7 +1552,7 @@ YAML . "\n";
         if (!in_array($ymbkTransport, ['udp', 'faketcp', 'faketcp-auto'], true)) {
             $ymbkTransport = 'udp';
         }
-        // yamabiko 313.05 supports paths > 1 across udp, faketcp, and faketcp-auto.
+        // yamabiko 313.34 supports paths > 1 across udp, faketcp, and faketcp-auto.
         $ymbkMaxRateRaw = trim((string) ($server->ymbk_max_rate ?? ''));
         if ($ymbkMaxRateRaw !== '' && ctype_digit($ymbkMaxRateRaw)) {
             $ymbkMaxRateRaw .= 'M';
