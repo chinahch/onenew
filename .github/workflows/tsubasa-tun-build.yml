@@ -1,0 +1,103 @@
+name: Build custom tsubasa-tun (expanded MaxClients)
+on:
+  workflow_dispatch:
+    inputs:
+      tsubasa_version:
+        description: Upstream AFK-in-RL/tsubasa tag
+        required: false
+        default: v313.43
+        type: string
+      max_clients:
+        description: MaxClients limit per tsubasa-tun server process
+        required: false
+        default: '250'
+        type: string
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TS_VER: ${{ inputs.tsubasa_version || 'v313.43' }}
+      MAX_CLIENTS: ${{ inputs.max_clients || '250' }}
+    steps:
+      - name: Checkout AFK-in-RL/tsubasa
+        uses: actions/checkout@v4
+        with:
+          repository: AFK-in-RL/tsubasa
+          ref: ${{ inputs.tsubasa_version || 'v313.43' }}
+          path: tsubasa-src
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tsubasa-src/go.mod
+          cache: false
+      - name: Patch MaxClients
+        working-directory: tsubasa-src
+        run: |
+          set -euo pipefail
+          case "$MAX_CLIENTS" in
+            ''|*[!0-9]*) echo "ERROR: max_clients must be a positive integer" >&2; exit 1 ;;
+          esac
+          if [ "$MAX_CLIENTS" -lt 64 ] || [ "$MAX_CLIENTS" -gt 1024 ]; then
+            echo "ERROR: max_clients ($MAX_CLIENTS) out of safe range [64, 1024]" >&2
+            exit 1
+          fi
+          grep -q 'MaxClients = 64' relay/peers.go || { echo "ERROR: MaxClients = 64 not found in relay/peers.go" >&2; exit 1; }
+          sed -i "s/MaxClients = 64/MaxClients = ${MAX_CLIENTS}/" relay/peers.go
+          grep -q "MaxClients = ${MAX_CLIENTS}" relay/peers.go
+          grep -n -C 2 'MaxClients' relay/peers.go
+      - name: Build static Linux binaries and smoke-test >64 peers
+        working-directory: tsubasa-src
+        run: |
+          set -euo pipefail
+          VER_NO_V="${TS_VER#v}"
+          OUT_DIR="${RUNNER_TEMP}/tsubasa-out"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR/amd64" "$OUT_DIR/arm64" "$OUT_DIR/release"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT_DIR/amd64/tsubasa-tun" ./cmd/tsubasa-tun
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT_DIR/arm64/tsubasa-tun" ./cmd/tsubasa-tun
+
+          "$OUT_DIR/amd64/tsubasa-tun" -version
+
+          python3 - <<'PY'
+          lines = []
+          for i in range(1, 71):
+              lines.append(f"[u{i}]")
+              lines.append(f'password = "test-password-{i:04d}-0123456789abcdef"')
+              lines.append(f'ips = ["10.9.0.{i + 10}/32"]')
+              lines.append("")
+          with open("/tmp/test70.toml", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines))
+          PY
+
+          "$OUT_DIR/amd64/tsubasa-tun" -check -mode server -listen 127.0.0.1:0 -tun tsubtest -tun-addr 10.9.0.1/24 -gateway -fec -streams -control 127.0.0.1:0 -peers /tmp/test70.toml
+          rm -f /tmp/test70.toml
+
+          tar -C "$OUT_DIR/amd64" -czf "$OUT_DIR/release/tsubasa-${VER_NO_V}-linux-amd64.tar.gz" tsubasa-tun
+          tar -C "$OUT_DIR/arm64" -czf "$OUT_DIR/release/tsubasa-${VER_NO_V}-linux-arm64.tar.gz" tsubasa-tun
+          (cd "$OUT_DIR/release" && sha256sum "tsubasa-${VER_NO_V}-linux-amd64.tar.gz" "tsubasa-${VER_NO_V}-linux-arm64.tar.gz" > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR/release"
+          cat "$OUT_DIR/release/SHA256SUMS.txt"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="tsubasa-tun-${TS_VER}-p${MAX_CLIENTS}"
+          VER_NO_V="${TS_VER#v}"
+          REL_DIR="${RUNNER_TEMP}/tsubasa-out/release"
+          FILES=(
+            "${REL_DIR}/tsubasa-${VER_NO_V}-linux-amd64.tar.gz"
+            "${REL_DIR}/tsubasa-${VER_NO_V}-linux-arm64.tar.gz"
+            "${REL_DIR}/SHA256SUMS.txt"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "tsubasa-tun ${TS_VER} (MaxClients=${MAX_CLIENTS})" \
+              --notes "Built from AFK-in-RL/tsubasa@${TS_VER} with only relay/peers.go MaxClients patched from 64 to ${MAX_CLIENTS}. Static linux/amd64 & linux/arm64 binaries, client-compatible without any client changes."
+          fi
