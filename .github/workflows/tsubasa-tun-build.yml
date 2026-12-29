@@ -1,11 +1,11 @@
-name: Build custom tsubasa-tun (expanded MaxClients)
+name: Build custom tsubasa-tun (expanded MaxClients + security hardening)
 on:
   workflow_dispatch:
     inputs:
       tsubasa_version:
         description: Upstream AFK-in-RL/tsubasa tag
         required: false
-        default: v313.43
+        default: v313.70
         type: string
       max_clients:
         description: MaxClients limit per tsubasa-tun server process
@@ -17,24 +17,29 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
-      TS_VER: ${{ inputs.tsubasa_version || 'v313.43' }}
+      TS_VER: ${{ inputs.tsubasa_version || 'v313.70' }}
       MAX_CLIENTS: ${{ inputs.max_clients || '250' }}
     steps:
+      - name: Checkout onenew patches
+        uses: actions/checkout@v4
+        with:
+          path: onenew-src
+          sparse-checkout: |
+            customizations/onenew/yamabiko/tsubasa-patches
       - name: Checkout AFK-in-RL/tsubasa
         uses: actions/checkout@v4
         with:
           repository: AFK-in-RL/tsubasa
-          ref: ${{ inputs.tsubasa_version || 'v313.43' }}
+          ref: ${{ inputs.tsubasa_version || 'v313.70' }}
           path: tsubasa-src
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: tsubasa-src/go.mod
           cache: false
-      - name: Patch MaxClients
-        working-directory: tsubasa-src
+      - name: Apply MaxClients and security hardening patches
         run: |
           set -euo pipefail
           case "$MAX_CLIENTS" in
@@ -44,11 +49,16 @@ jobs:
             echo "ERROR: max_clients ($MAX_CLIENTS) out of safe range [64, 1024]" >&2
             exit 1
           fi
-          grep -q 'MaxClients = 64' relay/peers.go || { echo "ERROR: MaxClients = 64 not found in relay/peers.go" >&2; exit 1; }
-          sed -i "s/MaxClients = 64/MaxClients = ${MAX_CLIENTS}/" relay/peers.go
-          grep -q "MaxClients = ${MAX_CLIENTS}" relay/peers.go
-          grep -n -C 2 'MaxClients' relay/peers.go
-      - name: Build static Linux binaries and smoke-test >64 peers
+          python3 onenew-src/customizations/onenew/yamabiko/tsubasa-patches/apply.py tsubasa-src "$MAX_CLIENTS"
+          cp -r onenew-src/customizations/onenew/yamabiko/tsubasa-patches/tests/* tsubasa-src/
+          grep -q "MaxClients = ${MAX_CLIENTS}" tsubasa-src/relay/peers.go
+          grep -n -C 2 'MaxClients' tsubasa-src/relay/peers.go
+      - name: Run unit & security regression tests
+        working-directory: tsubasa-src
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout 5m ./internal/fec/... ./internal/frame/... ./internal/mimic/... ./crypto/... ./internal/stream/... ./relay/...
+      - name: Build static Linux binaries and smoke-test >64 peers + look-site
         working-directory: tsubasa-src
         run: |
           set -euo pipefail
@@ -74,6 +84,7 @@ jobs:
           PY
 
           "$OUT_DIR/amd64/tsubasa-tun" -check -mode server -listen 127.0.0.1:0 -tun tsubtest -tun-addr 10.9.0.1/24 -gateway -fec -streams -control 127.0.0.1:0 -peers /tmp/test70.toml
+          "$OUT_DIR/amd64/tsubasa-tun" -check -mode server -listen 127.0.0.1:0 -tun tsubtest -tun-addr 10.9.0.1/24 -gateway -fec -streams -look-site "www.dell.com@127.0.0.1:28008" -control 127.0.0.1:0 -peers /tmp/test70.toml
           rm -f /tmp/test70.toml
 
           tar -C "$OUT_DIR/amd64" -czf "$OUT_DIR/release/tsubasa-${VER_NO_V}-linux-amd64.tar.gz" tsubasa-tun
@@ -100,6 +111,6 @@ jobs:
           else
             gh release create "$TAG" "${FILES[@]}" \
               --target "${GITHUB_SHA}" \
-              --title "tsubasa-tun ${TS_VER} (MaxClients=${MAX_CLIENTS})" \
-              --notes "Built from AFK-in-RL/tsubasa@${TS_VER} with only relay/peers.go MaxClients patched from 64 to ${MAX_CLIENTS}. Static linux/amd64 & linux/arm64 binaries, client-compatible without any client changes."
+              --title "tsubasa-tun ${TS_VER} (MaxClients=${MAX_CLIENTS}, security hardened)" \
+              --notes "Built from AFK-in-RL/tsubasa@${TS_VER} with MaxClients=${MAX_CLIENTS} and onenew security hardening patches (customizations/onenew/yamabiko/tsubasa-patches/apply.py): FEC e=1 crash fix + repair seed dedup, SIGHUP room.go nil-pointer fix, -streams SSRF block, TypeProbeReq amplification cap, Reassembler/recvStore/datagram OOM caps, per-user session cap, MaxStreams=512 & sane window caps, Responder.once prune throttle, PortSet.via cap, FakeTCP lookSegment trialGate + SegAcceptor eviction, and -look-site sni@ip:port flight cloning."
           fi

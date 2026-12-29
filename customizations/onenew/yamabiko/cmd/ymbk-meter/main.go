@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"reflect"
@@ -23,9 +24,90 @@ import (
 )
 
 const (
-	version                 = "1.4.0"
+	version                 = "1.4.1"
 	defaultHalfCloseTimeout = 60 * time.Second
 )
+
+var (
+	blockedDestPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT / Alibaba IMDS 100.100.100.200
+		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+		netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+		netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+		netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+		netip.MustParsePrefix("240.0.0.0/4"),     // reserved / broadcast
+		netip.MustParsePrefix("::/96"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("100::/64"),
+	}
+	meterLocalAddrsMu    sync.Mutex
+	meterLocalAddrsCache map[netip.Addr]struct{}
+	meterLocalAddrsAt    time.Time
+)
+
+func meterLocalHostAddrs() map[netip.Addr]struct{} {
+	meterLocalAddrsMu.Lock()
+	defer meterLocalAddrsMu.Unlock()
+	if meterLocalAddrsCache != nil && time.Since(meterLocalAddrsAt) < 30*time.Second {
+		return meterLocalAddrsCache
+	}
+	m := make(map[netip.Addr]struct{})
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, raw := range addrs {
+			var ip net.IP
+			switch v := raw.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if a, ok := netip.AddrFromSlice(ip); ok {
+				m[a.Unmap()] = struct{}{}
+			}
+		}
+	}
+	meterLocalAddrsCache = m
+	meterLocalAddrsAt = time.Now()
+	return m
+}
+
+func isBlockedDestIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	a = a.Unmap()
+	if !a.IsValid() || !a.IsGlobalUnicast() || a.IsLoopback() || a.IsPrivate() ||
+		a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsInterfaceLocalMulticast() ||
+		a.IsMulticast() || a.IsUnspecified() {
+		return true
+	}
+	for _, p := range blockedDestPrefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	if _, own := meterLocalHostAddrs()[a]; own {
+		return true
+	}
+	return false
+}
+
+func isBlockedDestHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "ip6-localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return isBlockedDestIP(ip)
+	}
+	return false
+}
 
 var relayBufPool = sync.Pool{
 	New: func() any {
@@ -370,45 +452,70 @@ func (m *Meter) restore(deltas []trafficDelta) {
 func (m *Meter) dialTarget(target string) (net.Conn, error) {
 	s := m.getSettings()
 	if s.upstreamAddr == "" {
-		if s.ipPrefer == "v4" || s.ipPrefer == "v6" {
-			host, portStr, err := net.SplitHostPort(target)
-			if err == nil && net.ParseIP(host) == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				ips, rerr := net.DefaultResolver.LookupIPAddr(ctx, host)
-				cancel()
-				if rerr == nil && len(ips) > 0 {
-					var v4, v6 []net.IP
-					for _, ipa := range ips {
-						if ip4 := ipa.IP.To4(); ip4 != nil {
-							v4 = append(v4, ip4)
-						} else {
-							v6 = append(v6, ipa.IP)
-						}
-					}
-					ordered := make([]net.IP, 0, len(v4)+len(v6))
-					if s.ipPrefer == "v4" {
-						ordered = append(ordered, v4...)
-						ordered = append(ordered, v6...)
+		host, portStr, err := net.SplitHostPort(target)
+		if err != nil {
+			return nil, err
+		}
+		if isBlockedDestHost(host) {
+			return nil, fmt.Errorf("blocked destination %s", host)
+		}
+		var ordered []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			if isBlockedDestIP(ip) {
+				return nil, fmt.Errorf("blocked destination %s", host)
+			}
+			ordered = []net.IP{ip}
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ips, rerr := net.DefaultResolver.LookupIPAddr(ctx, host)
+			cancel()
+			if rerr != nil {
+				return nil, rerr
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP addresses found for %s", host)
+			}
+			var v4, v6 []net.IP
+			for _, ipa := range ips {
+				if isBlockedDestIP(ipa.IP) {
+					return nil, fmt.Errorf("destination %s resolves to blocked address %s", host, ipa.IP.String())
+				}
+				if ip4 := ipa.IP.To4(); ip4 != nil {
+					v4 = append(v4, ip4)
+				} else {
+					v6 = append(v6, ipa.IP)
+				}
+			}
+			ordered = make([]net.IP, 0, len(v4)+len(v6))
+			if s.ipPrefer == "v4" {
+				ordered = append(ordered, v4...)
+				ordered = append(ordered, v6...)
+			} else if s.ipPrefer == "v6" {
+				ordered = append(ordered, v6...)
+				ordered = append(ordered, v4...)
+			} else {
+				for _, ipa := range ips {
+					if ip4 := ipa.IP.To4(); ip4 != nil {
+						ordered = append(ordered, ip4)
 					} else {
-						ordered = append(ordered, v6...)
-						ordered = append(ordered, v4...)
-					}
-					var lastErr error
-					for _, ip := range ordered {
-						addr := net.JoinHostPort(ip.String(), portStr)
-						c, derr := net.DialTimeout("tcp", addr, 8*time.Second)
-						if derr == nil {
-							return c, nil
-						}
-						lastErr = derr
-					}
-					if lastErr != nil {
-						return nil, lastErr
+						ordered = append(ordered, ipa.IP)
 					}
 				}
 			}
 		}
-		return net.DialTimeout("tcp", target, 12*time.Second)
+		var lastErr error
+		for _, ip := range ordered {
+			addr := net.JoinHostPort(ip.String(), portStr)
+			c, derr := net.DialTimeout("tcp", addr, 8*time.Second)
+			if derr == nil {
+				return c, nil
+			}
+			lastErr = derr
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("failed to connect to %s", target)
 	}
 	// Dial upstream plain SOCKS5 (e.g. local landing forwarder if any)
 	conn, err := net.DialTimeout("tcp", s.upstreamAddr, 12*time.Second)
@@ -582,12 +689,8 @@ func (m *Meter) handleConn(c net.Conn) {
 	port := binary.BigEndian.Uint16(portBuf)
 	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
 
-	// Block loopback destinations to prevent recursive self-dialing
-	if strings.EqualFold(host, "localhost") {
-		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	// Block loopback, private LAN, link-local, metadata, reserved, and local host destinations
+	if isBlockedDestHost(host) {
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}

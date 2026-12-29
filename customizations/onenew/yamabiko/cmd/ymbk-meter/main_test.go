@@ -532,3 +532,115 @@ func TestLoadUsersKicksRevokedAndRotatedUsers(t *testing.T) {
 		t.Fatalf("expected unaffected user u30 to stay connected: got=%q err=%v", string(buf), err)
 	}
 }
+
+func TestIsBlockedDestIPAndHost(t *testing.T) {
+	blockedIPs := []string{
+		"127.0.0.1",
+		"::1",
+		"::ffff:127.0.0.1",
+		"10.9.0.1",
+		"10.0.0.5",
+		"172.16.0.1",
+		"172.17.0.1",
+		"192.168.1.1",
+		"169.254.169.254",
+		"100.100.100.200",
+		"fc00::1",
+		"fd00:ec2::254",
+		"fe80::1",
+		"0.0.0.0",
+		"224.0.0.1",
+		"198.18.0.1",
+		"240.0.0.1",
+	}
+	for _, s := range blockedIPs {
+		ip := net.ParseIP(s)
+		if !isBlockedDestIP(ip) {
+			t.Errorf("expected %s to be blocked", s)
+		}
+		if !isBlockedDestHost(s) {
+			t.Errorf("expected host %s to be blocked", s)
+		}
+	}
+	if !isBlockedDestHost("localhost") || !isBlockedDestHost("foo.localhost.") || !isBlockedDestHost("ip6-localhost") {
+		t.Errorf("expected localhost variants to be blocked")
+	}
+	for _, s := range []string{"1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"} {
+		ip := net.ParseIP(s)
+		if isBlockedDestIP(ip) {
+			t.Errorf("expected public IP %s to be allowed", s)
+		}
+	}
+	if isBlockedDestHost("example.com") {
+		t.Errorf("expected example.com to be allowed by literal host check")
+	}
+}
+
+func TestMeterBlocksSSRFTargets(t *testing.T) {
+	// Start a dummy local TCP server that must never be reached.
+	victim, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("victim listen: %v", err)
+	}
+	defer victim.Close()
+	_, victimPortStr, _ := net.SplitHostPort(victim.Addr().String())
+	var victimPort uint16
+	fmt.Sscanf(victimPortStr, "%d", &victimPort)
+
+	dir := t.TempDir()
+	uFile := filepath.Join(dir, "u.json")
+	writeJSON(t, uFile, UsersFile{Users: []UserEntry{{UserID: 1, Username: "u1", Password: "p1"}}})
+
+	mAddr := freeAddr(t)
+	m := newMeter(mAddr, meterSettings{usersFile: uFile, halfCloseTimeout: 5 * time.Second})
+	if err := m.loadUsers(); err != nil {
+		t.Fatalf("loadUsers: %v", err)
+	}
+	ln, err := net.Listen("tcp", mAddr)
+	if err != nil {
+		t.Fatalf("meter listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go m.handleConn(c)
+		}
+	}()
+
+	tryConnect := func(ip net.IP, port uint16) byte {
+		t.Helper()
+		c, err := net.DialTimeout("tcp", mAddr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial meter: %v", err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = c.Write([]byte{0x05, 0x01, 0x02})
+		io.ReadFull(c, make([]byte, 2))
+		auth := []byte{0x01, 2, 'u', '1', 2, 'p', '1'}
+		_, _ = c.Write(auth)
+		io.ReadFull(c, make([]byte, 2))
+		ip4 := ip.To4()
+		req := []byte{0x05, 0x01, 0x00, 0x01, ip4[0], ip4[1], ip4[2], ip4[3], byte(port >> 8), byte(port)}
+		_, _ = c.Write(req)
+		rep := make([]byte, 10)
+		if _, err := io.ReadFull(c, rep); err != nil {
+			t.Fatalf("read socks reply: %v", err)
+		}
+		return rep[1]
+	}
+
+	if code := tryConnect(net.ParseIP("127.0.0.1"), victimPort); code != 0x02 {
+		t.Fatalf("expected SOCKS reply 0x02 for 127.0.0.1, got 0x%02x", code)
+	}
+	if code := tryConnect(net.ParseIP("169.254.169.254"), 80); code != 0x02 {
+		t.Fatalf("expected SOCKS reply 0x02 for 169.254.169.254, got 0x%02x", code)
+	}
+	if code := tryConnect(net.ParseIP("100.100.100.200"), 80); code != 0x02 {
+		t.Fatalf("expected SOCKS reply 0x02 for 100.100.100.200, got 0x%02x", code)
+	}
+}
