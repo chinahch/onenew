@@ -692,6 +692,12 @@ const maxSites = 16""",
     )
     replace_once(
         root / "cmd/tsubasa-tun/link.go",
+        '\t"github.com/AFK-in-RL/tsubasa/netcfg"\n\t"github.com/AFK-in-RL/tsubasa/subscribe"',
+        '\t"github.com/AFK-in-RL/tsubasa/netcfg"\n\t"github.com/AFK-in-RL/tsubasa/relay"\n\t"github.com/AFK-in-RL/tsubasa/subscribe"',
+        "patch8:link.imports",
+    )
+    replace_once(
+        root / "cmd/tsubasa-tun/link.go",
         "\t\tnode.SNI, _, _ = net.SplitHostPort(s.lookSite)",
         "\t\tsiteHostPort, _ := relay.ParseLookTarget(s.lookSite)\n\t\tnode.SNI, _, _ = net.SplitHostPort(siteHostPort)",
         "patch8:link.lookSite",
