@@ -8,24 +8,27 @@ use Illuminate\Support\Facades\Redis;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v313.43-p250';
-    public const DEFAULT_TSUBASA_RELEASE_BASE = 'https://github.com/chinahch/onenew/releases/download/tsubasa-tun-v313.43-p250';
-    public const DEFAULT_TSUBASA_AMD64_SHA256 = 'abf6d2d88bbe147ae99ae686f8c1f401dc51fbe50c1b03fb0d100050a9555488';
-    public const DEFAULT_TSUBASA_ARM64_SHA256 = '5ccf25300d79c6442f0436c62db35efd8d3de9133e6390069e4c684f1c9a36b0';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.43/yamabiko-313.43-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v313.70-p250';
+    public const DEFAULT_TSUBASA_RELEASE_BASE = 'https://github.com/chinahch/onenew/releases/download/tsubasa-tun-v313.70-p250';
+    public const DEFAULT_TSUBASA_AMD64_SHA256 = 'dda59fefb03bb3e80dafe45cefc322414c5c2186a13affc63db16106f8505c3d';
+    public const DEFAULT_TSUBASA_ARM64_SHA256 = 'a0d5a8c9fd0411ed14303e3ad078f74145785156541e3d924174f37f2e854fd0';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.70/yamabiko-313.70-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
-    public const DEFAULT_METER_VERSION = '1.4.0';
-    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.0/ymbk-meter-linux-amd64';
-    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.0/ymbk-meter-linux-arm64';
-    public const DEFAULT_METER_AMD64_SHA256 = '8bd98847631dc41044a18240452dd15b140e042782933c29a5600de33ee0980a';
-    public const DEFAULT_METER_ARM64_SHA256 = 'e0b640a673296c0817e0ea0aa82173eb039db07f96b140312b0adc20f7d7a320';
+    public const DEFAULT_METER_VERSION = '1.4.1';
+    public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.1/ymbk-meter-linux-amd64';
+    public const DEFAULT_METER_ARM64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.1/ymbk-meter-linux-arm64';
+    public const DEFAULT_METER_AMD64_SHA256 = '0ab5323784dfd195ab4e92d9c0ba87029b654d6604443ab2eb9777ec2dd66a00';
+    public const DEFAULT_METER_ARM64_SHA256 = 'fab450b24ac8662a5cb0b96439a642899ede2cbc139eeabb68519aaf5ca6ad9f';
     public const MAX_PEERS_PER_NODE = 250;
-    public const DEFAULT_LOOK_SITE = 'www.bing.com:443';
-    public const DEFAULT_LOOK_NAME = 'www.bing.com';
+    public const DEFAULT_LOOK_SITE = 'www.dell.com:443';
+    public const DEFAULT_LOOK_NAME = 'www.dell.com';
     public const LOOK_SITE_PRESETS = [
+        'www.dell.com',
+        'www.maersk.com',
+        'www.swarovski.com',
+        'www.trivago.com',
         'www.bing.com',
         'www.intel.com',
-        'www.dell.com',
     ];
     public const LANDING_REDIRECT_PORT = 12345;
 
@@ -261,6 +264,10 @@ WSBLK;
         if ($raw === '') {
             return false;
         }
+        if (str_contains($raw, '@')) {
+            [, $raw] = explode('@', $raw, 2);
+            $raw = trim($raw);
+        }
         if (str_starts_with($raw, '[')) {
             $end = strpos($raw, ']');
             $host = $end !== false ? substr($raw, 1, $end - 1) : trim($raw, '[]');
@@ -280,6 +287,28 @@ WSBLK;
     public static function checkSharedCdnLookSite(string $lookSite): ?string
     {
         $raw = trim($lookSite);
+        if ($raw === '') {
+            return null;
+        }
+        $candidates = [];
+        if (str_contains($raw, '@')) {
+            [$sniPart, $dialPart] = explode('@', $raw, 2);
+            $candidates[] = trim($sniPart);
+            $candidates[] = trim($dialPart);
+        } else {
+            $candidates[] = $raw;
+        }
+        foreach ($candidates as $cand) {
+            $err = self::checkSingleSharedCdnHost($cand);
+            if ($err !== null) {
+                return $err;
+            }
+        }
+        return null;
+    }
+
+    private static function checkSingleSharedCdnHost(string $raw): ?string
+    {
         if ($raw === '') {
             return null;
         }
@@ -389,6 +418,9 @@ WSBLK;
         }
         $nid = (int) $node->id;
         $octet = 9 + ($nid % 200);
+        if ($octet === 9) {
+            $octet = 210;
+        }
         return "10.{$octet}.0.1/24";
     }
 
@@ -507,7 +539,7 @@ METER_HAS_CFG() {
                 *-ws-sync*)
                   _v=\$("\$_b" -version 2>/dev/null || true)
                   case "\$_v" in
-                    *"1.4.0"*) return 0 ;;
+                    *"1.4.1"*) return 0 ;;
                   esac
                   ;;
               esac
@@ -521,7 +553,7 @@ METER_HAS_CFG() {
 }
 METER_BIN_UPDATED=0
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] Downloading ymbk-meter v1.4.0..."
+  echo "[meter] Downloading ymbk-meter v1.4.1..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
     x86_64|amd64) M_URL="{$amd64Url}"; M_EXPECTED_SHA="{$amd64Sha}" ;;
@@ -544,14 +576,14 @@ if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
   chmod 0755 /usr/local/bin/ymbk-meter.tmp
   if ! METER_HAS_CFG /usr/local/bin/ymbk-meter.tmp; then
     rm -f /usr/local/bin/ymbk-meter.tmp
-    echo "[meter] ERROR: downloaded ymbk-meter missing v1.4.0 -config/-check/-tsubasa-report/-ws-sync support" >&2
+    echo "[meter] ERROR: downloaded ymbk-meter missing v1.4.1 -config/-check/-tsubasa-report/-ws-sync support" >&2
     exit 1
   fi
   mv -f /usr/local/bin/ymbk-meter.tmp /usr/local/bin/ymbk-meter
   METER_BIN_UPDATED=1
 fi
 if ! METER_HAS_CFG /usr/local/bin/ymbk-meter; then
-  echo "[meter] ERROR: ymbk-meter v1.4.0+ not available" >&2
+  echo "[meter] ERROR: ymbk-meter v1.4.1+ not available" >&2
   exit 1
 fi
 mkdir -p /etc/ymbk-meter /etc/ymbk-meter/nodes.d
@@ -1178,7 +1210,7 @@ MBLK;
         return self::userPeerStatus($user, $now) === 'active';
     }
 
-    public static function buildBoundPeerObject(object $server, object $user, ?object $node = null): object
+    public static function buildBoundPeerObject(object $server, object $user, ?object $node = null, ?string $resolvedTunnelIp = null): object
     {
         $socksPort = $node !== null ? max(1, min(65535, (int) $node->port)) : 1084;
         $ctrlPort = ($socksPort >= 1000 && $socksPort <= 60000) ? ($socksPort + 8220) : 9304;
@@ -1187,7 +1219,9 @@ MBLK;
             'name' => self::userPeerName($user),
             'label' => $node !== null ? (string) $node->name : trim((string) $server->name),
             'password' => self::userPeerPassword($server, $user),
-            'tunnel_ip' => self::userTunnelIp($server, (int) $user->id),
+            'tunnel_ip' => ($resolvedTunnelIp !== null && trim($resolvedTunnelIp) !== '')
+                ? trim($resolvedTunnelIp)
+                : self::userTunnelIp($server, (int) $user->id),
             'local_socks_port' => $socksPort,
             'local_control_port' => $ctrlPort,
             'expires_at' => ($user->expired_at !== null && (int) $user->expired_at > 0) ? (int) $user->expired_at : null,
@@ -1525,6 +1559,7 @@ YAML . "\n";
         }
 
         $links = [];
+        $ipMapCache = [];
         foreach ($nodes as $n) {
             $srv = $serverMap[(int) $n->server_id] ?? null;
             if (!$srv) {
@@ -1544,12 +1579,15 @@ YAML . "\n";
             if ($includeClientIp) {
                 $isAlias = !empty($n->alias_of);
                 $primaryTarget = $isAlias ? ($aliasMap[(int) $n->alias_of] ?? null) : $n;
-                $tunAddr = $primaryTarget !== null ? self::nodeTunAddr($srv, $primaryTarget) : ($srv->tun_addr ?: '10.9.0.1/24');
-                $ipServer = (object) array_merge((array) $eff, ['tun_addr' => $tunAddr]);
-                $mask = explode('/', $tunAddr, 2)[1] ?? '24';
-                $clientIp = explode('/', self::userTunnelIp($ipServer, (int) $user->id), 2)[0] . '/' . $mask;
+                $mapKey = $primaryTarget !== null ? ('n' . (int) $primaryTarget->id) : ('s' . (int) $srv->id);
+                if (!isset($ipMapCache[$mapKey])) {
+                    $ipMapCache[$mapKey] = self::resolveNodePeerIpMap($srv, $primaryTarget);
+                }
+                $ipInfo = $ipMapCache[$mapKey];
+                $assigned = $ipInfo['users'][(int) $user->id] ?? self::userTunnelIp((object) array_merge((array) $eff, ['tun_addr' => $ipInfo['tun_addr']]), (int) $user->id);
+                $clientIp = explode('/', $assigned, 2)[0] . '/' . $ipInfo['mask'];
             }
-            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $peer = self::buildBoundPeerObject($eff, $user, $n, $clientIp);
             $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp);
             if ($uri !== null) {
                 $links[] = $uri;
@@ -1592,6 +1630,7 @@ YAML . "\n";
             ->all();
 
         $links = [];
+        $iosIpMapCache = [];
         foreach ($nodes as $n) {
             $srv = $serverMap[(int) $n->server_id] ?? null;
             if (!$srv) {
@@ -1610,11 +1649,14 @@ YAML . "\n";
             if (!$includeAllUdp && !$isPrimary) {
                 continue;
             }
-            $tunAddr = $primaryTarget !== null ? self::nodeTunAddr($srv, $primaryTarget) : ($srv->tun_addr ?: '10.9.0.1/24');
-            $ipServer = (object) array_merge((array) $eff, ['tun_addr' => $tunAddr]);
-            $mask = explode('/', $tunAddr, 2)[1] ?? '24';
-            $clientIp = explode('/', self::userTunnelIp($ipServer, (int) $user->id), 2)[0] . '/' . $mask;
-            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $mapKey = $primaryTarget !== null ? ('n' . (int) $primaryTarget->id) : ('s' . (int) $srv->id);
+            if (!isset($iosIpMapCache[$mapKey])) {
+                $iosIpMapCache[$mapKey] = self::resolveNodePeerIpMap($srv, $primaryTarget);
+            }
+            $ipInfo = $iosIpMapCache[$mapKey];
+            $assigned = $ipInfo['users'][(int) $user->id] ?? self::userTunnelIp((object) array_merge((array) $eff, ['tun_addr' => $ipInfo['tun_addr']]), (int) $user->id);
+            $clientIp = explode('/', $assigned, 2)[0] . '/' . $ipInfo['mask'];
+            $peer = self::buildBoundPeerObject($eff, $user, $n, $clientIp);
             $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp);
             if ($uri !== null) {
                 $links[] = $uri;
@@ -1670,6 +1712,7 @@ YAML . "\n";
             ->all();
 
         $links = [];
+        $nekoIpMapCache = [];
         foreach ($nodes as $n) {
             $srv = $serverMap[(int) $n->server_id] ?? null;
             if (!$srv) {
@@ -1690,11 +1733,14 @@ YAML . "\n";
             $primaryTarget = $isAlias
                 ? DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $n->alias_of)->first()
                 : $n;
-            $tunAddr = $primaryTarget !== null ? self::nodeTunAddr($srv, $primaryTarget) : ($srv->tun_addr ?: '10.9.0.1/24');
-            $ipServer = (object) array_merge((array) $eff, ['tun_addr' => $tunAddr]);
-            $mask = explode('/', $tunAddr, 2)[1] ?? '24';
-            $clientIp = explode('/', self::userTunnelIp($ipServer, (int) $user->id), 2)[0] . '/' . $mask;
-            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $mapKey = $primaryTarget !== null ? ('n' . (int) $primaryTarget->id) : ('s' . (int) $srv->id);
+            if (!isset($nekoIpMapCache[$mapKey])) {
+                $nekoIpMapCache[$mapKey] = self::resolveNodePeerIpMap($srv, $primaryTarget);
+            }
+            $ipInfo = $nekoIpMapCache[$mapKey];
+            $assigned = $ipInfo['users'][(int) $user->id] ?? self::userTunnelIp((object) array_merge((array) $eff, ['tun_addr' => $ipInfo['tun_addr']]), (int) $user->id);
+            $clientIp = explode('/', $assigned, 2)[0] . '/' . $ipInfo['mask'];
+            $peer = self::buildBoundPeerObject($eff, $user, $n, $clientIp);
             $password = (string) ($peer->password ?? '');
             if ($password === '') {
                 continue;
@@ -1734,36 +1780,158 @@ YAML . "\n";
     }
 
     /**
+     * Pure deterministic TUN IP allocator staying strictly within the node's /24 (.2..254).
+     * Shared by BOTH renderPeersToml() and all subscription renderers so peers.toml and
+     * client share URIs never diverge on mod-150 user_id collisions.
+     *
+     * @param iterable<object> $manualPeers Active manual peer rows
+     * @param iterable<object> $users Active v2_user rows ordered by id ASC
+     * @return array<int, string> Map of user_id => "a.b.c.d/32"
+     */
+    public static function allocatePeerTunnelIps(string $tunAddr, iterable $manualPeers, iterable $users): array
+    {
+        $cleanTun = trim($tunAddr) !== '' ? trim($tunAddr) : '10.9.0.1/24';
+        $ipServer = (object) ['tun_addr' => $cleanTun];
+        $seenNames = [];
+        $seenIps = [];
+
+        $tunBase = explode('/', $cleanTun, 2)[0] ?? '10.9.0.1';
+        $tunSegs = explode('.', $tunBase);
+        $ipA = (count($tunSegs) === 4 && ctype_digit($tunSegs[0])) ? (int) $tunSegs[0] : 10;
+        $ipB = (count($tunSegs) === 4 && ctype_digit($tunSegs[1])) ? (int) $tunSegs[1] : 9;
+        $ipC = (count($tunSegs) === 4 && ctype_digit($tunSegs[2])) ? (int) $tunSegs[2] : 0;
+        $serverHost = (count($tunSegs) === 4 && ctype_digit($tunSegs[3])) ? (int) $tunSegs[3] : 1;
+        if ($serverHost > 0) {
+            $seenIps["{$ipA}.{$ipB}.{$ipC}.{$serverHost}/32"] = true;
+        }
+
+        foreach ($manualPeers as $peer) {
+            $name = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) ($peer->name ?? '')) ?: ('peer' . ($peer->id ?? '0'));
+            $seenNames[$name] = true;
+            $tunnelIp = self::escapeTomlString((string) ($peer->tunnel_ip ?? ''));
+            if ($tunnelIp !== '') {
+                $seenIps[$tunnelIp] = true;
+            }
+        }
+
+        $nextOct4 = 2;
+        $assigned = [];
+        foreach ($users as $user) {
+            $uid = (int) $user->id;
+            $name = self::userPeerName($user);
+            if (isset($seenNames[$name])) {
+                continue;
+            }
+            $seenNames[$name] = true;
+            $rawTunnelIp = self::userTunnelIp($ipServer, $uid);
+            // Strictly resolve collisions inside this node's /24 (.2..254), never wrapping oct3.
+            while (isset($seenIps[$rawTunnelIp]) && $nextOct4 <= 254) {
+                if ($nextOct4 === $serverHost) {
+                    $nextOct4++;
+                    continue;
+                }
+                $cand = "{$ipA}.{$ipB}.{$ipC}.{$nextOct4}/32";
+                $nextOct4++;
+                if (!isset($seenIps[$cand])) {
+                    $rawTunnelIp = $cand;
+                    break;
+                }
+            }
+            $seenIps[$rawTunnelIp] = true;
+            $assigned[$uid] = $rawTunnelIp;
+        }
+        return $assigned;
+    }
+
+    /**
+     * Resolve the exact deterministic tunnel IP map for a server+node matching renderPeersToml().
+     *
+     * @return array{users: array<int, string>, tun_addr: string, mask: string}
+     */
+    public static function resolveNodePeerIpMap(object $server, ?object $node = null, ?int $now = null, ?string $tunAddrOverride = null): array
+    {
+        $now ??= time();
+        $tunAddr = ($tunAddrOverride !== null && trim($tunAddrOverride) !== '')
+            ? trim($tunAddrOverride)
+            : ($node !== null ? self::nodeTunAddr($server, $node) : (trim((string) ($server->tun_addr ?? '')) ?: '10.9.0.1/24'));
+        $mask = explode('/', $tunAddr, 2)[1] ?? '24';
+
+        $manualPeers = DB::table('v2_onenew_yamabiko_peers')
+            ->where('server_id', (int) $server->id)
+            ->orderBy('id')
+            ->get()
+            ->filter(fn ($p) => self::isPeerActive($p, $now))
+            ->values();
+
+        $groupIds = [];
+        if ($node !== null) {
+            foreach (self::parseGroupIds($node->group_ids ?? null) as $gid) {
+                $groupIds[$gid] = true;
+            }
+            $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('alias_of', (int) $node->id)
+                ->where('enabled', true)
+                ->get(['group_ids']);
+            foreach ($aliasRows as $ar) {
+                foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
+            }
+        } else {
+            $nodeRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('server_id', (int) $server->id)
+                ->where('channel', 'yamabiko')
+                ->where('enabled', true)
+                ->get(['group_ids']);
+            foreach ($nodeRows as $nr) {
+                foreach (self::parseGroupIds($nr->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
+            }
+        }
+
+        $activeUsers = empty($groupIds)
+            ? collect()
+            : DB::table('v2_user')
+                ->whereIn('group_id', array_keys($groupIds))
+                ->orderBy('id')
+                ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable'])
+                ->filter(fn ($u) => self::isV2UserActive($u, $now))
+                ->values();
+
+        return [
+            'users' => self::allocatePeerTunnelIps($tunAddr, $manualPeers, $activeUsers),
+            'tun_addr' => $tunAddr,
+            'mask' => $mask,
+        ];
+    }
+
+    /**
      * @return array{toml: string, active_count: int}
      */
     public static function renderPeersToml(object $server, ?int $now = null, ?string $tunAddrOverride = null, ?object $node = null): array
     {
         $now ??= time();
-        $ipServer = ($tunAddrOverride !== null && trim($tunAddrOverride) !== '')
-            ? (object) array_merge((array) $server, ['tun_addr' => trim($tunAddrOverride)])
-            : $server;
+        $tunAddr = ($tunAddrOverride !== null && trim($tunAddrOverride) !== '')
+            ? trim($tunAddrOverride)
+            : ($node !== null ? self::nodeTunAddr($server, $node) : (trim((string) ($server->tun_addr ?? '')) ?: '10.9.0.1/24'));
         $peers = DB::table('v2_onenew_yamabiko_peers')
             ->where('server_id', (int) $server->id)
             ->orderBy('id')
-            ->get();
+            ->get()
+            ->filter(fn ($p) => self::isPeerActive($p, $now))
+            ->values();
 
         $blocks = [];
         $activeCount = 0;
         $seenNames = [];
-        $seenIps = [];
 
         foreach ($peers as $peer) {
-            if (!self::isPeerActive($peer, $now)) {
-                continue;
-            }
             $name = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $peer->name) ?: ('peer' . $peer->id);
             $seenNames[$name] = true;
             $activeCount++;
             $password = self::escapeTomlString((string) $peer->password);
             $tunnelIp = self::escapeTomlString((string) $peer->tunnel_ip);
-            if ($tunnelIp !== '') {
-                $seenIps[$tunnelIp] = true;
-            }
             $blocks[] = '';
             $blocks[] = "[{$name}]";
             $blocks[] = "password = \"{$password}\"";
@@ -1802,23 +1970,12 @@ YAML . "\n";
             $users = DB::table('v2_user')
                 ->whereIn('group_id', array_keys($groupIds))
                 ->orderBy('id')
-                ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
-            $tunBase = explode('/', trim((string) ($ipServer->tun_addr ?: '10.9.0.1/24')))[0] ?? '10.9.0.1';
-            $tunSegs = explode('.', $tunBase);
-            $ipA = (count($tunSegs) === 4 && ctype_digit($tunSegs[0])) ? (int) $tunSegs[0] : 10;
-            $ipB = (count($tunSegs) === 4 && ctype_digit($tunSegs[1])) ? (int) $tunSegs[1] : 9;
-            $ipC = (count($tunSegs) === 4 && ctype_digit($tunSegs[2])) ? (int) $tunSegs[2] : 0;
-            $serverHost = (count($tunSegs) === 4 && ctype_digit($tunSegs[3])) ? (int) $tunSegs[3] : 1;
-            if ($serverHost > 0) {
-                $seenIps["{$ipA}.{$ipB}.{$ipC}.{$serverHost}/32"] = true;
-            }
-            $nextOct3 = $ipC;
-            $nextOct4 = 2;
+                ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable'])
+                ->filter(fn ($u) => self::isV2UserActive($u, $now))
+                ->values();
+            $ipMap = self::allocatePeerTunnelIps($tunAddr, $peers, $users);
 
             foreach ($users as $user) {
-                if (!self::isV2UserActive($user, $now)) {
-                    continue;
-                }
                 $name = self::userPeerName($user);
                 if (isset($seenNames[$name])) {
                     continue;
@@ -1826,17 +1983,7 @@ YAML . "\n";
                 $seenNames[$name] = true;
                 $activeCount++;
                 $password = self::escapeTomlString(self::userPeerPassword($server, $user));
-                $rawTunnelIp = self::userTunnelIp($ipServer, (int) $user->id);
-                // Ensure unique tunnel_ip per peer: modulo assignment collides when user_id wraps past 150.
-                while (isset($seenIps[$rawTunnelIp])) {
-                    if ($nextOct4 > 254) {
-                        $nextOct4 = 2;
-                        $nextOct3 = ($nextOct3 + 1) % 255;
-                    }
-                    $rawTunnelIp = "{$ipA}.{$ipB}.{$nextOct3}.{$nextOct4}/32";
-                    $nextOct4++;
-                }
-                $seenIps[$rawTunnelIp] = true;
+                $rawTunnelIp = $ipMap[(int) $user->id] ?? self::userTunnelIp((object) ['tun_addr' => $tunAddr], (int) $user->id);
                 $tunnelIp = self::escapeTomlString($rawTunnelIp);
                 $blocks[] = '';
                 $blocks[] = "[{$name}]";
@@ -2017,7 +2164,7 @@ YAML . "\n";
             $outbound['type'] = (string) $variant['protocol'];
         }
         $outbound['tag'] = 'landing';
-        $prefVal = strtolower(trim((string) ($node->ip_prefer ?? '')));
+        $prefVal = strtolower(trim((string) ($server->ip_prefer ?? '')));
         if ($prefVal === 'v4') {
             $outbound['domain_strategy'] = 'prefer_ipv4';
         } elseif ($prefVal === 'v6') {
@@ -2043,7 +2190,8 @@ YAML . "\n";
             'route' => [
                 'rules' => [
                     ['inbound' => ['ymbk-redirect'], 'action' => 'sniff'],
-                    ['ip_is_private' => true, 'outbound' => 'direct'],
+                    ['ip_is_private' => true, 'action' => 'reject'],
+                    ['ip_cidr' => ['100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'], 'action' => 'reject'],
                 ],
                 'final' => 'landing',
             ],
@@ -2052,7 +2200,7 @@ YAML . "\n";
 
     public static function renderServerUninstallCommand(): string
     {
-        return 'for u in $(ls -1 /etc/systemd/system/ 2>/dev/null | grep -E "^(tsubasa|ymbk|yamabiko|kcp-over-tcp).*\\.(service|timer)$" || true); do systemctl disable --now "$u" 2>/dev/null || true; rm -f "/etc/systemd/system/$u"; done; for t in $(nft list tables 2>/dev/null | awk "{print \$2\":\"\$3}" | grep -E ":(tsubasa|kcp_landing)" || true); do nft delete table "${t%%:*}" "${t#*:}" 2>/dev/null || true; done; (crontab -l 2>/dev/null | grep -vE "tsubasa|ymbk-meter|ymbk-server|yamabiko-node|kcp-over-tcp" || true) | crontab - 2>/dev/null || true; rm -f /usr/local/bin/tsubasa-tun /usr/local/bin/tsubasa-sync.sh /usr/local/bin/tsubasa-node-* /usr/local/bin/ymbk-* /usr/local/bin/yamabiko-* /usr/local/bin/sing-box-ymbk /usr/local/bin/kcp-over-tcp; rm -rf /etc/tsubasa /etc/ymbk-meter /etc/kcp-over-tcp /var/lib/ymbk-* /var/lib/tsubasa*; systemctl daemon-reload 2>/dev/null || true; echo "tsubasa, ymbk-meter, landing, and kcp-over-tcp uninstalled."';
+        return 'for u in $(ls -1 /etc/systemd/system/ 2>/dev/null | grep -E "^(tsubasa|ymbk|yamabiko|kcp-over-tcp).*\\.(service|timer)$" || true); do systemctl disable --now "$u" 2>/dev/null || true; rm -f "/etc/systemd/system/$u"; done; for t in $(nft list tables 2>/dev/null | awk "{print \$2\":\"\$3}" | grep -E ":(tsubasa|kcp_landing)" || true); do nft delete table "${t%%:*}" "${t#*:}" 2>/dev/null || true; done; (crontab -l 2>/dev/null | grep -vE "tsubasa|ymbk-meter|ymbk-server|yamabiko-node|kcp-over-tcp" || true) | crontab - 2>/dev/null || true; rm -f /usr/local/bin/tsubasa-tun /usr/local/bin/tsubasa-sync.sh /usr/local/bin/tsubasa-node-* /usr/local/bin/tsubasa-guard-* /usr/local/bin/ymbk-* /usr/local/bin/yamabiko-* /usr/local/bin/sing-box-ymbk /usr/local/bin/kcp-over-tcp; rm -rf /etc/tsubasa /etc/ymbk-meter /etc/kcp-over-tcp /var/lib/ymbk-* /var/lib/tsubasa*; systemctl daemon-reload 2>/dev/null || true; echo "tsubasa, ymbk-meter, landing, and kcp-over-tcp uninstalled."';
     }
 
     public static function renderClientUninstallCommand(object $peer): string
@@ -2192,7 +2340,8 @@ if [ ! -x /usr/local/bin/tsubasa-tun ]; then
     echo "tsubasa-tun binary not found in archive" >&2
     exit 1
   fi
-  install -m 755 "\$BIN" /usr/local/bin/tsubasa-tun
+  install -m 755 "\$BIN" /usr/local/bin/tsubasa-tun.new
+  mv -f /usr/local/bin/tsubasa-tun.new /usr/local/bin/tsubasa-tun
 else
   echo "[1/4] tsubasa-tun already installed, skipping download."
 fi
@@ -2480,8 +2629,10 @@ PS;
             ];
         }
         $nftTable = "tsubasa_landing_node_{$nid}";
+        $guardTable = "tsubasa_guard_node_{$nid}";
+        $faketcpSynTable = "tsubasa_faketcp_syn_node_{$nid}";
         return [
-            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service tsubasa-node-{$nid}-peers-sync.timer tsubasa-node-{$nid}-peers-sync.service tsubasa-node-{$nid}-traffic-report.timer tsubasa-node-{$nid}-traffic-report.service ymbk-meter-node-{$nid}.service ymbk-meter-node-{$nid}-sync.timer ymbk-meter-node-{$nid}-sync.service 2>/dev/null || true; rc-service tsubasa-node-{$nid} stop 2>/dev/null || true; rc-service tsubasa-landing-node-{$nid} stop 2>/dev/null || true; rc-service ymbk-meter-node-{$nid} stop 2>/dev/null || true; rc-update del tsubasa-node-{$nid} default 2>/dev/null || true; rc-update del tsubasa-landing-node-{$nid} default 2>/dev/null || true; rc-update del ymbk-meter-node-{$nid} default 2>/dev/null || true; (crontab -l 2>/dev/null | grep -vE '({$syncUnit}\\.sh|tsubasa-node-{$nid}-peers-sync\\.sh|tsubasa-node-{$nid}-traffic-report\\.sh|ymbk-meter-node-{$nid}-sync\\.sh)' || true) | crontab - 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.timer /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.service /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.timer /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.service /etc/systemd/system/ymbk-meter-node-{$nid}.service /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service /etc/init.d/tsubasa-node-{$nid} /etc/init.d/tsubasa-landing-node-{$nid} /etc/init.d/ymbk-meter-node-{$nid} /usr/local/bin/{$syncUnit}.sh /usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh /usr/local/bin/tsubasa-node-{$nid}-traffic-report.sh /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256 /etc/tsubasa/node-{$nid}.curl /etc/tsubasa/peers-node-{$nid}.toml /etc/tsubasa/traffic-node-{$nid}.curl /etc/tsubasa/traffic-state-node-{$nid}.json /etc/ymbk-meter/node-{$nid}-users.json /etc/ymbk-meter/node-{$nid}.curl /etc/ymbk-meter/node-{$nid}.report /etc/ymbk-meter/nodes.d/node-{$nid}.json; [ -x /usr/local/bin/ymbk-meter-rebuild-config.sh ] && /usr/local/bin/ymbk-meter-rebuild-config.sh || true; command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true; echo \"tsubasa-node-{$nid} uninstalled.\"",
+            'vps' => "systemctl disable --now tsubasa-node-{$nid}.service {$landingUnit} {$syncUnit}.timer {$syncUnit}.service tsubasa-node-{$nid}-peers-sync.timer tsubasa-node-{$nid}-peers-sync.service tsubasa-node-{$nid}-traffic-report.timer tsubasa-node-{$nid}-traffic-report.service ymbk-meter-node-{$nid}.service ymbk-meter-node-{$nid}-sync.timer ymbk-meter-node-{$nid}-sync.service 2>/dev/null || true; rc-service tsubasa-node-{$nid} stop 2>/dev/null || true; rc-service tsubasa-landing-node-{$nid} stop 2>/dev/null || true; rc-service ymbk-meter-node-{$nid} stop 2>/dev/null || true; rc-update del tsubasa-node-{$nid} default 2>/dev/null || true; rc-update del tsubasa-landing-node-{$nid} default 2>/dev/null || true; rc-update del ymbk-meter-node-{$nid} default 2>/dev/null || true; (crontab -l 2>/dev/null | grep -vE '({$syncUnit}\\.sh|tsubasa-node-{$nid}-peers-sync\\.sh|tsubasa-node-{$nid}-traffic-report\\.sh|ymbk-meter-node-{$nid}-sync\\.sh)' || true) | crontab - 2>/dev/null || true; nft delete table inet {$nftTable} 2>/dev/null || true; nft delete table inet {$guardTable} 2>/dev/null || true; nft delete table inet {$faketcpSynTable} 2>/dev/null || true; rm -f /etc/systemd/system/tsubasa-node-{$nid}.service /etc/systemd/system/{$landingUnit} /etc/systemd/system/{$syncUnit}.timer /etc/systemd/system/{$syncUnit}.service /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.timer /etc/systemd/system/tsubasa-node-{$nid}-peers-sync.service /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.timer /etc/systemd/system/tsubasa-node-{$nid}-traffic-report.service /etc/systemd/system/ymbk-meter-node-{$nid}.service /etc/systemd/system/ymbk-meter-node-{$nid}-sync.timer /etc/systemd/system/ymbk-meter-node-{$nid}-sync.service /etc/init.d/tsubasa-node-{$nid} /etc/init.d/tsubasa-landing-node-{$nid} /etc/init.d/ymbk-meter-node-{$nid} /usr/local/bin/{$syncUnit}.sh /usr/local/bin/tsubasa-node-{$nid}-peers-sync.sh /usr/local/bin/tsubasa-node-{$nid}-traffic-report.sh /usr/local/bin/tsubasa-guard-node-{$nid}.sh /usr/local/bin/ymbk-meter-node-{$nid}-sync.sh /etc/tsubasa/landing-node-{$nid}.json /etc/tsubasa/node-{$nid}.sha256 /etc/tsubasa/node-{$nid}.curl /etc/tsubasa/peers-node-{$nid}.toml /etc/tsubasa/traffic-node-{$nid}.curl /etc/tsubasa/traffic-state-node-{$nid}.json /etc/ymbk-meter/node-{$nid}-users.json /etc/ymbk-meter/node-{$nid}.curl /etc/ymbk-meter/node-{$nid}.report /etc/ymbk-meter/nodes.d/node-{$nid}.json; [ -x /usr/local/bin/ymbk-meter-rebuild-config.sh ] && /usr/local/bin/ymbk-meter-rebuild-config.sh || true; command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true; echo \"tsubasa-node-{$nid} uninstalled.\"",
             'windows' => "Unregister-ScheduledTask -TaskName 'YamabikoAutoStart_node{$nid}' -Confirm:\$false -ErrorAction SilentlyContinue; Get-Process yamabiko -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like \"*\\Yamabiko\\node-{$nid}*\" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force \"\$env:LOCALAPPDATA\\Yamabiko\\node-{$nid}\" -ErrorAction SilentlyContinue; Write-Host \"Yamabiko node-{$nid} uninstalled.\"",
         ];
     }
@@ -2563,6 +2714,10 @@ PS;
         if ($raw === '') {
             $raw = self::DEFAULT_LOOK_SITE;
         }
+        if (str_contains($raw, '@')) {
+            [, $raw] = explode('@', $raw, 2);
+            $raw = trim($raw);
+        }
         if (str_starts_with($raw, '[')) {
             $end = strpos($raw, ']');
             if ($end !== false) {
@@ -2637,7 +2792,8 @@ PS;
             // cannot turn -tcp-listen into an open SNI proxy through the residential landing.
             $rules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
         }
-        $rules[] = ['ip_is_private' => true, 'outbound' => 'direct'];
+        $rules[] = ['ip_is_private' => true, 'action' => 'reject'];
+        $rules[] = ['ip_cidr' => ['100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'], 'action' => 'reject'];
 
         $hasGlobal = false;
         $finalTag = 'direct';
@@ -2753,7 +2909,8 @@ PS;
             if ($useLookBounce) {
                 $directRules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
             }
-            $directRules[] = ['ip_is_private' => true, 'outbound' => 'direct'];
+            $directRules[] = ['ip_is_private' => true, 'action' => 'reject'];
+            $directRules[] = ['ip_cidr' => ['100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'], 'action' => 'reject'];
             return [
                 'log' => ['level' => 'warn', 'timestamp' => true],
                 'inbounds' => $directInbounds,
@@ -3093,7 +3250,7 @@ HCBLK;
 
         return <<<'EOF_W'
 #!/usr/bin/env bash
-# ymbk-server-sync-v5
+# ymbk-server-sync-v6
 set -euo pipefail
 umask 077
 if command -v flock >/dev/null 2>&1; then
@@ -3169,10 +3326,11 @@ if [ -f "$STATE_FILE" ]; then
       else
         (crontab -l 2>/dev/null | grep -v "tsubasa-node-${ONID}-peers-sync.sh" | grep -v "tsubasa-node-${ONID}-traffic-report.sh" || true) | crontab - 2>/dev/null || true
       fi
-      rm -f "/usr/local/bin/tsubasa-node-${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-${ONID}-traffic-report.sh" "/etc/tsubasa/node-${ONID}.curl" "/etc/tsubasa/traffic-node-${ONID}.curl" "/etc/tsubasa/traffic-state-node-${ONID}.json" "/etc/tsubasa/peers-node-${ONID}.toml" "$DIR/node-${ONID}.sha256" "/etc/kcp-over-tcp/node-${ONID}.yaml" "/etc/tsubasa/landing-node-${ONID}.json" "/etc/ymbk-meter/node-${ONID}-users.json" "/etc/ymbk-meter/node-${ONID}.curl" "/etc/ymbk-meter/node-${ONID}.report" "/etc/ymbk-meter/nodes.d/node-${ONID}.json"
+      rm -f "/usr/local/bin/tsubasa-node-${ONID}-peers-sync.sh" "/usr/local/bin/tsubasa-node-${ONID}-traffic-report.sh" "/usr/local/bin/tsubasa-guard-node-${ONID}.sh" "/etc/tsubasa/node-${ONID}.curl" "/etc/tsubasa/traffic-node-${ONID}.curl" "/etc/tsubasa/traffic-state-node-${ONID}.json" "/etc/tsubasa/peers-node-${ONID}.toml" "$DIR/node-${ONID}.sha256" "/etc/kcp-over-tcp/node-${ONID}.yaml" "/etc/tsubasa/landing-node-${ONID}.json" "/etc/ymbk-meter/node-${ONID}-users.json" "/etc/ymbk-meter/node-${ONID}.curl" "/etc/ymbk-meter/node-${ONID}.report" "/etc/ymbk-meter/nodes.d/node-${ONID}.json"
       [ -x /usr/local/bin/ymbk-meter-rebuild-config.sh ] && /usr/local/bin/ymbk-meter-rebuild-config.sh || true
       nft delete table inet "kcp_landing_node_${ONID}" 2>/dev/null || true
       nft delete table inet "tsubasa_landing_node_${ONID}" 2>/dev/null || true
+      nft delete table inet "tsubasa_guard_node_${ONID}" 2>/dev/null || true
       nft delete table inet "tsubasa_faketcp_syn_node_${ONID}" 2>/dev/null || true
       command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl daemon-reload || true
     fi
@@ -3268,8 +3426,8 @@ fi
 
 echo "[sync] Running initial full sync for server {$sid}..."
 "\$SYNC_BIN"
-if ! [ -x /usr/local/bin/ymbk-meter ] || ! (/usr/local/bin/ymbk-meter -h 2>&1 | grep -q -- "-ws-sync"); then
-  echo "[ws-sync] Downloading ymbk-meter v1.4.0..."
+if ! [ -x /usr/local/bin/ymbk-meter ] || ! (/usr/local/bin/ymbk-meter -version 2>/dev/null | grep -q "1.4.1"); then
+  echo "[ws-sync] Downloading ymbk-meter v1.4.1..."
   M_ARCH=\$(uname -m)
   case "\$M_ARCH" in
     x86_64|amd64) M_URL="{$amd64Url}"; M_EXPECTED_SHA="{$amd64Sha}" ;;
@@ -3342,7 +3500,7 @@ BASH;
         );
         $wsDaemonBlock = self::renderServerWsDaemonBlock($sid);
         $vpsSyncBlock = <<<SBLK
-if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v5" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
+if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v6" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
   TMP_MSU=\$(mktemp)
   cat > "\$TMP_MSU" <<'EOF_MSU'
 {$masterWorkerBody}
@@ -3350,7 +3508,7 @@ EOF_MSU
   if bash -n "\$TMP_MSU" 2>/dev/null; then
     chmod 0700 "\$TMP_MSU"
     mv -f "\$TMP_MSU" /usr/local/bin/ymbk-server-{$sid}-sync.sh
-    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v5: WS wait-lock)"
+    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v6: guard cleanup + WS wait-lock)"
   else
     rm -f "\$TMP_MSU"
   fi
@@ -3477,9 +3635,17 @@ SBLK;
             $lookFlags = '';
             if ($lookMode === 'quic') {
                 $rawLookSite = trim((string) ($eff->look_site ?? '')) ?: self::DEFAULT_LOOK_SITE;
-                $lookSite = ($landingCfg !== null && !self::isLoopbackLookSite($rawLookSite))
-                    ? ('127.0.0.1:' . self::landingLookBouncePort($nid))
-                    : $rawLookSite;
+                $lookName = trim((string) ($eff->look_name ?? '')) ?: self::DEFAULT_LOOK_NAME;
+                if ($landingCfg !== null && !self::isLoopbackLookSite($rawLookSite)) {
+                    [$bounceHost] = self::parseLookSiteHostPort($rawLookSite);
+                    $bounceSni = $bounceHost !== '' ? $bounceHost : $lookName;
+                    $lookSite = $bounceSni . '@127.0.0.1:' . self::landingLookBouncePort($nid);
+                } elseif (self::isLoopbackLookSite($rawLookSite) && !str_contains($rawLookSite, '@') && $lookName !== '' && !in_array(strtolower($lookName), ['127.0.0.1', '::1', 'localhost'], true)) {
+                    $lookSite = $lookName . '@' . $rawLookSite;
+                } else {
+                    $lookSite = $rawLookSite;
+                }
+                $lookSite = preg_replace('/[^a-zA-Z0-9._:@\[\]-]/', '', $lookSite) ?: self::DEFAULT_LOOK_SITE;
                 $lookFlags = " -look-site \"{$lookSite}\"";
             }
             $streamsFlag = ((bool) ($eff->streams_tcp ?? true)) ? ' -streams' : '';
@@ -3510,7 +3676,42 @@ SBLK;
                 $extraFlags .= ' -tail-repair=false';
             }
             $nftTable = "tsubasa_landing_node_{$nid}";
+            $guardTable = "tsubasa_guard_node_{$nid}";
+            $guardScript = "/usr/local/bin/tsubasa-guard-node-{$nid}.sh";
             $faketcpSynTable = "tsubasa_faketcp_syn_node_{$nid}";
+            $guardLandingAccept = $landingCfg !== null
+                ? "    iifname \"{$tunName}\" tcp dport {$redirPort} accept\n"
+                : '';
+            $guardScriptWriteBlock = <<<GBLK
+cat > {$guardScript} <<'EOF_GUARD_SH'
+#!/usr/bin/env bash
+set -euo pipefail
+command -v nft >/dev/null 2>&1 || exit 0
+nft delete table inet {$guardTable} 2>/dev/null || true
+if nft -f - <<'EOF_GUARD'
+table inet {$guardTable} {
+  chain input {
+    type filter hook input priority -5; policy accept;
+    iifname "{$tunName}" ct state established,related accept
+{$guardLandingAccept}    iifname "{$tunName}" drop
+  }
+  chain forward {
+    type filter hook forward priority -5; policy accept;
+    iifname "{$tunName}" oifname "tsub*" drop
+    iifname "{$tunName}" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } drop
+    iifname "{$tunName}" ip6 daddr { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 } drop
+  }
+}
+EOF_GUARD
+then
+  echo "[guard] Applied TUN isolation guard ({$guardTable}) for {$tunName}."
+else
+  echo "[guard] WARN: failed to apply nftables TUN isolation guard ({$guardTable})." >&2
+fi
+EOF_GUARD_SH
+chmod 0700 {$guardScript}
+GBLK;
+            $guardBlock = "{$guardScript} || true";
             $faketcpPortExpr = ($udpStart === $udpEnd) ? (string) $udpStart : "{$udpStart}-{$udpEnd}";
             $isFakeTcp = in_array($ymbkTr, ['faketcp', 'faketcp-auto', 'auto'], true);
             $wantV4Only = ($landingCfg === null)
@@ -3612,8 +3813,8 @@ if ! command -v nft >/dev/null 2>&1; then
     yum install -y -q nftables
   fi
 fi
-NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; if [ -d "/sys/fs/cgroup/openrc.{$rcNodeUnit}" ]; then nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" meta l4proto tcp redirect to :{$redirPort}; fi; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
-NFT_APPLY_SYS='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip daddr { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
+NFT_APPLY='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; if [ -d "/sys/fs/cgroup/openrc.{$rcNodeUnit}" ]; then nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 1 "openrc.{$rcNodeUnit}" meta l4proto tcp redirect to :{$redirPort}; fi; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
+NFT_APPLY_SYS='nft delete table inet {$nftTable} 2>/dev/null || true; nft add table inet {$nftTable}; nft add chain inet {$nftTable} prerouting "{ type nat hook prerouting priority dstnat; policy accept; }"; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} prerouting iifname "{$tunName}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} output "{ type nat hook output priority -100; policy accept; }"; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" ip6 daddr { ::1/128, fc00::/7, fe80::/10 } return; nft add rule inet {$nftTable} output socket cgroupv2 level 2 "system.slice/{$nodeUnit}" meta l4proto tcp redirect to :{$redirPort}; nft add chain inet {$nftTable} input "{ type filter hook input priority 0; policy accept; }"; nft add rule inet {$nftTable} input iifname != { "lo", "{$tunName}" } tcp dport {$redirPort} drop'
 if [ "\$INIT_SYS" = "systemd" ]; then
   TMP_SB_UNIT=\$(mktemp)
   cat > "\$TMP_SB_UNIT" <<EOF_U
@@ -3773,7 +3974,8 @@ if [ ! -x /usr/local/bin/tsubasa-tun ] || [ "\$CUR_TS_VER" != "{$tsVer}" ]; then
   tar -xzf "\$TMP_TS/ts.tar.gz" -C "\$TMP_TS"
   BIN_TS=\$(find "\$TMP_TS" -type f -name 'tsubasa-tun' | head -n1 || true)
   [ -n "\$BIN_TS" ] || { echo "ERROR: tsubasa-tun binary not found" >&2; rm -rf "\$TMP_TS"; exit 1; }
-  install -m 0755 "\$BIN_TS" /usr/local/bin/tsubasa-tun
+  install -m 0755 "\$BIN_TS" /usr/local/bin/tsubasa-tun.new
+  mv -f /usr/local/bin/tsubasa-tun.new /usr/local/bin/tsubasa-tun
   mkdir -p /etc/tsubasa
   echo "{$tsVer}" > /etc/tsubasa/.version
   rm -rf "\$TMP_TS"
@@ -3802,6 +4004,7 @@ if ! /usr/local/bin/tsubasa-tun -check -mode server -listen "\${BIND_LISTEN}" -t
   echo "ERROR: tsubasa-tun -check failed for node {$nid}; aborting without interrupting running service." >&2
   exit 1
 fi
+{$guardScriptWriteBlock}
 if [ "\$INIT_SYS" = "systemd" ]; then
   TMP_UNIT=\$(mktemp)
   cat > "\$TMP_UNIT" <<'EOF_N'
@@ -3816,6 +4019,10 @@ ExecStart=/usr/local/bin/tsubasa-tun {$nodeArgs}
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
 RestartSec=3
+LimitNOFILE=131072
+TimeoutStartSec=180
+ExecStartPost=-{$guardScript}
+ExecStopPost=-/bin/sh -c 'nft delete table inet {$guardTable} 2>/dev/null || true'
 
 [Install]
 WantedBy=multi-user.target
@@ -3877,6 +4084,8 @@ pidfile="/run/\${RC_SVCNAME}.pid"
 output_log="/var/log/{$rcNodeUnit}.log"
 error_log="/var/log/{$rcNodeUnit}.log"
 depend() { need net; after firewall; }
+start_post() { {$guardScript} || true; }
+stop_post() { nft delete table inet {$guardTable} 2>/dev/null || true; }
 EOF_RC_N
   sed -i "s|-listen \"{$listenSpec}\"|-listen \"\${BIND_LISTEN}\"|" "\$TMP_RC"
   sed -i "/^depend()/i export GOMEMLIMIT=\"\${TS_GOMEM}\"" "\$TMP_RC"
@@ -3925,6 +4134,7 @@ EOF_RC_N
   fi
 fi
 {$faketcpSynBlock}
+{$guardBlock}
 cat > {$peersSyncBin} <<'EOF_PS'
 #!/usr/bin/env bash
 set -euo pipefail

@@ -1,0 +1,167 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Onenew\Yamabiko\YamabikoService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+final class YamabikoSecurityTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_peer_ip_allocation_resolves_mod150_collisions_inside_slash24(): void
+    {
+        $pairs = [
+            [244, 394],
+            [98, 398],
+            [329, 179],
+            [374, 74],
+            [97, 397],
+            [235, 385],
+            [59, 359],
+            [304, 4],
+            [243, 393],
+        ];
+        $users = [];
+        foreach ($pairs as [$a, $b]) {
+            $users[] = (object) ['id' => $a];
+            $users[] = (object) ['id' => $b];
+        }
+        $manualPeers = [
+            (object) ['id' => 1, 'name' => 'manual1', 'tunnel_ip' => '10.9.0.2/32'],
+        ];
+
+        $map = YamabikoService::allocatePeerTunnelIps('10.9.0.1/24', $manualPeers, $users);
+
+        self::assertCount(count($users), $map);
+        $seen = ['10.9.0.1/32' => true, '10.9.0.2/32' => true];
+        foreach ($map as $uid => $ip) {
+            self::assertMatchesRegularExpression('/^10\.9\.0\.(\d+)\/32$/', $ip, "User {$uid} escaped /24: {$ip}");
+            preg_match('/^10\.9\.0\.(\d+)\/32$/', $ip, $m);
+            $oct4 = (int) $m[1];
+            self::assertGreaterThanOrEqual(2, $oct4);
+            self::assertLessThanOrEqual(254, $oct4);
+            self::assertArrayNotHasKey($ip, $seen, "Duplicate tunnel IP {$ip} for user {$uid}");
+            $seen[$ip] = true;
+        }
+    }
+
+    public function test_look_site_helpers_support_sni_at_ip_port_format(): void
+    {
+        self::assertTrue(YamabikoService::isLoopbackLookSite('127.0.0.1:8443'));
+        self::assertTrue(YamabikoService::isLoopbackLookSite('www.dell.com@127.0.0.1:8443'));
+        self::assertFalse(YamabikoService::isLoopbackLookSite('www.dell.com@198.51.100.10:443'));
+
+        // Literal Cloudflare IP must be rejected both plain and in sni@ip:port form.
+        self::assertNotNull(YamabikoService::checkSharedCdnLookSite('104.16.179.112:443'));
+        self::assertNotNull(YamabikoService::checkSharedCdnLookSite('example.test@104.16.179.112:443'));
+        self::assertNull(YamabikoService::checkSharedCdnLookSite('127.0.0.1:8443'));
+    }
+
+    public function test_node_tun_addr_avoids_nid_multiple_of_200_collision(): void
+    {
+        $srv = (object) ['id' => 999999, 'tun_addr' => '10.9.0.1/24'];
+        $node200 = (object) ['id' => 200, 'server_id' => 999999, 'channel' => 'yamabiko', 'enabled' => true];
+        $node400 = (object) ['id' => 400, 'server_id' => 999999, 'channel' => 'yamabiko', 'enabled' => true];
+
+        self::assertSame('10.210.0.1/24', YamabikoService::nodeTunAddr($srv, $node200));
+        self::assertSame('10.210.0.1/24', YamabikoService::nodeTunAddr($srv, $node400));
+    }
+
+    public function test_node_landing_config_rejects_private_and_keeps_look_bounce_direct(): void
+    {
+        $node = (object) [
+            'id' => 12,
+            'channel' => 'yamabiko',
+            'landing_enabled' => false,
+            'landing_id' => null,
+            'landing_rules' => [],
+            'ip_prefer' => 'v4',
+        ];
+        $health = [];
+        $cfg = YamabikoService::buildNodeLandingSingboxConfig($node, 12362, 22362, $health, 'secret', 'www.dell.com:443', true);
+        self::assertIsArray($cfg);
+
+        $rules = $cfg['route']['rules'] ?? [];
+        $sniffRule = $rules[0] ?? [];
+        self::assertSame('sniff', $sniffRule['action'] ?? null);
+        self::assertNotContains('ymbk-look-bounce', $sniffRule['inbound'] ?? []);
+
+        $bounceIdx = null;
+        $privateIdx = null;
+        $cidrIdx = null;
+        foreach ($rules as $i => $rule) {
+            if (($rule['inbound'] ?? null) === ['ymbk-look-bounce'] && ($rule['outbound'] ?? null) === 'direct') {
+                $bounceIdx = $i;
+            }
+            if (($rule['ip_is_private'] ?? false) === true && ($rule['action'] ?? null) === 'reject') {
+                $privateIdx = $i;
+            }
+            if (is_array($rule['ip_cidr'] ?? null) && ($rule['action'] ?? null) === 'reject') {
+                $cidrIdx = $i;
+                self::assertContains('100.64.0.0/10', $rule['ip_cidr']);
+                self::assertContains('169.254.0.0/16', $rule['ip_cidr']);
+            }
+        }
+        self::assertNotNull($bounceIdx);
+        self::assertNotNull($privateIdx);
+        self::assertNotNull($cidrIdx);
+        self::assertLessThan($privateIdx, $bounceIdx);
+    }
+
+    public function test_render_node_server_install_script_contains_hardening_guards(): void
+    {
+        $sid = DB::table('v2_onenew_yamabiko_servers')->insertGetId([
+            'name' => 'sec-srv',
+            'host' => '198.51.100.20',
+            'sync_token' => 'tok_sec_test_1234567890',
+            'udp_port_start' => 15300,
+            'udp_port_end' => 15310,
+            'tun_addr' => '10.9.0.1/24',
+            'look_mode' => 'quic',
+            'look_site' => '127.0.0.1:8443',
+            'look_name' => 'blog.example.test',
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $nid = DB::table('v2_onenew_yamabiko_nodes')->insertGetId([
+            'name' => 'sec-node',
+            'channel' => 'yamabiko',
+            'server_id' => $sid,
+            'group_ids' => json_encode([1]),
+            'host' => '127.0.0.1',
+            'port' => 1083,
+            'udp_port_start' => 15300,
+            'udp_port_end' => 15310,
+            'look_mode' => 'quic',
+            'look_site' => '127.0.0.1:8443',
+            'look_name' => 'blog.example.test',
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $sid)->first();
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $nid)->first();
+        $script = YamabikoService::renderNodeServerInstallScript($server, $node, 'https://panel.example.test');
+
+        self::assertStringContainsString("tsubasa_guard_node_{$nid}", $script);
+        self::assertStringContainsString("ExecStartPost=-/usr/local/bin/tsubasa-guard-node-{$nid}.sh", $script);
+        self::assertStringContainsString('oifname "tsub*" drop', $script);
+        self::assertStringContainsString('100.64.0.0/10', $script);
+        self::assertStringContainsString('169.254.0.0/16', $script);
+        self::assertStringContainsString('LimitNOFILE=131072', $script);
+        self::assertStringContainsString('TimeoutStartSec=180', $script);
+        self::assertStringContainsString('/usr/local/bin/tsubasa-tun.new', $script);
+        self::assertStringContainsString('-look-site "blog.example.test@127.0.0.1:8443"', $script);
+        self::assertStringContainsString('v313.70-p250', $script);
+        self::assertStringContainsString('ymbk-meter-v1.4.1', $script);
+
+        $uninstall = YamabikoService::renderNodeUninstallCommands($node);
+        self::assertStringContainsString("tsubasa_guard_node_{$nid}", $uninstall['vps']);
+        self::assertStringContainsString("tsubasa_faketcp_syn_node_{$nid}", $uninstall['vps']);
+    }
+}

@@ -988,6 +988,7 @@ class YamabikoAdminController extends Controller
             : DB::table('v2_onenew_yamabiko_servers')->whereIn('id', $serverIds)->get()->keyBy('id')->all();
 
         $nodeItems = [];
+        $ipMapCache = [];
         foreach ($nodes as $n) {
             $srv = $serverMap[(int) $n->server_id] ?? null;
             if (!$srv) {
@@ -995,7 +996,23 @@ class YamabikoAdminController extends Controller
             }
             $isKcp = (string) $n->channel === 'kcp';
             $effSrv = $isKcp ? $srv : YamabikoService::effectiveNodeServer($srv, $n);
-            $peer = $isKcp ? null : YamabikoService::buildBoundPeerObject($effSrv, $user, $n);
+            $peer = null;
+            $clientIp = null;
+            if (!$isKcp) {
+                $isAlias = !empty($n->alias_of);
+                $primaryTarget = $isAlias
+                    ? DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $n->alias_of)->first()
+                    : $n;
+                $mapKey = $primaryTarget !== null ? ('n' . (int) $primaryTarget->id) : ('s' . (int) $srv->id);
+                if (!isset($ipMapCache[$mapKey])) {
+                    $ipMapCache[$mapKey] = YamabikoService::resolveNodePeerIpMap($srv, $primaryTarget);
+                }
+                $ipInfo = $ipMapCache[$mapKey];
+                $assigned = $ipInfo['users'][(int) $user->id]
+                    ?? YamabikoService::userTunnelIp((object) array_merge((array) $effSrv, ['tun_addr' => $ipInfo['tun_addr']]), (int) $user->id);
+                $clientIp = explode('/', $assigned, 2)[0] . '/' . $ipInfo['mask'];
+                $peer = YamabikoService::buildBoundPeerObject($effSrv, $user, $n, $clientIp);
+            }
             $nodeItems[] = [
                 'id' => (int) $n->id,
                 'name' => (string) $n->name,
@@ -1005,7 +1022,7 @@ class YamabikoAdminController extends Controller
                 'port' => (int) $n->port,
                 'socks_link' => YamabikoService::nodeSocksLink($n),
                 'clash_yaml' => YamabikoService::nodeClashSnippet($n),
-                'tsubasa_link' => $isKcp ? '' : (YamabikoService::renderTsubasaUri($effSrv, $peer, (string) $n->name, false) ?? ''),
+                'tsubasa_link' => $isKcp ? '' : (YamabikoService::renderTsubasaUri($effSrv, $peer, (string) $n->name, false, $clientIp) ?? ''),
                 'install_command' => $isKcp
                     ? YamabikoService::renderNodeClientInstallCommand($srv, $n, $panelUrl)
                     : YamabikoService::renderBoundUserInstallCommand($srv, $user, $panelUrl),

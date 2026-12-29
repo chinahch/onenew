@@ -160,12 +160,15 @@ function downloadText(filename, content) {
   URL.revokeObjectURL(url);
 }
 
-const DEFAULT_LOOK_NAME = 'www.bing.com';
+const DEFAULT_LOOK_NAME = 'www.dell.com';
 const DEFAULT_LOOK_SITE = `${DEFAULT_LOOK_NAME}:443`;
 const LOOK_SITE_PRESETS = [
+  'www.dell.com',
+  'www.maersk.com',
+  'www.swarovski.com',
+  'www.trivago.com',
   'www.bing.com',
   'www.intel.com',
-  'www.dell.com',
 ];
 
 const emptyServer = () => ({
@@ -869,7 +872,7 @@ export function YamabikoPage({ react: React, get, post }) {
                         const age = Math.floor(Date.now() / 1000) - Number(n.landing_health?.updated_at || 0);
                         if (age > 180) return h('span', { className: 'onenew-ymbk-badge muted', style: { marginLeft: '4px' } }, '探测离线');
                         if (g.active === 'backup') return h('span', { className: 'onenew-ymbk-badge warn', style: { marginLeft: '4px' } }, '备用');
-                        if (g.active === 'direct') return h('span', { className: 'onenew-ymbk-badge warn', style: { marginLeft: '4px' } }, '兜底直连');
+                        if (g.active === 'direct') return h('span', { className: 'onenew-ymbk-badge warn', style: { marginLeft: '4px' }, title: g.fail_streak ? `主落地连续失败 ${g.fail_streak} 次，当前兜底直连` : '主落地故障，当前兜底直连' }, `兜底直连${g.fail_streak ? ` · ${g.fail_streak}` : ''}`);
                         if (g.primary_ok) return h('span', { className: 'onenew-ymbk-badge ok', style: { marginLeft: '4px' } }, g.primary_ms ? `${g.primary_ms}ms` : '主正常');
                         return h('span', { className: 'onenew-ymbk-badge err', style: { marginLeft: '4px' } }, `主故障${g.fail_streak ? ` ${g.fail_streak}/2` : ''}`);
                       })()),
