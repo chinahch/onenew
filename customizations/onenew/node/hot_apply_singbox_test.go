@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -202,5 +203,160 @@ func TestOnenewExitChangeClosesTrackedUDP(t *testing.T) {
 	}
 	if _, err := conn.WriteTo([]byte("stale exit"), conn.LocalAddr()); err == nil {
 		t.Fatal("UDP socket survived exit policy change")
+	}
+}
+
+func hotExitCounted(t *testing.T, marker byte) (int, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, e := l.Accept()
+			if e != nil {
+				return
+			}
+			hits.Add(1)
+			go func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(15 * time.Second))
+				r := bufio.NewReader(c)
+				if _, e := http.ReadRequest(r); e != nil {
+					return
+				}
+				fmt.Fprint(c, "HTTP/1.1 200 OK\r\n\r\n")
+				c.Write([]byte{marker})
+				io.Copy(c, r)
+			}()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port, &hits
+}
+
+func TestOnenewHotApplyGlobalLandingAddSwitchRemove(t *testing.T) {
+	a, hitsA := hotExitCounted(t, 'A')
+	b, hitsB := hotExitCounted(t, 'B')
+	users := []model.UserSpec{{ID: 1, UUID: "00000000-0000-4000-8000-000000000001"}}
+	port := lumaFreePort(t)
+	baseNode := func(customRoutes []map[string]any) *model.NodeSpec {
+		return &model.NodeSpec{
+			Protocol:   "socks",
+			ListenIP:   "127.0.0.1",
+			ServerPort: port,
+			Routes:     []model.RouteRule{{ID: 1, Match: []string{"blocked.example"}, Action: "block"}},
+			CustomOutbounds: []model.OutboundConfig{
+				{Tag: "exitA", Protocol: "http", Settings: map[string]any{"server": "127.0.0.1", "server_port": a}},
+				{Tag: "exitB", Protocol: "http", Settings: map[string]any{"server": "127.0.0.1", "server_port": b}},
+			},
+			CustomRoutes: customRoutes,
+		}
+	}
+
+	s := New(config.KernelConfig{Type: "singbox", LogLevel: "error", ConfigDir: t.TempDir()})
+	if err := s.Start(baseNode(nil), users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	oldBox := s.box
+
+	dial := func(target string, timeout time.Duration) (net.Conn, error) {
+		d, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: users[0].UUID, Password: users[0].UUID}, &net.Dialer{Timeout: timeout})
+		if err != nil {
+			return nil, err
+		}
+		c, err := d.Dial("tcp", target)
+		if err != nil {
+			return nil, err
+		}
+		c.SetDeadline(time.Now().Add(timeout))
+		return c, nil
+	}
+	readMarker := func(c net.Conn, want byte) {
+		t.Helper()
+		raw := make([]byte, 1)
+		if _, err := io.ReadFull(c, raw); err != nil {
+			t.Fatalf("read marker %q: %v", want, err)
+		}
+		if raw[0] != want {
+			t.Fatalf("unexpected exit marker: got %q want %q", raw[0], want)
+		}
+	}
+
+	// Phase 1: add global landing via hot-reload (final stays "direct").
+	if err := s.Reload(baseNode([]map[string]any{{"outbound": "exitA"}}), users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	if s.box != oldBox {
+		t.Fatal("adding global landing restarted sing-box")
+	}
+	connA, err := dial("198.51.100.1:9999", 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial via newly added global landing exitA: %v", err)
+	}
+	defer connA.Close()
+	readMarker(connA, 'A')
+
+	// Panel block rule must still precede the trailing catch-all landing.
+	if blockedConn, err := dial("blocked.example:80", 1500*time.Millisecond); err == nil {
+		raw := make([]byte, 1)
+		if n, rerr := blockedConn.Read(raw); rerr == nil && n > 0 {
+			blockedConn.Close()
+			t.Fatalf("blocked.example bypassed panel block rule and returned %q", raw[0])
+		}
+		blockedConn.Close()
+	}
+
+	// Phase 2: switch global landing from exitA to exitB via hot-reload.
+	if err := s.Reload(baseNode([]map[string]any{{"outbound": "exitB"}}), users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	if s.box != oldBox {
+		t.Fatal("switching global landing restarted sing-box")
+	}
+	raw := make([]byte, 1)
+	if _, err := connA.Read(raw); err == nil {
+		t.Fatal("old global landing connection survived switch to exitB")
+	}
+	connB, err := dial("198.51.100.1:9999", 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial via switched global landing exitB: %v", err)
+	}
+	defer connB.Close()
+	readMarker(connB, 'B')
+
+	// Phase 3: remove global landing via hot-reload, keeping only a domain-scoped rule.
+	bHitsBefore := hitsB.Load()
+	aHitsBefore := hitsA.Load()
+	if err := s.Reload(baseNode([]map[string]any{{"domain_suffix": []string{"only-a.example"}, "outbound": "exitA"}}), users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	if s.box != oldBox {
+		t.Fatal("removing global landing restarted sing-box")
+	}
+	if _, err := connB.Read(raw); err == nil {
+		t.Fatal("old global landing connection survived removal")
+	}
+	connOnlyA, err := dial("only-a.example:80", 3*time.Second)
+	if err != nil {
+		t.Fatalf("domain-scoped landing exitA failed after removing global landing: %v", err)
+	}
+	defer connOnlyA.Close()
+	readMarker(connOnlyA, 'A')
+	if hitsA.Load() <= aHitsBefore {
+		t.Fatal("expected domain-scoped rule to hit exitA")
+	}
+	if fallbackConn, err := dial("198.51.100.1:9999", 400*time.Millisecond); err == nil {
+		if n, rerr := fallbackConn.Read(raw); rerr == nil && n > 0 && raw[0] == 'B' {
+			fallbackConn.Close()
+			t.Fatal("removed global landing exitB still captured default traffic")
+		}
+		fallbackConn.Close()
+	}
+	if hitsB.Load() != bHitsBefore {
+		t.Fatalf("removed global landing exitB received traffic: before=%d after=%d", bHitsBefore, hitsB.Load())
 	}
 }

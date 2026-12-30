@@ -18,24 +18,27 @@ func TestBuildRoutes_GlobalLandingDoesNotShadowBlockOrSSRF(t *testing.T) {
 	}
 
 	route := buildOrderedSingboxRoutes(panelRoutes, nil, custom)
-	if route["final"] != "landing_61" {
-		t.Fatalf("expected final=landing_61, got %v", route["final"])
+	if route["final"] != "direct" {
+		t.Fatalf("expected final=direct for hot-reloadable rules, got %v", route["final"])
 	}
 	rules := route["rules"].([]M)
-	if len(rules) != 4 {
-		t.Fatalf("expected 4 rules (2 ssrf + 1 block + 1 direct), got %d: %v", len(rules), rules)
+	if len(rules) != 5 {
+		t.Fatalf("expected 5 rules (2 ssrf + 1 block + 1 direct + 1 trailing catch-all), got %d: %v", len(rules), rules)
 	}
 	if rules[0]["outbound"] != "block" || rules[1]["outbound"] != "block" {
 		t.Fatalf("expected SSRF block rules first, got %v / %v", rules[0], rules[1])
 	}
 	if rules[2]["outbound"] != "block" {
-		t.Fatalf("expected ping0.cc block rule before direct/final, got %v", rules[2])
+		t.Fatalf("expected ping0.cc block rule before direct/catch-all, got %v", rules[2])
 	}
 	if ds, ok := rules[2]["domain_suffix"].([]string); !ok || len(ds) != 1 || ds[0] != "ping0.cc" {
 		t.Fatalf("unexpected ping0 rule matcher: %v", rules[2])
 	}
 	if rules[3]["outbound"] != "direct" {
 		t.Fatalf("expected direct route after block, got %v", rules[3])
+	}
+	if rules[4]["outbound"] != "landing_61" {
+		t.Fatalf("expected trailing catch-all landing_61, got %v", rules[4])
 	}
 }
 
@@ -49,12 +52,12 @@ func TestBuildRoutes_DomainLandingAndGlobalLandingRespectBlockPrecedence(t *test
 	}
 
 	route := buildOrderedSingboxRoutes(panelRoutes, nil, custom)
-	if route["final"] != "landing_58" {
-		t.Fatalf("expected final=landing_58, got %v", route["final"])
+	if route["final"] != "direct" {
+		t.Fatalf("expected final=direct for hot-reloadable rules, got %v", route["final"])
 	}
 	rules := route["rules"].([]M)
-	if len(rules) != 4 {
-		t.Fatalf("expected 4 rules (block + domain landing + 2 ssrf), got %d: %v", len(rules), rules)
+	if len(rules) != 5 {
+		t.Fatalf("expected 5 rules (block + domain landing + 2 ssrf + 1 trailing catch-all), got %d: %v", len(rules), rules)
 	}
 	if rules[0]["outbound"] != "block" {
 		t.Fatalf("expected panel block before domain landing, got %v", rules[0])
@@ -63,7 +66,10 @@ func TestBuildRoutes_DomainLandingAndGlobalLandingRespectBlockPrecedence(t *test
 		t.Fatalf("expected domain landing second, got %v", rules[1])
 	}
 	if rules[2]["outbound"] != "block" || rules[3]["outbound"] != "block" {
-		t.Fatalf("expected SSRF block rules before final global landing, got %v / %v", rules[2], rules[3])
+		t.Fatalf("expected SSRF block rules before trailing global landing, got %v / %v", rules[2], rules[3])
+	}
+	if rules[4]["outbound"] != "landing_58" {
+		t.Fatalf("expected trailing catch-all landing_58, got %v", rules[4])
 	}
 }
 
@@ -78,7 +84,10 @@ func TestBuildConfig_InjectsSniffWhenRoutesPresent(t *testing.T) {
 	if len(rules) == 0 || rules[0]["action"] != "sniff" {
 		t.Fatalf("expected first rule to be sniff action, got %v", rules)
 	}
-	if cfg["route"].(M)["final"] != "landing_61" {
-		t.Fatalf("expected final=landing_61, got %v", cfg["route"].(M)["final"])
+	if cfg["route"].(M)["final"] != "direct" {
+		t.Fatalf("expected final=direct for hot-reloadable rules, got %v", cfg["route"].(M)["final"])
+	}
+	if rules[len(rules)-1]["outbound"] != "landing_61" {
+		t.Fatalf("expected trailing catch-all landing_61, got %v", rules[len(rules)-1])
 	}
 }

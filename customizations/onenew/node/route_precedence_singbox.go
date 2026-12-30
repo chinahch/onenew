@@ -33,16 +33,11 @@ func isPanelBlockRule(pr model.RouteRule) bool {
 
 func buildOrderedSingboxRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteRule, custom []map[string]any) M {
 	var specificCustom []map[string]any
-	var trailingCatchAll []M
-	catchAllOutbound := ""
+	var catchAllCustom []M
 
 	for _, cr := range custom {
-		if out, ok := isCatchAllSingboxCustomRule(cr); ok {
-			if catchAllOutbound == "" {
-				catchAllOutbound = out
-			} else {
-				trailingCatchAll = append(trailingCatchAll, M(cr))
-			}
+		if _, ok := isCatchAllSingboxCustomRule(cr); ok {
+			catchAllCustom = append(catchAllCustom, M(cr))
 			continue
 		}
 		specificCustom = append(specificCustom, cr)
@@ -90,7 +85,7 @@ func buildOrderedSingboxRoutes(panelRoutes []model.RouteRule, customRules []mode
 		for _, pr := range panelOther {
 			rules = append(rules, compilePanelRouteRule(pr)...)
 		}
-		rules = append(rules, trailingCatchAll...)
+		rules = append(rules, catchAllCustom...)
 	} else {
 		for _, pr := range panelBlock {
 			rules = append(rules, compilePanelRouteRule(pr)...)
@@ -108,16 +103,11 @@ func buildOrderedSingboxRoutes(panelRoutes []model.RouteRule, customRules []mode
 		for _, pr := range panelOther {
 			rules = append(rules, compilePanelRouteRule(pr)...)
 		}
-		rules = append(rules, trailingCatchAll...)
-	}
-
-	finalOut := "direct"
-	if catchAllOutbound != "" {
-		finalOut = catchAllOutbound
+		rules = append(rules, catchAllCustom...)
 	}
 
 	return M{
-		"final": finalOut,
+		"final": "direct",
 		"rules": rules,
 	}
 }
