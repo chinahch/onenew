@@ -5,7 +5,7 @@ on:
       tsubasa_version:
         description: Upstream AFK-in-RL/tsubasa tag
         required: false
-        default: v313.70
+        default: v314.03
         type: string
       max_clients:
         description: MaxClients limit per tsubasa-tun server process
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      TS_VER: ${{ inputs.tsubasa_version || 'v313.70' }}
+      TS_VER: ${{ inputs.tsubasa_version || 'v314.03' }}
       MAX_CLIENTS: ${{ inputs.max_clients || '250' }}
     steps:
       - name: Checkout onenew patches
@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-in-RL/tsubasa
-          ref: ${{ inputs.tsubasa_version || 'v313.70' }}
+          ref: ${{ inputs.tsubasa_version || 'v314.03' }}
           path: tsubasa-src
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -112,5 +112,5 @@ jobs:
             gh release create "$TAG" "${FILES[@]}" \
               --target "${GITHUB_SHA}" \
               --title "tsubasa-tun ${TS_VER} (MaxClients=${MAX_CLIENTS}, security hardened)" \
-              --notes "Built from AFK-in-RL/tsubasa@${TS_VER} with MaxClients=${MAX_CLIENTS} and onenew security hardening patches (customizations/onenew/yamabiko/tsubasa-patches/apply.py): FEC e=1 crash fix + repair seed dedup, SIGHUP room.go nil-pointer fix, -streams SSRF block, TypeProbeReq amplification cap, Reassembler/recvStore/datagram OOM caps, per-user session cap, MaxStreams=512 & sane window caps, Responder.once prune throttle, PortSet.via cap, FakeTCP lookSegment trialGate + SegAcceptor eviction, and -look-site sni@ip:port flight cloning."
+              --notes "Built from AFK-in-RL/tsubasa@${TS_VER} with MaxClients=${MAX_CLIENTS} and onenew security hardening patches (customizations/onenew/yamabiko/tsubasa-patches/apply.py): FEC e=1 crash fix + repair seed dedup, SIGHUP room.go nil-pointer fix, -streams SSRF block, TypeProbeReq amplification cap, Reassembler/recvStore/datagram OOM caps, per-user session cap, MaxStreams=512 & sane window caps, PortSet.via cap, and -look-site sni@ip:port flight cloning. (Responder.once ping-pong banks and FakeTCP trialGate/evict are now upstream native in v314.03.)"
           fi

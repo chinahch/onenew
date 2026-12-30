@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply hardened security & MaxClients patches to AFK-in-RL/tsubasa@v313.70.
+"""Apply hardened security & MaxClients patches to AFK-in-RL/tsubasa@v314.03.
 
 Fails loudly (non-zero exit) if any expected anchor string is missing.
 Usage: python3 apply.py <tsubasa_src_dir> <max_clients>
@@ -88,7 +88,7 @@ def apply_patches(root: pathlib.Path, max_clients: int) -> None:
 		return err
 	}
 	a := ap.Addr().Unmap()
-	if a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsMulticast() {
+	if a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsMulticast() || hostsOwn(a) {
 		return fmt.Errorf("refusing a stream to %v", a)
 	}
 	return nil
@@ -145,7 +145,7 @@ func refuseLocalTarget(_, address string, _ syscall.RawConn) error {
 	}
 	a := ap.Addr().Unmap()
 	if !a.IsValid() || !a.IsGlobalUnicast() || a.IsLoopback() || a.IsPrivate() ||
-		a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() {
+		a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || hostsOwn(a) {
 		return fmt.Errorf("refusing a stream to %v", a)
 	}
 	for _, p := range blockedTargetPrefixes {
@@ -501,10 +501,10 @@ func (c *Conn) Datagram(stream uint64, p []byte) {
     replace_once(
         root / "cmd/tsubasa-tun/main.go",
         """\t\tif cfg.ConnWindow == 0 {
-			cfg.ConnWindow = uint64(min(64<<20, debug.SetMemoryLimit(-1)/4))
+			cfg.ConnWindow = uint64(min(64<<20, memory.Limit()/4))
 		}""",
         """\t\tif cfg.ConnWindow == 0 {
-			cfg.ConnWindow = uint64(min(16<<20, debug.SetMemoryLimit(-1)/8))
+			cfg.ConnWindow = uint64(min(16<<20, memory.Limit()/8))
 		}
 		if cfg.StreamSendBuffer == 0 {
 			cfg.StreamSendBuffer = 1 << 20
@@ -515,39 +515,8 @@ func (c *Conn) Datagram(stream uint64, p []byte) {
         "patch6e:main.streamLimits",
     )
 
-    # Patch 6F: Throttle crypto.Responder.once map scan & cap seen map
-    replace_once(
-        root / "crypto/crypto.go",
-        "\tmu   sync.Mutex\n\tseen map[[pubSize]byte]taken // by ephC, for handshake replay rejection",
-        "\tmu        sync.Mutex\n\tseen      map[[pubSize]byte]taken // by ephC, for handshake replay rejection\n\tlastPrune int64",
-        "patch6f:crypto.lastPrune",
-    )
-    replace_once(
-        root / "crypto/crypto.go",
-        """\tfor k, t := range r.seen { // opportunistic prune
-		if now-t.at > 2*maxSkewS {
-			delete(r.seen, k)
-		} else if t.began != nil && now-t.at > answeredFor {
-			r.seen[k] = taken{at: t.at}
-		}
-	}
-	r.seen[[pubSize]byte(ephC)] = taken{now, b}""",
-        """\tif now-r.lastPrune >= 5 || len(r.seen) > 4096 {
-		r.lastPrune = now
-		for k, t := range r.seen { // throttled prune
-			if now-t.at > 2*maxSkewS {
-				delete(r.seen, k)
-			} else if t.began != nil && now-t.at > answeredFor {
-				r.seen[k] = taken{at: t.at}
-			}
-		}
-	}
-	if len(r.seen) >= 16384 {
-		return nil, ErrReplay
-	}
-	r.seen[[pubSize]byte(ephC)] = taken{now, b}""",
-        "patch6f:crypto.once",
-    )
+    # Note: Patch 6F (Responder.once prune throttle) and Patch 7 (FakeTCP lookSegment
+    # trialGate + SegAcceptor eviction) are superseded natively in upstream v313.90/v314.03.
 
     # Patch 6G: Cap pre-auth PortSet.via map
     replace_once(
@@ -567,64 +536,6 @@ func (c *Conn) Datagram(stream uint64, p []byte) {
 	p.known.Store(int32(len(p.via)))
 	p.mu.Unlock()""",
         "patch6g:ports.viaCap",
-    )
-
-    # Patch 7: FakeTCP lookSegment trialGate protection + SegAcceptor oldest-unanswered eviction
-    replace_once(
-        root / "relay/look.go",
-        """func (s *Server) lookSegment(ctx context.Context, pkt []byte, addr *net.UDPAddr, f *faketcpServerConn) {
-	o := s.segLook.Offer(f.came(), pkt)
-	switch o.Verdict {
-	case mimic.SegNotOurs:
-		if n, due := s.keys.failed.count(time.Now()); due {""",
-        """func (s *Server) lookSegment(ctx context.Context, pkt []byte, addr *net.UDPAddr, f *faketcpServerConn) {
-	start := time.Now()
-	if !s.keys.gate.open(start) {
-		if _, _, known := s.hinted(addr.AddrPort()); !known {
-			f.strange()
-			return
-		}
-	}
-	o := s.segLook.Offer(f.came(), pkt)
-	switch o.Verdict {
-	case mimic.SegNotOurs:
-		s.keys.gate.spent(time.Since(start), time.Now())
-		if n, due := s.keys.failed.count(time.Now()); due {""",
-        "patch7:look.lookSegmentGate",
-    )
-    replace_once(
-        root / "internal/mimic/tlsseg.go",
-        """		if len(a.flights) >= acceptorMaxFlights {
-			for addr, old := range a.flights {
-				if now.Sub(old.born) > acceptorRemember {
-					delete(a.flights, addr)
-				}
-			}
-			if len(a.flights) >= acceptorMaxFlights {
-				return SegOffered{Verdict: SegWait}
-			}
-		}""",
-        """		if len(a.flights) >= acceptorMaxFlights {
-			var oldest netip.AddrPort
-			var oldestBorn time.Time
-			found := false
-			for addr, old := range a.flights {
-				if now.Sub(old.born) > acceptorRemember {
-					delete(a.flights, addr)
-					continue
-				}
-				if old.answer == nil && (!found || old.born.Before(oldestBorn)) {
-					oldest, oldestBorn, found = addr, old.born, true
-				}
-			}
-			if len(a.flights) >= acceptorMaxFlights {
-				if !found {
-					return SegOffered{Verdict: SegWait}
-				}
-				delete(a.flights, oldest)
-			}
-		}""",
-        "patch7:tlsseg.evictUnanswered",
     )
 
     # Patch 8: -look-site name@ip:port support for watchSite() flight cloning
@@ -698,12 +609,12 @@ const maxSites = 16""",
     )
     replace_once(
         root / "cmd/tsubasa-tun/link.go",
-        "\t\tnode.SNI, _, _ = net.SplitHostPort(s.lookSite)",
-        "\t\tsiteHostPort, _ := relay.ParseLookTarget(s.lookSite)\n\t\tnode.SNI, _, _ = net.SplitHostPort(siteHostPort)",
+        '\t\tif site, _, _ := net.SplitHostPort(s.lookSite); strings.Contains(site, ".") && net.ParseIP(site) == nil {\n\t\t\tnode.SNI = site\n\t\t}',
+        '\t\tsiteHostPort, _ := relay.ParseLookTarget(s.lookSite)\n\t\tif site, _, _ := net.SplitHostPort(siteHostPort); strings.Contains(site, ".") && net.ParseIP(site) == nil {\n\t\t\tnode.SNI = site\n\t\t}',
         "patch8:link.lookSite",
     )
 
-    print(f"All 8 patch groups applied cleanly (MaxClients={max_clients}).")
+    print(f"All patches applied cleanly (MaxClients={max_clients}).")
 
 
 def main() -> int:
