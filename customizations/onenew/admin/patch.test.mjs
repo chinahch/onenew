@@ -37,7 +37,8 @@ test('sidebar removal leaves original menu hierarchy and unrelated navigation in
   assert.equal(menu.find(row=>row.id==='subscription-management').icon.props.kind,'orders');
   assert.equal(menu.find(row=>row.id==='system-management').icon.props.kind,'energy');
   assert.ok(hrefs.includes('/config/payment'));assert.ok(hrefs.includes('/finance/order'));assert.ok(hrefs.includes('/server/manage'));assert.ok(hrefs.includes('/user/manage'));
-  for(const removed of ['/config/knowledge','/finance/coupon','/finance/gift-card','/user/ticket'])assert.ok(!hrefs.includes(removed));
+  for(const removed of ['/config/knowledge','/finance/coupon','/finance/gift-card','/user/ticket','/yamabiko'])assert.ok(!hrefs.includes(removed));
+  assert.ok(patched.includes('{path:"yamabiko",element:Q.jsx(OnenewAdmin.YamabikoPage,{react:H,get:IL,post:RL})}'));
 });
 test('health column follows node ID and receives original proxy health record',()=>{
   const patched=patchBundle(source,'');const a=patched.indexOf('{accessorKey:"id",header:({column:e})=>Q.jsx(eQt,{column:e,title:t("columns.nodeId")})'),b=patched.indexOf('{accessorKey:"name"',a);

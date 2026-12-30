@@ -70,7 +70,6 @@ export function patchBundle(source,runtime){
     if(rPos<0||rPos-sPos>600)throw new Error('Reality settings 锚点不存在: '+schema);
     source=source.slice(0,rPos)+rAnchor+'self_steal:uy().default(!1),'+source.slice(rPos+rAnchor.length);
   }
-  source=replaceOnce(source,'Vlt=[{id:"dashboard",title:"nav:dashboard",label:"",href:"/",icon:Q.jsx(tf,{size:18})},','Vlt=[{id:"dashboard",title:"nav:dashboard",label:"",href:"/",icon:Q.jsx(tf,{size:18})},{id:"yamabiko",title:"Yamabiko",label:"",href:"/yamabiko",icon:Q.jsx(Blt,{size:18})},');
   const menus=[
     '{id:"knowledge-management",title:"nav:knowledgeManagement",label:"",href:"/config/knowledge",icon:Q.jsx(af,{size:18})}',
     '{id:"coupon-management",title:"nav:couponManagement",label:"",href:"/finance/coupon",icon:Q.jsx(rf,{size:18})}',
