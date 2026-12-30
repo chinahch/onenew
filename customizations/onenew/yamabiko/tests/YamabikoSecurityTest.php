@@ -380,4 +380,125 @@ final class YamabikoSecurityTest extends TestCase
         self::assertLessThan($blockIdx, $ssrfIdx);
         self::assertLessThan($landingRuleIdx, $blockIdx);
     }
+
+    public function test_save_server_links_machine_id_and_suggest_port_avoids_collisions(): void
+    {
+        $controller = new \App\Onenew\Yamabiko\YamabikoAdminController();
+        $machineId = null;
+        if (\Illuminate\Support\Facades\Schema::hasTable('v2_server_machine')) {
+            $now = time();
+            $machineId = DB::table('v2_server_machine')->insertGetId([
+                'name' => 'Test Unified VPS',
+                'token' => 'tok_test_machine_' . bin2hex(random_bytes(8)),
+                'is_active' => true,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            if (\Illuminate\Support\Facades\Schema::hasTable('v2_server')) {
+                DB::table('v2_server')->insert([
+                    'name' => 'Caddy Node',
+                    'machine_id' => $machineId,
+                    'host' => '198.51.100.50',
+                    'port' => '25000',
+                    'server_port' => 25010,
+                    'type' => 'vless',
+                    'group_ids' => json_encode([]),
+                    'route_ids' => json_encode([]),
+                    'tags' => json_encode([]),
+                    'protocol_settings' => json_encode([]),
+                    'show' => 1,
+                    'rate' => '1',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+        }
+
+        $req = \Illuminate\Http\Request::create('/api/onenew/admin/yamabiko/servers/save', 'POST', [
+            'name' => 'ymbk-unified',
+            'machine_id' => $machineId,
+            'host' => '198.51.100.50',
+            'udp_port_start' => 20000,
+            'udp_port_end' => 20020,
+            'look_mode' => 'quic',
+            'look_site' => 'www.dell.com:443',
+            'look_name' => 'www.dell.com',
+            'enabled' => true,
+        ]);
+        $saveResp = $controller->saveServer($req);
+        self::assertSame(200, $saveResp->getStatusCode());
+        $saved = $saveResp->getData(true);
+        self::assertTrue($saved['ok'] ?? false);
+        $sid = (int) ($saved['id'] ?? 0);
+        self::assertGreaterThan(0, $sid);
+
+        $row = DB::table('v2_onenew_yamabiko_servers')->where('id', $sid)->first();
+        self::assertNotNull($row);
+        if ($machineId !== null) {
+            self::assertSame($machineId, (int) $row->machine_id);
+        }
+
+        // Insert a Yamabiko node occupying 26000-26009 and TCP 26020.
+        DB::table('v2_onenew_yamabiko_nodes')->insert([
+            'name' => 'ymbk-existing',
+            'channel' => 'yamabiko',
+            'server_id' => $sid,
+            'group_ids' => json_encode([1]),
+            'host' => '127.0.0.1',
+            'port' => 1083,
+            'udp_port_start' => 26000,
+            'udp_port_end' => 26009,
+            'tcp_listen_port' => 26020,
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Deterministic collision check via private helpers covering both tables.
+        $ref = new \ReflectionMethod($controller, 'collectUsedPortRanges');
+        $ref->setAccessible(true);
+        $ranges = $ref->invoke($controller, $row, null);
+        $containsRange = static function (array $list, int $p): bool {
+            foreach ($list as [$a, $b]) {
+                if ($p >= $a && $p <= $b) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        self::assertTrue($containsRange($ranges, 26005));
+        self::assertTrue($containsRange($ranges, 26020));
+        if ($machineId !== null && \Illuminate\Support\Facades\Schema::hasTable('v2_server')) {
+            self::assertTrue($containsRange($ranges, 25000));
+            self::assertTrue($containsRange($ranges, 25010));
+        }
+
+        $suggestResp = $controller->suggestPort($sid);
+        self::assertSame(200, $suggestResp->getStatusCode());
+        $sug = $suggestResp->getData(true);
+        self::assertSame('198.51.100.50', $sug['host'] ?? null);
+        $uStart = (int) ($sug['udp_port_start'] ?? 0);
+        $uEnd = (int) ($sug['udp_port_end'] ?? 0);
+        $tcp = (int) ($sug['tcp_listen_port'] ?? 0);
+        self::assertSame(9, $uEnd - $uStart);
+        for ($p = $uStart; $p <= $uEnd; $p++) {
+            self::assertFalse($containsRange($ranges, $p), "Suggested UDP port {$p} collided with used range");
+        }
+        self::assertFalse($containsRange($ranges, $tcp), "Suggested TCP port {$tcp} collided with used range");
+
+        // Manual WS sync single + all must bump wanted_rev.
+        $syncOne = $controller->syncServer(\Illuminate\Http\Request::create('/api/onenew/admin/yamabiko/servers/sync', 'POST', ['id' => $sid]));
+        self::assertSame(200, $syncOne->getStatusCode());
+        $oneData = $syncOne->getData(true);
+        self::assertTrue($oneData['ok'] ?? false);
+        self::assertSame([$sid], $oneData['synced_ids'] ?? []);
+        $rev1 = (int) ($oneData['wanted_revs'][$sid] ?? 0);
+        self::assertGreaterThan(0, $rev1);
+
+        $syncAll = $controller->syncServer(\Illuminate\Http\Request::create('/api/onenew/admin/yamabiko/servers/sync', 'POST', ['all' => true]));
+        self::assertSame(200, $syncAll->getStatusCode());
+        $allData = $syncAll->getData(true);
+        self::assertContains($sid, $allData['synced_ids'] ?? []);
+        self::assertGreaterThan($rev1, (int) ($allData['wanted_revs'][$sid] ?? 0));
+    }
 }

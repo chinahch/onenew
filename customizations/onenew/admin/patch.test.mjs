@@ -84,4 +84,9 @@ test('user edit dialog includes onenew_no_traffic_reset toggle',()=>{
  assert.ok(patched.includes('children:"不重置流量"'));
  assert.ok(patched.includes('children:"不重置"'));
 });
+test('node management page mounts UnifiedNodeManagePage and machine list mounts MachineYamabikoBadge',()=>{
+ const patched=patchBundle(source,'');
+ assert.ok(patched.includes('Q.jsx(OnenewAdmin.UnifiedNodeManagePage,{react:H,t:e,get:IL,post:RL,toast:gE,Link:jg,CaddyTable:X5t,useQueryClient:lC})'));
+ assert.ok(patched.includes('Q.jsx(OnenewAdmin.MachineYamabikoBadge,{react:H,get:IL,post:RL,toast:gE,machineId:e.original.id})'));
+});
 

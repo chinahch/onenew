@@ -11,7 +11,9 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/yamabiko')->group
     Route::post('/servers/save', [YamabikoAdminController::class, 'saveServer']);
     Route::post('/servers/delete', [YamabikoAdminController::class, 'deleteServer']);
     Route::post('/servers/rotate-token', [YamabikoAdminController::class, 'rotateServerToken']);
+    Route::post('/servers/sync', [YamabikoAdminController::class, 'syncServer']);
     Route::get('/servers/{id}/install-command', [YamabikoAdminController::class, 'installCommand'])->whereNumber('id');
+    Route::get('/servers/{id}/suggest-port', [YamabikoAdminController::class, 'suggestPort'])->whereNumber('id');
 
     Route::post('/nodes/save', [YamabikoAdminController::class, 'saveNode']);
     Route::post('/nodes/delete', [YamabikoAdminController::class, 'deleteNode']);

@@ -25,6 +25,7 @@ class YamabikoAdminController extends Controller
                 $syncStatusArr = is_array($syncStatus) ? $syncStatus : [];
                 return [
                     'id' => $sid,
+                    'machine_id' => isset($s->machine_id) && $s->machine_id !== null ? (int) $s->machine_id : null,
                     'name' => (string) $s->name,
                     'host' => (string) $s->host,
                     'udp_port_start' => (int) $s->udp_port_start,
@@ -147,6 +148,9 @@ class YamabikoAdminController extends Controller
                     'alias_target_enabled' => $target ? (bool) $target->enabled : null,
                     'channel' => (string) $eff->channel,
                     'server_id' => (int) $eff->server_id,
+                    'server_name' => $srv ? (string) $srv['name'] : '',
+                    'server_host' => $srv ? (string) $srv['host'] : '',
+                    'server_machine_id' => $srv && isset($srv['machine_id']) && $srv['machine_id'] !== null ? (int) $srv['machine_id'] : null,
                     'group_ids' => YamabikoService::parseGroupIds($n->group_ids ?? null),
                     'route_ids' => YamabikoService::parseRouteIds($eff->route_ids ?? null),
                     'host' => (string) $eff->host,
@@ -234,8 +238,28 @@ class YamabikoAdminController extends Controller
             $selfStealSites = [];
         }
 
+        $machines = [];
+        try {
+            if (\Illuminate\Support\Facades\Schema::hasTable('v2_server_machine')) {
+                $machines = DB::table('v2_server_machine')
+                    ->orderBy('id')
+                    ->get(['id', 'name', 'is_active', 'last_seen_at'])
+                    ->map(fn ($m) => [
+                        'id' => (int) $m->id,
+                        'name' => (string) ($m->name ?? ('#' . $m->id)),
+                        'is_active' => (bool) ($m->is_active ?? false),
+                        'last_seen_at' => isset($m->last_seen_at) && $m->last_seen_at !== null ? (int) $m->last_seen_at : null,
+                    ])
+                    ->values()
+                    ->all();
+            }
+        } catch (\Throwable) {
+            $machines = [];
+        }
+
         return response()->json([
             'servers' => $servers,
+            'machines' => $machines,
             'nodes' => $nodes,
             'groups' => $groups,
             'routes' => $routes,
@@ -268,6 +292,7 @@ class YamabikoAdminController extends Controller
     {
         $data = $request->validate([
             'id' => 'nullable|integer|min:1',
+            'machine_id' => 'nullable|integer|min:1',
             'name' => 'required|string|max:100',
             'host' => 'required|string|max:255',
             'udp_port_start' => 'required|integer|min:1|max:65535',
@@ -334,10 +359,8 @@ class YamabikoAdminController extends Controller
         ];
 
         $id = $data['id'] ?? null;
-        if (array_key_exists('route_ids', $data)) {
-            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
-        } elseif (empty($id)) {
-            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
+        if (\Illuminate\Support\Facades\Schema::hasColumn('v2_onenew_yamabiko_servers', 'machine_id')) {
+            $payload['machine_id'] = !empty($data['machine_id']) ? (int) $data['machine_id'] : null;
         }
         if ($id) {
             $exists = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $id)->exists();
@@ -418,11 +441,6 @@ class YamabikoAdminController extends Controller
         }
 
         $id = $data['id'] ?? null;
-        if (array_key_exists('route_ids', $data)) {
-            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
-        } elseif (empty($id)) {
-            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
-        }
         $dup = DB::table('v2_onenew_yamabiko_peers')
             ->where('server_id', (int) $server->id)
             ->where('name', $data['name'])
@@ -632,11 +650,6 @@ class YamabikoAdminController extends Controller
                 return response()->json(['message' => '不能多层嵌套复用，请直接复用原始节点'], 422);
             }
             $id = $data['id'] ?? null;
-        if (array_key_exists('route_ids', $data)) {
-            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
-        } elseif (empty($id)) {
-            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
-        }
             $aliasEnabled = array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true;
             $aliasGroups = YamabikoService::parseGroupIds($data['group_ids'] ?? []);
             if ($aliasEnabled && (bool) $target->enabled && (string) $target->channel === 'yamabiko') {
@@ -784,48 +797,8 @@ class YamabikoAdminController extends Controller
             $udpStart = !empty($data['udp_port_start']) ? (int) $data['udp_port_start'] : 0;
             $udpEnd = !empty($data['udp_port_end']) ? (int) $data['udp_port_end'] : 0;
             if ($udpStart <= 0 && $udpEnd <= 0) {
-                $existingRanges = [];
-                $otherNodes = DB::table('v2_onenew_yamabiko_nodes')
-                    ->where('server_id', (int) $data['server_id'])
-                    ->when(!empty($data['id']), fn ($q) => $q->where('id', '!=', (int) $data['id']))
-                    ->get(['udp_port_start', 'udp_port_end', 'kcp_public_port', 'port', 'tcp_listen_port']);
-                foreach ($otherNodes as $on) {
-                    if (!empty($on->udp_port_start) && !empty($on->udp_port_end)) {
-                        $existingRanges[] = [(int) $on->udp_port_start, (int) $on->udp_port_end];
-                    }
-                    foreach (['kcp_public_port', 'port', 'tcp_listen_port'] as $pf) {
-                        if (!empty($on->$pf)) {
-                            $existingRanges[] = [(int) $on->$pf, (int) $on->$pf];
-                        }
-                    }
-                }
-                // Pick a random free 10-port contiguous UDP range in 20000..55000
-                $picked = 0;
-                for ($try = 0; $try < 200; $try++) {
-                    $candStart = random_int(20000, 54990);
-                    $candEnd = $candStart + 9;
-                    $conflict = false;
-                    foreach ($existingRanges as [$rs, $re]) {
-                        if ($candStart <= $re && $candEnd >= $rs) {
-                            $conflict = true;
-                            break;
-                        }
-                    }
-                    if (!$conflict) {
-                        $picked = $candStart;
-                        break;
-                    }
-                }
-                if ($picked <= 0) {
-                    $picked = 20000;
-                    foreach ($existingRanges as [, $re]) {
-                        if ($re >= $picked) {
-                            $picked = $re + 1;
-                        }
-                    }
-                }
-                $udpStart = min(65526, $picked);
-                $udpEnd = $udpStart + 9;
+                $existingRanges = $this->collectUsedPortRanges($server, !empty($data['id']) ? (int) $data['id'] : null);
+                [$udpStart, $udpEnd] = $this->pickFreeUdpRange($existingRanges);
             } elseif ($udpStart > 0 && $udpEnd <= 0) {
                 $udpEnd = min(65535, $udpStart + 9);
             } elseif ($udpStart <= 0 && $udpEnd > 0) {
@@ -908,15 +881,17 @@ class YamabikoAdminController extends Controller
             $id = DB::table('v2_onenew_yamabiko_nodes')->insertGetId($payload);
         }
 
-        YamabikoService::notifyServerSync((int) $payload['server_id'], (int) $id, 'node_saved');
-        if ($oldServerId > 0 && $oldServerId !== (int) $payload['server_id']) {
+        $targetServerId = (int) $payload['server_id'];
+        YamabikoService::notifyServerSync($targetServerId, (int) $id, 'node_saved');
+        if ($oldServerId > 0 && $oldServerId !== $targetServerId) {
             YamabikoService::notifyServerSync($oldServerId, (int) $id, 'node_moved');
         }
         if ($isNew || $oldGroupIds !== (string) $payload['group_ids']) {
-            YamabikoService::notifyServerPeers((int) $payload['server_id'], (int) $id);
+            YamabikoService::notifyServerPeers($targetServerId, (int) $id);
         }
+        $wantedRev = (int) \Illuminate\Support\Facades\Cache::get('onenew:ymbk:server_wanted_rev:' . $targetServerId, 0);
 
-        return response()->json(['ok' => true, 'id' => (int) $id]);
+        return response()->json(['ok' => true, 'id' => (int) $id, 'server_id' => $targetServerId, 'wanted_rev' => $wantedRev]);
     }
 
     public function nodeInstallCommand(Request $request, int $id): JsonResponse
@@ -984,17 +959,206 @@ class YamabikoAdminController extends Controller
             'enabled' => (bool) $data['enabled'],
             'updated_at' => now(),
         ]);
+        $targetServerId = null;
         if ($node) {
             if (!empty($node->alias_of)) {
                 $target = DB::table('v2_onenew_yamabiko_nodes')->where('id', (int) $node->alias_of)->first();
                 if ($target) {
-                    YamabikoService::notifyServerPeers((int) $target->server_id, (int) $target->id);
+                    $targetServerId = (int) $target->server_id;
+                    YamabikoService::notifyServerPeers($targetServerId, (int) $target->id);
                 }
             } else {
-                YamabikoService::notifyServerSync((int) $node->server_id, $id, 'node_toggled');
+                $targetServerId = (int) $node->server_id;
+                YamabikoService::notifyServerSync($targetServerId, $id, 'node_toggled');
             }
         }
-        return response()->json(['ok' => true]);
+        $wantedRev = $targetServerId ? (int) \Illuminate\Support\Facades\Cache::get('onenew:ymbk:server_wanted_rev:' . $targetServerId, 0) : 0;
+        return response()->json(['ok' => true, 'id' => $id, 'server_id' => $targetServerId, 'wanted_rev' => $wantedRev]);
+    }
+
+    public function suggestPort(int $id): JsonResponse
+    {
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $id)->first();
+        if (!$server) {
+            return response()->json(['message' => '服务器不存在'], 404);
+        }
+        $ranges = $this->collectUsedPortRanges($server);
+        [$udpStart, $udpEnd] = $this->pickFreeUdpRange($ranges);
+        $tcpPort = $this->pickFreeSinglePort($ranges, $udpStart);
+        return response()->json([
+            'server_id' => (int) $server->id,
+            'host' => (string) $server->host,
+            'udp_port_start' => $udpStart,
+            'udp_port_end' => $udpEnd,
+            'tcp_listen_port' => $tcpPort,
+            'look_mode' => (string) ($server->look_mode ?? 'quic'),
+            'look_site' => (string) ($server->look_site ?? YamabikoService::DEFAULT_LOOK_SITE),
+            'look_name' => (string) ($server->look_name ?? YamabikoService::DEFAULT_LOOK_NAME),
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function syncServer(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'id' => 'nullable|integer|min:1',
+            'all' => 'nullable|boolean',
+        ]);
+        $serverIds = [];
+        if (!empty($data['all'])) {
+            $serverIds = DB::table('v2_onenew_yamabiko_servers')
+                ->where('enabled', true)
+                ->orderBy('id')
+                ->pluck('id')
+                ->map(fn ($v) => (int) $v)
+                ->all();
+        } else {
+            if (empty($data['id'])) {
+                return response()->json(['message' => '请指定要同步的服务器 ID 或开启 all'], 422);
+            }
+            $sid = (int) $data['id'];
+            $exists = DB::table('v2_onenew_yamabiko_servers')->where('id', $sid)->exists();
+            if (!$exists) {
+                return response()->json(['message' => '服务器不存在'], 404);
+            }
+            $serverIds = [$sid];
+        }
+        $wantedRevs = [];
+        foreach ($serverIds as $sid) {
+            YamabikoService::notifyServerSync($sid, null, 'manual_sync');
+            $wantedRevs[$sid] = (int) \Illuminate\Support\Facades\Cache::get('onenew:ymbk:server_wanted_rev:' . $sid, 0);
+        }
+        return response()->json([
+            'ok' => true,
+            'synced_ids' => $serverIds,
+            'wanted_revs' => $wantedRevs,
+        ]);
+    }
+
+    /**
+     * Collect port ranges already occupied by Yamabiko nodes on this server and,
+     * when linked to a unified v2_server_machine row, by Xboard/Caddy nodes on that machine.
+     *
+     * @return array<int, array{0:int, 1:int}>
+     */
+    private function collectUsedPortRanges(object $server, ?int $excludeNodeId = null): array
+    {
+        $existingRanges = [];
+        $otherNodes = DB::table('v2_onenew_yamabiko_nodes')
+            ->where('server_id', (int) $server->id)
+            ->when($excludeNodeId !== null && $excludeNodeId > 0, fn ($q) => $q->where('id', '!=', $excludeNodeId))
+            ->get(['udp_port_start', 'udp_port_end', 'kcp_public_port', 'port', 'tcp_listen_port']);
+        foreach ($otherNodes as $on) {
+            if (!empty($on->udp_port_start) && !empty($on->udp_port_end)) {
+                $existingRanges[] = [(int) $on->udp_port_start, (int) $on->udp_port_end];
+            }
+            foreach (['kcp_public_port', 'port', 'tcp_listen_port'] as $pf) {
+                if (!empty($on->$pf)) {
+                    $existingRanges[] = [(int) $on->$pf, (int) $on->$pf];
+                }
+            }
+        }
+        $machineId = isset($server->machine_id) && $server->machine_id !== null ? (int) $server->machine_id : 0;
+        if ($machineId > 0 && \Illuminate\Support\Facades\Schema::hasTable('v2_server')) {
+            try {
+                $xboardNodes = DB::table('v2_server')
+                    ->where('machine_id', $machineId)
+                    ->get(['port', 'server_port']);
+                foreach ($xboardNodes as $xn) {
+                    foreach (['port', 'server_port'] as $pf) {
+                        $raw = trim((string) ($xn->$pf ?? ''));
+                        if ($raw === '') {
+                            continue;
+                        }
+                        if (preg_match('/^(\d+)\s*-\s*(\d+)$/', $raw, $m)) {
+                            $a = (int) $m[1];
+                            $b = (int) $m[2];
+                            if ($a > 0 && $b > 0) {
+                                $existingRanges[] = [min($a, $b), max($a, $b)];
+                            }
+                        } elseif (ctype_digit($raw)) {
+                            $p = (int) $raw;
+                            if ($p > 0 && $p <= 65535) {
+                                $existingRanges[] = [$p, $p];
+                            }
+                        }
+                    }
+                }
+            } catch (\Throwable) {
+                // Ignore optional cross-table inspection errors on partial schemas.
+            }
+        }
+        return $existingRanges;
+    }
+
+    /**
+     * @param array<int, array{0:int, 1:int}> $existingRanges
+     * @return array{0:int, 1:int}
+     */
+    private function pickFreeUdpRange(array $existingRanges): array
+    {
+        $picked = 0;
+        for ($try = 0; $try < 200; $try++) {
+            $candStart = random_int(20000, 54990);
+            $candEnd = $candStart + 9;
+            $conflict = false;
+            foreach ($existingRanges as [$rs, $re]) {
+                if ($candStart <= $re && $candEnd >= $rs) {
+                    $conflict = true;
+                    break;
+                }
+            }
+            if (!$conflict) {
+                $picked = $candStart;
+                break;
+            }
+        }
+        if ($picked <= 0) {
+            $picked = 20000;
+            usort($existingRanges, fn ($a, $b) => $a[0] <=> $b[0]);
+            foreach ($existingRanges as [$rs, $re]) {
+                if ($picked + 9 < $rs) {
+                    break;
+                }
+                if ($re >= $picked) {
+                    $picked = $re + 1;
+                }
+            }
+        }
+        $udpStart = max(1, min(65526, $picked));
+        return [$udpStart, $udpStart + 9];
+    }
+
+    /**
+     * @param array<int, array{0:int, 1:int}> $existingRanges
+     */
+    private function pickFreeSinglePort(array $existingRanges, int $preferred = 0): int
+    {
+        $isFree = static function (int $p) use ($existingRanges): bool {
+            if ($p < 1 || $p > 65535) {
+                return false;
+            }
+            foreach ($existingRanges as [$rs, $re]) {
+                if ($p >= $rs && $p <= $re) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if ($preferred > 0 && $isFree($preferred)) {
+            return $preferred;
+        }
+        for ($try = 0; $try < 200; $try++) {
+            $cand = random_int(20000, 55000);
+            if ($isFree($cand)) {
+                return $cand;
+            }
+        }
+        for ($cand = 20000; $cand <= 65535; $cand++) {
+            if ($isFree($cand)) {
+                return $cand;
+            }
+        }
+        return 8443;
     }
 
     public function reorderNodes(Request $request): JsonResponse
