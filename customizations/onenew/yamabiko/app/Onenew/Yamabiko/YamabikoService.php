@@ -2355,8 +2355,6 @@ YAML . "\n";
                     'tag' => 'ymbk-redirect',
                     'listen' => '::',
                     'listen_port' => self::LANDING_REDIRECT_PORT,
-                    'sniff' => true,
-                    'sniff_override_destination' => true,
                 ],
             ],
             'outbounds' => [
@@ -3064,8 +3062,6 @@ PS;
                     'tag' => 'ymbk-node-redirect',
                     'listen' => '::',
                     'listen_port' => $redirPort,
-                    'sniff' => true,
-                    'sniff_override_destination' => true,
                 ],
             ];
             $directSniff = ['ymbk-node-redirect'];
@@ -3128,8 +3124,6 @@ PS;
                 'tag' => 'ymbk-node-redirect',
                 'listen' => '::',
                 'listen_port' => $redirPort,
-                'sniff' => true,
-                'sniff_override_destination' => true,
             ],
         ];
         $sniffInbounds = ['ymbk-node-redirect'];

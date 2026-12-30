@@ -285,6 +285,10 @@ final class YamabikoSecurityTest extends TestCase
 
         $rules = $cfg['route']['rules'] ?? [];
         self::assertSame('sniff', $rules[0]['action'] ?? null);
+        foreach ($cfg['inbounds'] ?? [] as $ib) {
+            self::assertArrayNotHasKey('sniff', $ib);
+            self::assertArrayNotHasKey('sniff_override_destination', $ib);
+        }
         $blocked = [];
         foreach ($rules as $r) {
             self::assertNotSame('resolve', $r['action'] ?? null, 'Direct node without ip_prefer must not emit resolve rule');
@@ -347,6 +351,10 @@ final class YamabikoSecurityTest extends TestCase
 
         $rules = $cfg['route']['rules'] ?? [];
         self::assertSame('sniff', $rules[0]['action'] ?? null);
+        foreach ($cfg['inbounds'] ?? [] as $ib) {
+            self::assertArrayNotHasKey('sniff', $ib);
+            self::assertArrayNotHasKey('sniff_override_destination', $ib);
+        }
         self::assertSame([
             'inbound' => ['ymbk-node-redirect', 'ymbk-meter-socks'],
             'action' => 'resolve',
