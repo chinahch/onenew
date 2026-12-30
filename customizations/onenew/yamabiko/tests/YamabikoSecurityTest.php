@@ -164,4 +164,55 @@ final class YamabikoSecurityTest extends TestCase
         self::assertStringContainsString("tsubasa_guard_node_{$nid}", $uninstall['vps']);
         self::assertStringContainsString("tsubasa_faketcp_syn_node_{$nid}", $uninstall['vps']);
     }
+
+    public function test_render_tsubasa_uri_strict_vs_extended_params(): void
+    {
+        $server = (object) [
+            'host' => '203.0.113.10',
+            'udp_port_start' => 38524,
+            'look_mode' => 'quic',
+            'look_name' => 'www.bing.com',
+            'ymbk_transport' => 'udp',
+            'paths' => 2,
+            'hop_interval' => '5m',
+            'ymbk_max_rate' => '100M',
+            'ymbk_window' => 'auto',
+            'ymbk_fec_target' => 0.01,
+            'streams_tcp' => false,
+        ];
+        $peer = (object) [
+            'password' => 'deadbeefdeadbeefdeadbeefdeadbeef',
+            'name' => 'peer1',
+            'label' => 'US-Node',
+        ];
+        $officialKeys = ['transport', 'obfs', 'sni', 'look', 'hello', 'via', 'ip', 'also'];
+
+        // Default strict mode (VergeTsubasa & standard official clients)
+        $strictUri = YamabikoService::renderTsubasaUri($server, $peer, 'US-Node', false, '10.9.0.42/24');
+        self::assertNotNull($strictUri);
+        parse_str((string) parse_url($strictUri, PHP_URL_QUERY), $strictQuery);
+        foreach (array_keys($strictQuery) as $k) {
+            self::assertContains($k, $officialKeys, "Unexpected non-official query key '{$k}' in strict URI");
+        }
+        self::assertSame('quic', $strictQuery['look'] ?? null);
+        self::assertSame('www.bing.com', $strictQuery['sni'] ?? null);
+        self::assertSame('10.9.0.42/24', $strictQuery['ip'] ?? null);
+        foreach (['paths', 'hop', 'max-rate', 'window', 'fec-target', 'streams'] as $ext) {
+            self::assertArrayNotHasKey($ext, $strictQuery);
+        }
+
+        // Extended mode (v2rayN / NekoBox)
+        $extUri = YamabikoService::renderTsubasaUri($server, $peer, 'US-Node', false, '10.9.0.42/24', true);
+        self::assertNotNull($extUri);
+        parse_str((string) parse_url($extUri, PHP_URL_QUERY), $extQuery);
+        self::assertSame('quic', $extQuery['look'] ?? null);
+        self::assertSame('www.bing.com', $extQuery['sni'] ?? null);
+        self::assertSame('10.9.0.42/24', $extQuery['ip'] ?? null);
+        self::assertSame('2', $extQuery['paths'] ?? null);
+        self::assertSame('5m', $extQuery['hop'] ?? null);
+        self::assertSame('100M', $extQuery['max-rate'] ?? null);
+        self::assertSame('auto', $extQuery['window'] ?? null);
+        self::assertSame('0.01', $extQuery['fec-target'] ?? null);
+        self::assertSame('0', $extQuery['streams'] ?? null);
+    }
 }

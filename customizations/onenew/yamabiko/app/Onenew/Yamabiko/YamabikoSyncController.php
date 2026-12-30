@@ -171,12 +171,14 @@ class YamabikoSyncController extends Controller
         }
         if ($flag === 'tsubasa' || $flag === 'tsubasa-b64') {
             $isV2rayN = str_contains($ua, 'v2rayn');
+            $includeExtended = $isV2rayN || str_contains($ua, 'nekobox');
             $body = YamabikoService::renderUserTsubasaSubscription(
                 $user,
                 $flag === 'tsubasa-b64',
-                $isV2rayN, // includeFaketcp
-                $isV2rayN, // includeInfoNodes
-                true       // includeClientIp (v2rayN ignores unknown ip= param; iOS/Android require it)
+                $isV2rayN,        // includeFaketcp
+                $isV2rayN,        // includeInfoNodes
+                true,             // includeClientIp (v2rayN ignores unknown ip= param; iOS/Android/VergeTsubasa accept it)
+                $includeExtended  // includeExtendedParams (paths/hop/max-rate/window/fec-target/streams)
             );
             return response($body, 200, [
                 'Content-Type' => 'text/plain; charset=UTF-8',

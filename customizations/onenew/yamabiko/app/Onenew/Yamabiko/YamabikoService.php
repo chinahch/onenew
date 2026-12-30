@@ -1423,7 +1423,7 @@ YAML . "\n";
     /**
      * Render a standard tsubasa:// share URI compatible with official yamabiko and byJoey/tsubasactl.
      */
-    public static function renderTsubasaUri(object $server, object $peer, ?string $label = null, bool $tcpFallback = false, ?string $clientIp = null): ?string
+    public static function renderTsubasaUri(object $server, object $peer, ?string $label = null, bool $tcpFallback = false, ?string $clientIp = null, bool $includeExtendedParams = false): ?string
     {
         $password = trim((string) ($peer->password ?? ''));
         $host = trim((string) ($server->host ?? ''));
@@ -1485,30 +1485,32 @@ YAML . "\n";
             } elseif ($ymbkTr !== 'udp' && $ymbkTr !== 'auto') {
                 $query['transport'] = $ymbkTr;
             }
-            $paths = max(1, min(16, (int) ($server->paths ?? 4)));
-            if ($paths !== 4) {
-                $query['paths'] = (string) $paths;
-            }
-            $hop = trim((string) ($server->hop_interval ?? ''));
-            if ($hop !== '' && $hop !== '10m') {
-                $query['hop'] = $hop;
-            }
-            $maxRate = trim((string) ($server->ymbk_max_rate ?? ''));
-            if ($maxRate !== '') {
-                if (ctype_digit($maxRate)) {
-                    $maxRate .= 'M';
+            if ($includeExtendedParams) {
+                $paths = max(1, min(16, (int) ($server->paths ?? 4)));
+                if ($paths !== 4) {
+                    $query['paths'] = (string) $paths;
                 }
-                $query['max-rate'] = $maxRate;
-            }
-            $window = trim((string) ($server->ymbk_window ?? ''));
-            if ($window !== '') {
-                $query['window'] = $window;
-            }
-            if (isset($server->ymbk_fec_target) && $server->ymbk_fec_target !== null && (float) $server->ymbk_fec_target > 0) {
-                $query['fec-target'] = rtrim(rtrim(number_format((float) $server->ymbk_fec_target, 4, '.', ''), '0'), '.');
-            }
-            if (isset($server->streams_tcp) && !((bool) $server->streams_tcp)) {
-                $query['streams'] = '0';
+                $hop = trim((string) ($server->hop_interval ?? ''));
+                if ($hop !== '' && $hop !== '10m') {
+                    $query['hop'] = $hop;
+                }
+                $maxRate = trim((string) ($server->ymbk_max_rate ?? ''));
+                if ($maxRate !== '') {
+                    if (ctype_digit($maxRate)) {
+                        $maxRate .= 'M';
+                    }
+                    $query['max-rate'] = $maxRate;
+                }
+                $window = trim((string) ($server->ymbk_window ?? ''));
+                if ($window !== '') {
+                    $query['window'] = $window;
+                }
+                if (isset($server->ymbk_fec_target) && $server->ymbk_fec_target !== null && (float) $server->ymbk_fec_target > 0) {
+                    $query['fec-target'] = rtrim(rtrim(number_format((float) $server->ymbk_fec_target, 4, '.', ''), '0'), '.');
+                }
+                if (isset($server->streams_tcp) && !((bool) $server->streams_tcp)) {
+                    $query['streams'] = '0';
+                }
             }
             if ($clientIp !== null && trim($clientIp) !== '') {
                 $query['ip'] = trim($clientIp);
@@ -1526,7 +1528,8 @@ YAML . "\n";
         bool $asBase64 = false,
         bool $includeFaketcp = true,
         bool $includeInfoNodes = true,
-        bool $includeClientIp = true
+        bool $includeClientIp = true,
+        bool $includeExtendedParams = false
     ): string
     {
         if (self::userPeerStatus($user) !== 'active') {
@@ -1588,7 +1591,7 @@ YAML . "\n";
                 $clientIp = explode('/', $assigned, 2)[0] . '/' . $ipInfo['mask'];
             }
             $peer = self::buildBoundPeerObject($eff, $user, $n, $clientIp);
-            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp);
+            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp, $includeExtendedParams);
             if ($uri !== null) {
                 $links[] = $uri;
             }
@@ -1657,7 +1660,7 @@ YAML . "\n";
             $assigned = $ipInfo['users'][(int) $user->id] ?? self::userTunnelIp((object) array_merge((array) $eff, ['tun_addr' => $ipInfo['tun_addr']]), (int) $user->id);
             $clientIp = explode('/', $assigned, 2)[0] . '/' . $ipInfo['mask'];
             $peer = self::buildBoundPeerObject($eff, $user, $n, $clientIp);
-            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp);
+            $uri = self::renderTsubasaUri($eff, $peer, (string) $n->name, false, $clientIp, $includeExtendedParams);
             if ($uri !== null) {
                 $links[] = $uri;
             }
