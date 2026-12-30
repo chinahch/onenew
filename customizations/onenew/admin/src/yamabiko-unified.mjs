@@ -1074,35 +1074,35 @@ export function UnifiedNodeManagePage({ react: React, t, get, post, toast, Link,
   };
 
   return h(React.Fragment, null,
-    h('div', { className: 'mb-3 flex flex-wrap items-center justify-between gap-3' },
-      h('div', null,
+    h('div', { className: 'mb-3 flex flex-col gap-1.5' },
+      h('div', { className: 'flex flex-wrap items-center gap-4' },
         h('h2', { className: 'text-2xl font-bold tracking-tight' }, t('manage.title')),
-        h('p', { className: 'text-muted-foreground mt-1' }, t('manage.description'))
-      ),
-      h('div', { className: 'onenew-un-switcher', role: 'tablist', 'aria-label': '节点核心切换' },
-        h('button', {
-          type: 'button',
-          role: 'tab',
-          'aria-selected': mode === 'caddy',
-          className: `onenew-un-switch-btn${mode === 'caddy' ? ' is-active' : ''}`,
-          onClick: () => switchMode('caddy'),
-        },
-          h('span', { className: 'onenew-un-switch-dot is-caddy' }),
-          h('span', null, 'Caddy'),
-          caddyCount != null && h('span', { className: 'onenew-un-switch-count' }, String(caddyCount))
-        ),
-        h('button', {
-          type: 'button',
-          role: 'tab',
-          'aria-selected': mode === 'yamabiko',
-          className: `onenew-un-switch-btn${mode === 'yamabiko' ? ' is-active' : ''}`,
-          onClick: () => switchMode('yamabiko'),
-        },
-          h('span', { className: 'onenew-un-switch-dot is-ymbk' }),
-          h('span', null, 'Yamabiko'),
-          overview && h('span', { className: 'onenew-un-switch-count' }, String(nodes.length))
+        h('div', { className: 'onenew-un-switcher', role: 'tablist', 'aria-label': '节点核心切换' },
+          h('button', {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': mode === 'caddy',
+            className: `onenew-un-switch-btn${mode === 'caddy' ? ' is-active' : ''}`,
+            onClick: () => switchMode('caddy'),
+          },
+            h('span', { className: 'onenew-un-switch-dot is-caddy' }),
+            h('span', null, 'Caddy'),
+            caddyCount != null && h('span', { className: 'onenew-un-switch-count' }, String(caddyCount))
+          ),
+          h('button', {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': mode === 'yamabiko',
+            className: `onenew-un-switch-btn${mode === 'yamabiko' ? ' is-active' : ''}`,
+            onClick: () => switchMode('yamabiko'),
+          },
+            h('span', { className: 'onenew-un-switch-dot is-ymbk' }),
+            h('span', null, 'Yamabiko'),
+            overview && h('span', { className: 'onenew-un-switch-count' }, String(nodes.length))
+          )
         )
-      )
+      ),
+      h('p', { className: 'text-muted-foreground' }, t('manage.description'))
     ),
 
     h('div', { className: '-mx-4 flex-1 overflow-auto px-4 py-1 lg:flex-row lg:space-x-12 lg:space-y-0' },
