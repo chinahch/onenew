@@ -113,8 +113,10 @@ export function patchBundle(source,runtime){
   const machineStart=source.indexOf('function n3t('),machineEnd=source.indexOf('function i3t(',machineStart);
   let machine=source.slice(machineStart,machineEnd);
   if(sha(machine)!==contract.machineEditorSha256)throw new Error('服务器编辑器 SHA256 不匹配');
-  machine=replaceOnce(machine,'[h,g]=H.useState(null);','[h,g]=H.useState(null),onenewEgress=H.useRef(null),[onenewEgressReady,onenewSetReady]=H.useState(!1);');
+  machine=replaceOnce(machine,'[h,g]=H.useState(null);','[h,g]=H.useState(null),onenewEgress=H.useRef(null),[onenewEgressReady,onenewSetReady]=H.useState(!1),[onenewCreatedId,onenewSetCreatedId]=H.useState(null);');
   machine=replaceOnce(machine,'const n=await TT(t);n.data&&','const n=await TT(t);if(n.data&&"edit"===i){const t=onenewEgress.current?.();if(!t)throw new Error("出口设置尚未读取");await OnenewAdmin.saveMachineEgress(RL,t)}n.data&&');
+  machine=replaceOnce(machine,'"add"===i&&n.data.token&&(u(n.data.token),g(n.data.install_command??null))','"add"===i&&n.data.token&&(u(n.data.token),g(n.data.install_command??null),onenewSetCreatedId(n.data.id??null))');
+  machine=replaceOnce(machine,'Q.jsx(e3t,{token:d,installCommand:h,onClose:()=>{u(null),g(null)}})','Q.jsx(e3t,{token:d,installCommand:h,machineId:onenewCreatedId,onClose:()=>{u(null),g(null),onenewSetCreatedId(null)}})');
   machine=replaceOnce(machine,'Q.jsx($y,{control:s.control,name:"is_active",','"edit"===i&&Q.jsx(OnenewAdmin.MachineEgress,{react:H,machineId:n?.id,open:o,get:IL,onChange:t=>{onenewEgress.current=t;onenewSetReady(!!t);s.trigger()}}),Q.jsx($y,{control:s.control,name:"is_active",');
   machine=replaceOnce(machine,'disabled:l||!s.formState.isValid','disabled:l||!s.formState.isValid||("edit"===i&&!onenewEgressReady)');
   machine=replaceOnce(machine,'className:"max-w-md gap-0 overflow-hidden p-0 sm:rounded-2xl"','className:"max-w-xl max-h-[90vh] gap-0 overflow-y-auto p-0 sm:rounded-2xl"');
@@ -126,8 +128,15 @@ export function patchBundle(source,runtime){
   let install=source.slice(installStart,installEnd);
   const installSuffix=']})]})}';
   if(!install.endsWith(installSuffix))throw new Error('服务器安装命令组件边界已变更');
-  install=install.slice(0,-installSuffix.length)+',Q.jsx(OnenewAdmin.UpgradeCommand,{react:H,command:a?.upgrade_command,loading:l})'+installSuffix;
+  install=install.slice(0,-installSuffix.length)+',Q.jsx(OnenewAdmin.UpgradeCommand,{react:H,command:a?.upgrade_command,loading:l}),Q.jsx(OnenewAdmin.MachineUnifiedInstall,{react:H,get:IL,post:RL,toast:gE,machineId:e,caddyCommand:i,loading:l})'+installSuffix;
   source=source.slice(0,installStart)+install+source.slice(installEnd);
+  const createdStart=source.indexOf('function e3t('),createdEnd=source.indexOf('const t3t=',createdStart);
+  if(createdStart<0||createdEnd<0)throw new Error('服务器创建弹窗组件不存在');
+  let created=source.slice(createdStart,createdEnd);
+  created=replaceOnce(created,'function e3t({token:e,installCommand:t,onClose:n})','function e3t({token:e,installCommand:t,machineId:r,onClose:n})');
+  created=replaceOnce(created,'className:"max-w-lg gap-0 overflow-hidden p-0 sm:rounded-2xl"','className:"max-w-2xl max-h-[90vh] gap-0 overflow-y-auto p-0 sm:rounded-2xl"');
+  created=replaceOnce(created,']}),Q.jsx(ftt,{className:"border-t bg-muted/20 px-6 py-4"',',r&&Q.jsx(OnenewAdmin.MachineUnifiedInstall,{react:H,get:IL,post:RL,toast:gE,machineId:r,caddyCommand:t,loading:!1})]}),Q.jsx(ftt,{className:"border-t bg-muted/20 px-6 py-4"');
+  source=source.slice(0,createdStart)+created+source.slice(createdEnd);
   source=replaceOnce(source,'Q.jsx(n3t,{refetch:t}),Q.jsx(u8e,','Q.jsx(n3t,{refetch:t}),Q.jsx(OnenewAdmin.RefreshButton,{react:H,onRefresh:t}),Q.jsx(OnenewAdmin.RemoteUpgrade,{react:H,get:IL,post:RL,table:e}),Q.jsx(u8e,');
   source=replaceOnce(source,'Q.jsx(R3t,{machineId:e.id,open:t,t:i}),','Q.jsx(R3t,{machineId:e.id,open:t,t:i}),Q.jsx(OnenewAdmin.RemoteUpgrade,{react:H,get:IL,post:RL,machineId:e.id}),Q.jsx(OnenewAdmin.RuntimeLogs,{react:H,get:IL,machineId:e.id}),Q.jsx(OnenewAdmin.CloudflaredTunnel,{react:H,get:IL,post:RL,machineId:e.id,machineName:e.name,tunnelActive:!!e.tunnel_installed}),Q.jsx(OnenewAdmin.SelfStealSite,{react:H,get:IL,post:RL,machineId:e.id,machineName:e.name,siteActive:!!e.self_steal_installed}),');
   source=replaceOnce(source,'const KGt=[','const KGt=[{title:"能量补充审核",key:"energy",icon:Q.jsx(Zm,{size:18}),href:"/config/system/energy",description:"审核用户补充申请"},{title:"备份与恢复",key:"migration",icon:Q.jsx(Zm,{size:18}),href:"/config/system/migration",description:"加密备份、云盘上传及网页恢复"},');

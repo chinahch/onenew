@@ -1354,3 +1354,212 @@ export function UnifiedNodeManagePage({ react: React, t, get, post, toast, Link,
     })
   );
 }
+
+export function buildCombinedCommandClient(caddyCommand, ymbkCommand) {
+  const strip = (cmd) => String(cmd || '')
+    .trim()
+    .replace(/^unset\s+HISTFILE\s*;\s*/i, '')
+    .replace(/^[;\s]+|[;\s]+$/g, '');
+  const c = strip(caddyCommand);
+  const y = strip(ymbkCommand);
+  if (!y) return '';
+  if (!c) return ` unset HISTFILE; ${y}`;
+  return ` unset HISTFILE; { ${c}; } && { ${y}; }`;
+}
+
+export function MachineUnifiedInstall({ react: React, get, post, toast, machineId, caddyCommand, loading }) {
+  const h = React.createElement;
+  const [data, setData] = React.useState(null);
+  const [fetching, setFetching] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const [hostInput, setHostInput] = React.useState('');
+  const [editingHost, setEditingHost] = React.useState(false);
+  const [enabling, setEnabling] = React.useState(false);
+  const [copiedKey, setCopiedKey] = React.useState('');
+  const copyTimerRef = React.useRef(null);
+
+  React.useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  React.useEffect(() => {
+    if (!machineId) {
+      setData(null);
+      return undefined;
+    }
+    let active = true;
+    setFetching(true);
+    setErr('');
+    get(`${API}/machine/${Number(machineId)}/deploy-commands`, OPTS)
+      .then((res) => {
+        if (!active) return;
+        const body = res?.data ?? res;
+        setData(body);
+        setHostInput(body?.suggested_host || body?.server?.host || '');
+      })
+      .catch((e) => {
+        if (active) setErr(errMsg(e));
+      })
+      .finally(() => {
+        if (active) setFetching(false);
+      });
+    return () => { active = false; };
+  }, [get, machineId]);
+
+  if (!machineId) return null;
+
+  const copy = async (key, text, label) => {
+    if (!text) return;
+    try {
+      await copyText(text);
+      setCopiedKey(key);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(''), 2000);
+      toast?.success?.(`已复制${label}`);
+    } catch {
+      toast?.error?.('复制失败，请手动复制');
+    }
+  };
+
+  const handleEnable = async (e) => {
+    e?.preventDefault?.();
+    const host = String(hostInput || '').trim();
+    if (!host) {
+      setErr('请填写 VPS 公网 IP 或域名');
+      return;
+    }
+    setEnabling(true);
+    setErr('');
+    try {
+      const res = await post(`${API}/machine/${Number(machineId)}/enable`, { host }, OPTS);
+      const body = res?.data ?? res;
+      setData(body);
+      setHostInput(body?.suggested_host || body?.server?.host || host);
+      setEditingHost(false);
+      invalidateMachineOverviewCache();
+      toast?.success?.(data?.linked ? '已更新 Yamabiko 公网地址并刷新命令' : '已启用 Yamabiko 并生成双装命令');
+    } catch (error) {
+      setErr(errMsg(error));
+    } finally {
+      setEnabling(false);
+    }
+  };
+
+  const ymbkCmd = data?.yamabiko_install_command || '';
+  const combinedCmd = (data?.combined_install_command && String(data.combined_install_command).includes('} && {'))
+    ? data.combined_install_command
+    : buildCombinedCommandClient(caddyCommand || data?.caddy_install_command || '', ymbkCmd);
+  const caddyUninstall = data?.caddy_uninstall_command || '';
+  const ymbkUninstall = data?.yamabiko_uninstall_command || '';
+  const linked = !!data?.linked;
+
+  return h('section', { className: 'onenew-un-deploy', 'aria-label': 'Caddy 与 Yamabiko 一键双装与分别卸载' },
+    h('div', { className: 'onenew-un-deploy-head' },
+      h('div', null,
+        h('h3', { className: 'onenew-un-deploy-title' }, '一套命令同时安装（Caddy + Yamabiko）与分别卸载'),
+        h('p', { className: 'onenew-un-deploy-sub' }, '底层保持两个独立进程互不拖累，但可一次粘贴同时装好，也可按需分别卸载。')
+      ),
+      linked && data?.server && h('span', { className: `onenew-ymbk-badge ${data.server.ws_online ? 'ok' : 'warn'}` },
+        data.server.ws_online ? `Yamabiko 在线 (#${data.server.id})` : `Yamabiko 待接入 (#${data.server.id})`
+      )
+    ),
+
+    err && h('div', { className: 'onenew-un-alert is-err', role: 'alert' }, err),
+
+    (fetching || loading) && !data
+      ? h('div', { className: 'onenew-ymbk-note' }, '正在生成统一部署与卸载命令...')
+      : h(React.Fragment, null,
+          linked
+            ? h('div', { className: 'onenew-un-deploy-cards' },
+                h('div', { className: 'onenew-un-deploy-card is-accent' },
+                  h('div', { className: 'onenew-un-deploy-card-top' },
+                    h('strong', null, '1. 一套命令同时安装 Caddy + Yamabiko'),
+                    h('button', {
+                      type: 'button',
+                      className: 'onenew-ymbk-btn sm primary',
+                      disabled: !combinedCmd,
+                      onClick: () => copy('combined', combinedCmd, '双装命令'),
+                    }, copiedKey === 'combined' ? '已复制' : '复制双装命令')
+                  ),
+                  h('code', { className: 'onenew-un-deploy-code is-dark' }, combinedCmd || '暂无命令')
+                ),
+                h('div', { className: 'onenew-un-deploy-card' },
+                  h('div', { className: 'onenew-un-deploy-card-top' },
+                    h('strong', null, `2. 仅安装 / 重装 Yamabiko (Tsubasa)${data?.server?.host ? ` · ${data.server.host}` : ''}`),
+                    h('div', { className: 'onenew-ymbk-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'onenew-ymbk-btn sm',
+                        onClick: () => setEditingHost((v) => !v),
+                      }, editingHost ? '收起' : '修改公网地址'),
+                      h('button', {
+                        type: 'button',
+                        className: 'onenew-ymbk-btn sm',
+                        disabled: !ymbkCmd,
+                        onClick: () => copy('ymbk', ymbkCmd, 'Yamabiko 安装命令'),
+                      }, copiedKey === 'ymbk' ? '已复制' : '复制 Yamabiko 命令')
+                    )
+                  ),
+                  editingHost && h('form', { className: 'onenew-un-enable-row', onSubmit: handleEnable },
+                    h('input', {
+                      type: 'text',
+                      placeholder: 'VPS 公网 IP 或域名',
+                      value: hostInput,
+                      onChange: (e) => setHostInput(e.target.value),
+                    }),
+                    h('button', { type: 'submit', className: 'onenew-ymbk-btn sm primary', disabled: enabling }, enabling ? '更新中...' : '保存地址')
+                  ),
+                  h('code', { className: 'onenew-un-deploy-code' }, ymbkCmd || '暂无命令')
+                )
+              )
+            : h('form', { className: 'onenew-un-deploy-card is-accent', onSubmit: handleEnable },
+                h('div', { className: 'onenew-un-deploy-card-top' },
+                  h('strong', null, '启用 Yamabiko (Tsubasa) 并生成双装命令')
+                ),
+                h('p', { className: 'onenew-un-deploy-note' }, '填写该 VPS 的公网 IP 或域名，自动创建并关联 Yamabiko 服务端，生成一条同时安装 Caddy 与 Yamabiko 的命令。'),
+                h('div', { className: 'onenew-un-enable-row' },
+                  h('input', {
+                    type: 'text',
+                    placeholder: 'VPS 公网 IP 或域名，例如 203.0.113.10',
+                    value: hostInput,
+                    onChange: (e) => setHostInput(e.target.value),
+                  }),
+                  h('button', { type: 'submit', className: 'onenew-ymbk-btn sm primary', disabled: enabling }, enabling ? '生成中...' : '一键启用并生成双装命令')
+                )
+              ),
+
+          h('div', { className: 'onenew-un-deploy-card' },
+            h('div', { className: 'onenew-un-deploy-card-top' },
+              h('strong', null, '分别卸载命令（互不影响）'),
+              h('span', { className: 'onenew-un-muted-xs' }, '两条卸载命令完全隔离，各删各的服务')
+            ),
+            h('div', { className: 'onenew-un-uninstall-grid' },
+              h('div', { className: 'onenew-un-uninstall-item' },
+                h('div', { className: 'onenew-un-deploy-card-top' },
+                  h('span', { className: 'onenew-un-uninstall-label' }, '卸载 Caddy (onenew-node)'),
+                  h('button', {
+                    type: 'button',
+                    className: 'onenew-ymbk-btn sm onenew-un-btn-danger',
+                    disabled: !caddyUninstall,
+                    onClick: () => copy('un-caddy', caddyUninstall, '卸载 Caddy 命令'),
+                  }, copiedKey === 'un-caddy' ? '已复制' : '复制卸载 Caddy')
+                ),
+                h('code', { className: 'onenew-un-deploy-code is-compact' }, caddyUninstall || '加载中...')
+              ),
+              h('div', { className: 'onenew-un-uninstall-item' },
+                h('div', { className: 'onenew-un-deploy-card-top' },
+                  h('span', { className: 'onenew-un-uninstall-label' }, '卸载 Yamabiko (tsubasa-tun + ymbk-meter)'),
+                  h('button', {
+                    type: 'button',
+                    className: 'onenew-ymbk-btn sm onenew-un-btn-danger',
+                    disabled: !ymbkUninstall,
+                    onClick: () => copy('un-ymbk', ymbkUninstall, '卸载 Yamabiko 命令'),
+                  }, copiedKey === 'un-ymbk' ? '已复制' : '复制卸载 Yamabiko')
+                ),
+                h('code', { className: 'onenew-un-deploy-code is-compact' }, ymbkUninstall || '加载中...')
+              )
+            )
+          )
+        )
+  );
+}

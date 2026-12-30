@@ -89,4 +89,13 @@ test('node management page mounts UnifiedNodeManagePage and machine list mounts 
  assert.ok(patched.includes('Q.jsx(OnenewAdmin.UnifiedNodeManagePage,{react:H,t:e,get:IL,post:RL,toast:gE,Link:jg,CaddyTable:X5t,useQueryClient:lC})'));
  assert.ok(patched.includes('Q.jsx(OnenewAdmin.MachineYamabikoBadge,{react:H,get:IL,post:RL,toast:gE,machineId:e.original.id})'));
 });
+test('server install card and created modal mount MachineUnifiedInstall with machineId',()=>{
+ const patched=patchBundle(source,'');
+ const rStart=patched.indexOf('function R3t('),rEnd=patched.indexOf('function O3t(',rStart);
+ assert.ok(patched.slice(rStart,rEnd).includes('Q.jsx(OnenewAdmin.MachineUnifiedInstall,{react:H,get:IL,post:RL,toast:gE,machineId:e,caddyCommand:i,loading:l})'));
+ const eStart=patched.indexOf('function e3t('),eEnd=patched.indexOf('const t3t=',eStart);
+ assert.ok(patched.slice(eStart,eEnd).includes('r&&Q.jsx(OnenewAdmin.MachineUnifiedInstall,{react:H,get:IL,post:RL,toast:gE,machineId:r,caddyCommand:t,loading:!1})'));
+ const nStart=patched.indexOf('function n3t('),nEnd=patched.indexOf('function i3t(',nStart);
+ assert.ok(patched.slice(nStart,nEnd).includes('Q.jsx(e3t,{token:d,installCommand:h,machineId:onenewCreatedId,'));
+});
 

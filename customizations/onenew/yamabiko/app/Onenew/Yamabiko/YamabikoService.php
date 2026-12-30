@@ -2314,6 +2314,35 @@ YAML . "\n";
         return 'unset HISTFILE; curl -fsSL "' . $url . '" | bash';
     }
 
+    public static function renderServerMasterInstallCommand(object $server, string $panelUrl): string
+    {
+        $url = rtrim($panelUrl, '/')
+            . '/api/onenew/yamabiko/server/' . (int) $server->id
+            . '/master-sync.sh?token=' . rawurlencode((string) $server->sync_token);
+        return ' unset HISTFILE; curl -fsSL "' . $url . '" | bash';
+    }
+
+    public static function renderCaddyUninstallCommand(): string
+    {
+        return 'for u in caddy.service caddy-updater.service; do systemctl disable --now "$u" 2>/dev/null || true; rm -f "/etc/systemd/system/$u"; done; for u in caddy caddy-updater; do if command -v rc-service >/dev/null 2>&1; then rc-service "$u" stop 2>/dev/null || true; fi; if command -v rc-update >/dev/null 2>&1; then rc-update del "$u" default 2>/dev/null || true; fi; rm -f "/etc/init.d/$u"; done; rm -f /usr/local/bin/caddy /usr/local/bin/caddyctl /usr/local/bin/caddy-updater; rm -rf /etc/caddy; systemctl daemon-reload 2>/dev/null || true; echo "caddy (onenew-node) uninstalled."';
+    }
+
+    public static function renderCombinedInstallCommand(string $caddyInstallCmd, object $server, string $panelUrl): string
+    {
+        $strip = static function (string $cmd): string {
+            $s = trim($cmd);
+            $s = (string) preg_replace('/^unset\s+HISTFILE\s*;\s*/i', '', $s);
+            return trim($s, " \t\r\n;");
+        };
+        $caddyBody = $strip($caddyInstallCmd);
+        $ymbkCmd = self::renderServerMasterInstallCommand($server, $panelUrl);
+        $ymbkBody = $strip($ymbkCmd);
+        if ($caddyBody === '') {
+            return $ymbkCmd;
+        }
+        return ' unset HISTFILE; { ' . $caddyBody . '; } && { ' . $ymbkBody . '; }';
+    }
+
     public static function buildLandingSingboxConfig(object $server): ?array
     {
         if (!((bool) ($server->landing_enabled ?? false))) {

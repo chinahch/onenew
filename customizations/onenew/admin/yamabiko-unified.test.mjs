@@ -5,6 +5,7 @@ import {
   filterYamabikoNodes,
   peerLoadTone,
   buildYamabikoNodePayload,
+  buildCombinedCommandClient,
 } from './src/yamabiko-unified.mjs';
 
 test('peerLoadTone reflects 250-peer capacity thresholds', () => {
@@ -102,4 +103,20 @@ test('buildYamabikoNodePayload shapes standalone and alias payloads cleanly', ()
   assert.deepEqual(alias.group_ids, [5]);
   assert.equal(alias.enabled, false);
   assert.equal('landing_rules' in alias, false);
+});
+
+test('buildCombinedCommandClient chains Caddy and Yamabiko without duplicate HISTFILE', () => {
+  const combined = buildCombinedCommandClient(
+    ' unset HISTFILE; printf "%s\\n" tok | bash install.sh --token-stdin;',
+    'unset HISTFILE; curl -fsSL "https://panel.example.test/api/onenew/yamabiko/server/1/master-sync.sh?token=abc" | bash'
+  );
+  assert.equal(
+    combined,
+    ' unset HISTFILE; { printf "%s\\n" tok | bash install.sh --token-stdin; } && { curl -fsSL "https://panel.example.test/api/onenew/yamabiko/server/1/master-sync.sh?token=abc" | bash; }'
+  );
+  assert.equal(
+    buildCombinedCommandClient('', 'unset HISTFILE; curl -fsSL https://x | bash'),
+    ' unset HISTFILE; curl -fsSL https://x | bash'
+  );
+  assert.equal(buildCombinedCommandClient('printf tok | bash', ''), '');
 });

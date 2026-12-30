@@ -501,4 +501,78 @@ final class YamabikoSecurityTest extends TestCase
         self::assertContains($sid, $allData['synced_ids'] ?? []);
         self::assertGreaterThan($rev1, (int) ($allData['wanted_revs'][$sid] ?? 0));
     }
+
+    public function test_machine_unified_deploy_and_separate_uninstall_commands(): void
+    {
+        $caddyUninstall = YamabikoService::renderCaddyUninstallCommand();
+        self::assertStringContainsString('caddy.service', $caddyUninstall);
+        self::assertStringContainsString('/etc/caddy', $caddyUninstall);
+        self::assertStringContainsString('/usr/local/bin/caddy', $caddyUninstall);
+        self::assertStringNotContainsString('tsubasa', $caddyUninstall);
+        self::assertStringNotContainsString('ymbk', $caddyUninstall);
+
+        $ymbkUninstall = YamabikoService::renderServerUninstallCommand();
+        self::assertStringContainsString('tsubasa', $ymbkUninstall);
+        self::assertStringContainsString('ymbk-meter', $ymbkUninstall);
+        self::assertStringNotContainsString('/etc/caddy', $ymbkUninstall);
+        self::assertStringNotContainsString('caddy.service', $ymbkUninstall);
+
+        $srvStub = (object) ['id' => 42, 'sync_token' => 'tok_combined_test_12345'];
+        $combined = YamabikoService::renderCombinedInstallCommand(
+            ' unset HISTFILE; printf \'%s\n\' \'mach_tok\' | bash install.sh --token-stdin',
+            $srvStub,
+            'https://panel.example.test'
+        );
+        self::assertStringStartsWith(' unset HISTFILE; ', $combined);
+        self::assertStringContainsString('} && {', $combined);
+        self::assertStringContainsString('install.sh --token-stdin', $combined);
+        self::assertStringContainsString('master-sync.sh?token=tok_combined_test_12345', $combined);
+
+        if (!\Illuminate\Support\Facades\Schema::hasTable('v2_server_machine')) {
+            return;
+        }
+        $now = time();
+        $machineId = DB::table('v2_server_machine')->insertGetId([
+            'name' => 'Dual Deploy VPS',
+            'token' => 'tok_dual_machine_' . bin2hex(random_bytes(8)),
+            'is_active' => true,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        $controller = new \App\Onenew\Yamabiko\YamabikoAdminController();
+        $before = $controller->machineDeployCommands(
+            \Illuminate\Http\Request::create('https://panel.example.test/api/onenew/admin/yamabiko/machine/' . $machineId . '/deploy-commands', 'GET'),
+            $machineId
+        )->getData(true);
+        self::assertFalse($before['linked'] ?? true);
+        self::assertSame($caddyUninstall, $before['caddy_uninstall_command'] ?? '');
+        self::assertSame($ymbkUninstall, $before['yamabiko_uninstall_command'] ?? '');
+
+        $enabled1 = $controller->enableMachineYamabiko(
+            \Illuminate\Http\Request::create('https://panel.example.test/api/onenew/admin/yamabiko/machine/' . $machineId . '/enable', 'POST', [
+                'host' => '198.51.100.77',
+            ]),
+            $machineId
+        )->getData(true);
+        self::assertTrue($enabled1['linked'] ?? false);
+        self::assertSame('198.51.100.77', $enabled1['server']['host'] ?? null);
+        self::assertStringContainsString('master-sync.sh', $enabled1['yamabiko_install_command'] ?? '');
+        self::assertStringContainsString('} && {', $enabled1['combined_install_command'] ?? '');
+        self::assertSame($caddyUninstall, $enabled1['caddy_uninstall_command'] ?? '');
+        self::assertSame($ymbkUninstall, $enabled1['yamabiko_uninstall_command'] ?? '');
+
+        // Calling enable again updates the existing linked row instead of duplicating it.
+        $enabled2 = $controller->enableMachineYamabiko(
+            \Illuminate\Http\Request::create('https://panel.example.test/api/onenew/admin/yamabiko/machine/' . $machineId . '/enable', 'POST', [
+                'host' => '198.51.100.88',
+            ]),
+            $machineId
+        )->getData(true);
+        self::assertSame('198.51.100.88', $enabled2['server']['host'] ?? null);
+        self::assertSame(
+            1,
+            DB::table('v2_onenew_yamabiko_servers')->where('machine_id', $machineId)->count()
+        );
+    }
 }

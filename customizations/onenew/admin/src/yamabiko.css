@@ -995,3 +995,156 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Unified Server Deploy & Separate Uninstall (v2) */
+.onenew-un-deploy {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(148, 163, 184, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onenew-un-deploy-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.onenew-un-deploy-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.onenew-un-deploy-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  opacity: 0.72;
+}
+
+.onenew-un-deploy-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onenew-un-deploy-card {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 8px;
+  padding: 10px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dark .onenew-un-deploy-card {
+  background: #0f172a;
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.onenew-un-deploy-card.is-accent {
+  border-color: rgba(37, 99, 235, 0.42);
+  background: rgba(37, 99, 235, 0.04);
+}
+
+.dark .onenew-un-deploy-card.is-accent {
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.onenew-un-deploy-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.onenew-un-deploy-note {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+.onenew-un-enable-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.onenew-un-enable-row input {
+  flex: 1 1 220px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: #ffffff;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.dark .onenew-un-enable-row input {
+  background: #020617;
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.onenew-un-deploy-code {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.04);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.dark .onenew-un-deploy-code {
+  background: rgba(2, 6, 23, 0.65);
+}
+
+.onenew-un-deploy-code.is-dark {
+  background: #09090b;
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.25);
+}
+
+.onenew-un-deploy-code.is-compact {
+  max-height: 92px;
+  overflow-y: auto;
+  font-size: 11px;
+}
+
+.onenew-un-uninstall-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.onenew-un-uninstall-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onenew-un-uninstall-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .onenew-un-uninstall-grid {
+    grid-template-columns: 1fr;
+  }
+}

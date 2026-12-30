@@ -1256,4 +1256,132 @@ class YamabikoAdminController extends Controller
             'nodes' => $nodeItems,
         ])->header('Cache-Control', 'no-store');
     }
+
+    public function machineDeployCommands(Request $request, int $machineId): JsonResponse
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasTable('v2_server_machine')) {
+            return response()->json(['message' => '服务器表不存在'], 404);
+        }
+        $machine = DB::table('v2_server_machine')->where('id', $machineId)->first();
+        if (!$machine) {
+            return response()->json(['message' => '服务器不存在'], 404);
+        }
+        $srv = \Illuminate\Support\Facades\Schema::hasColumn('v2_onenew_yamabiko_servers', 'machine_id')
+            ? DB::table('v2_onenew_yamabiko_servers')->where('machine_id', $machineId)->orderBy('id')->first()
+            : null;
+        $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
+
+        $caddyInstallCmd = '';
+        if (!empty($machine->token) && class_exists(\App\Onenew\NodeInstallCommand::class)) {
+            try {
+                $caddyInstallCmd = \App\Onenew\NodeInstallCommand::make($panelUrl, (string) $machine->token, (int) $machine->id);
+            } catch (\Throwable) {
+                $caddyInstallCmd = '';
+            }
+        }
+
+        $suggestedHost = '';
+        if ($srv && !empty($srv->host)) {
+            $suggestedHost = (string) $srv->host;
+        } elseif (\Illuminate\Support\Facades\Schema::hasTable('v2_server')) {
+            try {
+                $h = DB::table('v2_server')
+                    ->where('machine_id', $machineId)
+                    ->whereNotNull('host')
+                    ->where('host', '!=', '')
+                    ->orderBy('id')
+                    ->value('host');
+                if (is_string($h) && trim($h) !== '') {
+                    $suggestedHost = trim($h);
+                }
+            } catch (\Throwable) {
+                // Ignore optional lookup error.
+            }
+        }
+        if ($suggestedHost === '' && !empty($machine->notes) && preg_match('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', (string) $machine->notes, $m)) {
+            $suggestedHost = $m[0];
+        }
+
+        $ymbkInstallCmd = $srv ? YamabikoService::renderServerMasterInstallCommand($srv, $panelUrl) : '';
+        $combinedCmd = $srv ? YamabikoService::renderCombinedInstallCommand($caddyInstallCmd, $srv, $panelUrl) : '';
+
+        return response()->json([
+            'machine_id' => (int) $machine->id,
+            'machine_name' => (string) ($machine->name ?? ('#' . $machine->id)),
+            'linked' => $srv !== null,
+            'suggested_host' => $suggestedHost,
+            'server' => $srv ? [
+                'id' => (int) $srv->id,
+                'name' => (string) $srv->name,
+                'host' => (string) $srv->host,
+                'enabled' => (bool) $srv->enabled,
+                'ws_online' => (bool) \Illuminate\Support\Facades\Cache::get('ymbk_ws_alive:' . (int) $srv->id),
+            ] : null,
+            'combined_install_command' => $combinedCmd,
+            'caddy_install_command' => $caddyInstallCmd,
+            'yamabiko_install_command' => $ymbkInstallCmd,
+            'caddy_uninstall_command' => YamabikoService::renderCaddyUninstallCommand(),
+            'yamabiko_uninstall_command' => YamabikoService::renderServerUninstallCommand(),
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function enableMachineYamabiko(Request $request, int $machineId): JsonResponse
+    {
+        $data = $request->validate([
+            'host' => 'required|string|max:255',
+            'name' => 'nullable|string|max:100',
+        ]);
+        if (!\Illuminate\Support\Facades\Schema::hasTable('v2_server_machine')) {
+            return response()->json(['message' => '服务器表不存在'], 404);
+        }
+        $machine = DB::table('v2_server_machine')->where('id', $machineId)->first();
+        if (!$machine) {
+            return response()->json(['message' => '服务器不存在'], 404);
+        }
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('v2_onenew_yamabiko_servers', 'machine_id')) {
+            return response()->json(['message' => '数据库尚未迁移 machine_id 字段'], 500);
+        }
+
+        $host = trim((string) $data['host']);
+        $name = trim((string) ($data['name'] ?? ''));
+        $existing = DB::table('v2_onenew_yamabiko_servers')->where('machine_id', $machineId)->orderBy('id')->first();
+        if ($existing) {
+            $update = [
+                'host' => $host,
+                'enabled' => true,
+                'updated_at' => now(),
+            ];
+            if ($name !== '') {
+                $update['name'] = $name;
+            }
+            DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $existing->id)->update($update);
+            $sid = (int) $existing->id;
+        } else {
+            $sid = DB::table('v2_onenew_yamabiko_servers')->insertGetId([
+                'machine_id' => $machineId,
+                'name' => $name !== '' ? $name : (string) ($machine->name ?? ('machine-' . $machineId)),
+                'host' => $host,
+                'udp_port_start' => 15300,
+                'udp_port_end' => 15331,
+                'tcp_listen_port' => 443,
+                'look_mode' => 'quic',
+                'look_site' => YamabikoService::DEFAULT_LOOK_SITE,
+                'look_name' => YamabikoService::DEFAULT_LOOK_NAME,
+                'tun_addr' => '10.9.0.1/24',
+                'hop_interval' => '10m',
+                'paths' => 4,
+                'streams_tcp' => true,
+                'sync_token' => bin2hex(random_bytes(24)),
+                'kcp_psk' => bin2hex(random_bytes(24)),
+                'enabled' => true,
+                'remarks' => '统一服务器管理自动关联',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        YamabikoService::notifyServerSync($sid, null, 'server_saved');
+
+        return $this->machineDeployCommands($request, $machineId);
+    }
 }
