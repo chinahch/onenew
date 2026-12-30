@@ -157,7 +157,7 @@ final class YamabikoSecurityTest extends TestCase
         self::assertStringContainsString('TimeoutStartSec=180', $script);
         self::assertStringContainsString('/usr/local/bin/tsubasa-tun.new', $script);
         self::assertStringContainsString('-look-site "blog.example.test@127.0.0.1:8443"', $script);
-        self::assertStringContainsString('v313.70-p250', $script);
+        self::assertStringContainsString('v314.03-p250', $script);
         self::assertStringContainsString('ymbk-meter-v1.4.1', $script);
 
         $uninstall = YamabikoService::renderNodeUninstallCommands($node);

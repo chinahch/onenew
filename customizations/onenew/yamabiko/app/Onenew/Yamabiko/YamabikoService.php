@@ -9,11 +9,11 @@ use Illuminate\Support\Facades\Schema;
 
 final class YamabikoService
 {
-    public const DEFAULT_TSUBASA_VERSION = 'v313.70-p250';
-    public const DEFAULT_TSUBASA_RELEASE_BASE = 'https://github.com/chinahch/onenew/releases/download/tsubasa-tun-v313.70-p250';
-    public const DEFAULT_TSUBASA_AMD64_SHA256 = 'dda59fefb03bb3e80dafe45cefc322414c5c2186a13affc63db16106f8505c3d';
-    public const DEFAULT_TSUBASA_ARM64_SHA256 = 'a0d5a8c9fd0411ed14303e3ad078f74145785156541e3d924174f37f2e854fd0';
-    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v313.70/yamabiko-313.70-windows-amd64.zip';
+    public const DEFAULT_TSUBASA_VERSION = 'v314.03-p250';
+    public const DEFAULT_TSUBASA_RELEASE_BASE = 'https://github.com/chinahch/onenew/releases/download/tsubasa-tun-v314.03-p250';
+    public const DEFAULT_TSUBASA_AMD64_SHA256 = '20ce9ee0dd556c8a08503a49c7c6df697587be5fca06e05b2644c0e995c35e08';
+    public const DEFAULT_TSUBASA_ARM64_SHA256 = 'acaa2f09ed6e58fcbee77bb9bf1bd44a8f7e15d794829e387b1f5f5fd8f51725';
+    public const DEFAULT_CLIENT_ZIP_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v314.03/yamabiko-314.03-windows-amd64.zip';
     public const DEFAULT_SINGBOX_VERSION = 'v1.12.12';
     public const DEFAULT_METER_VERSION = '1.4.1';
     public const DEFAULT_METER_AMD64_URL = 'https://github.com/chinahch/onenew/releases/download/ymbk-meter-v1.4.1/ymbk-meter-linux-amd64';
