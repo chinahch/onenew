@@ -64,4 +64,35 @@ class MachineEgressTest extends TestCase
         $machine->delete();
         $this->assertFalse(DB::table('v2_server_machine_egress')->where('machine_id',$machine->id)->exists());
     }
+
+    public function test_socks_landing_defaults_to_prefer_ipv4_unless_explicitly_overridden(): void
+    {
+        [$machine, $node] = $this->fixture();
+        $node->custom_outbounds = [
+            ['tag' => 'landing_21', 'protocol' => 'socks', 'settings' => ['server' => '198.51.100.1', 'server_port' => 8001]],
+        ];
+        $node->save();
+
+        // No machine egress row -> automatic prefer_ipv4 for SOCKS landings
+        $this->assertSame('prefer_ipv4', MachineEgress::forNode($node));
+
+        // Explicit inherit still defaults to prefer_ipv4
+        MachineEgress::save($machine, 'inherit', []);
+        $this->assertSame('prefer_ipv4', MachineEgress::forNode($node));
+
+        // Explicit default or prefer_ipv6 overrides the automatic SOCKS default
+        MachineEgress::save($machine, 'default', []);
+        $this->assertSame('default', MachineEgress::forNode($node));
+        MachineEgress::save($machine, 'prefer_ipv6', []);
+        $this->assertSame('prefer_ipv6', MachineEgress::forNode($node));
+
+        // Non-SOCKS landing keeps null when unset/inherit
+        $hyNode = Server::create([
+            'name' => 'hy-node', 'type' => 'vless', 'host' => 'example2.test', 'port' => 444, 'server_port' => 444,
+            'rate' => '1', 'machine_id' => $machine->id, 'enabled' => true, 'show' => true,
+            'custom_outbounds' => [['tag' => 'landing_34', 'protocol' => 'hysteria2', 'settings' => ['server' => '198.51.100.2', 'server_port' => 11726]]],
+        ]);
+        MachineEgress::save($machine, 'inherit', []);
+        $this->assertNull(MachineEgress::forNode($hyNode));
+    }
 }

@@ -3154,11 +3154,22 @@ PS;
             ];
         }
         $prefVal = strtolower(trim($ipPrefer));
+        $hasSocksLanding = false;
+        foreach ($outbounds as $ob) {
+            if (is_array($ob) && strtolower((string) ($ob['type'] ?? '')) === 'socks') {
+                $hasSocksLanding = true;
+                break;
+            }
+        }
         $resolveRules = [];
         if ($prefVal === 'v4') {
             $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'ipv4_only'];
         } elseif ($prefVal === 'v6') {
             $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'ipv6_only'];
+        } elseif ($hasSocksLanding) {
+            // Resolve locally before sending to SOCKS5 landings so upstream domain-based
+            // blocks (0x02) and IPv6-less proxies (0x01) do not break ChatGPT/OpenAI.
+            $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'prefer_ipv4'];
         }
         $rules = array_merge(
             [['inbound' => $sniffInbounds, 'action' => 'sniff']],

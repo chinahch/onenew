@@ -346,6 +346,12 @@ final class YamabikoSecurityTest extends TestCase
         self::assertSame('landing_sel', $cfg['route']['final'] ?? null);
 
         $rules = $cfg['route']['rules'] ?? [];
+        self::assertSame('sniff', $rules[0]['action'] ?? null);
+        self::assertSame([
+            'inbound' => ['ymbk-node-redirect', 'ymbk-meter-socks'],
+            'action' => 'resolve',
+            'strategy' => 'prefer_ipv4',
+        ], $rules[1] ?? null);
         $ssrfIdx = null;
         $blockIdx = null;
         $landingRuleIdx = null;

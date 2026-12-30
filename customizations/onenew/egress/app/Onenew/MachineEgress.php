@@ -10,17 +10,34 @@ use Illuminate\Validation\ValidationException;
 
 final class MachineEgress
 {
+    private static function hasSocksLanding(Server $node): bool
+    {
+        foreach ((array) ($node->custom_outbounds ?? []) as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $proto = strtolower((string) ($item['protocol'] ?? ($item['type'] ?? '')));
+            if ($proto === 'socks') {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static function forNode(Server $node): ?string
     {
-        if (!$node->machine_id) {
-            return null;
+        $explicit = null;
+        if ($node->machine_id) {
+            $row = DB::table('v2_server_machine_egress')->where('machine_id', $node->machine_id)->first();
+            if ($row) {
+                $overrides = json_decode($row->node_overrides, true) ?: [];
+                $explicit = EgressPolicy::effective($row->mode, $overrides[(string) $node->id] ?? [], $node->onenew_identity);
+            }
         }
-        $row = DB::table('v2_server_machine_egress')->where('machine_id', $node->machine_id)->first();
-        if (!$row) {
-            return null;
+        if ($explicit !== null) {
+            return $explicit;
         }
-        $overrides = json_decode($row->node_overrides, true) ?: [];
-        return EgressPolicy::effective($row->mode, $overrides[(string) $node->id] ?? [], $node->onenew_identity);
+        return self::hasSocksLanding($node) ? 'prefer_ipv4' : null;
     }
 
     public static function settings(ServerMachine $machine): array
