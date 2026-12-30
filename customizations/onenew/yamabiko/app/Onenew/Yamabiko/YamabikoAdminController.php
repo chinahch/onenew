@@ -89,6 +89,25 @@ class YamabikoAdminController extends Controller
             ->map(fn ($g) => ['id' => (int) $g->id, 'name' => (string) $g->name])
             ->values();
 
+        $routes = [];
+        try {
+            if (\Illuminate\Support\Facades\Schema::hasTable('v2_server_route')) {
+                $routes = DB::table('v2_server_route')
+                    ->orderBy('id')
+                    ->get(['id', 'remarks', 'action'])
+                    ->map(fn ($r) => [
+                        'id' => (int) $r->id,
+                        'remarks' => (string) ($r->remarks ?? ('#' . $r->id)),
+                        'action' => (string) ($r->action ?? 'block'),
+                    ])
+                    ->values()
+                    ->all();
+            }
+        } catch (\Throwable) {
+            $routes = [];
+        }
+        $defaultRouteIds = YamabikoService::defaultRouteIds();
+
         $rawNodes = DB::table('v2_onenew_yamabiko_nodes')
             ->orderBy('sort')
             ->orderBy('id')
@@ -129,6 +148,7 @@ class YamabikoAdminController extends Controller
                     'channel' => (string) $eff->channel,
                     'server_id' => (int) $eff->server_id,
                     'group_ids' => YamabikoService::parseGroupIds($n->group_ids ?? null),
+                    'route_ids' => YamabikoService::parseRouteIds($eff->route_ids ?? null),
                     'host' => (string) $eff->host,
                     'port' => (int) $eff->port,
                     'kcp_public_port' => isset($eff->kcp_public_port) && $eff->kcp_public_port !== null ? (int) $eff->kcp_public_port : null,
@@ -218,6 +238,8 @@ class YamabikoAdminController extends Controller
             'servers' => $servers,
             'nodes' => $nodes,
             'groups' => $groups,
+            'routes' => $routes,
+            'default_route_ids' => $defaultRouteIds,
             'landings' => $landings,
             'self_steal_sites' => $selfStealSites,
             'peers' => $peers,
@@ -312,6 +334,11 @@ class YamabikoAdminController extends Controller
         ];
 
         $id = $data['id'] ?? null;
+        if (array_key_exists('route_ids', $data)) {
+            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
+        } elseif (empty($id)) {
+            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
+        }
         if ($id) {
             $exists = DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $id)->exists();
             if (!$exists) {
@@ -391,6 +418,11 @@ class YamabikoAdminController extends Controller
         }
 
         $id = $data['id'] ?? null;
+        if (array_key_exists('route_ids', $data)) {
+            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
+        } elseif (empty($id)) {
+            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
+        }
         $dup = DB::table('v2_onenew_yamabiko_peers')
             ->where('server_id', (int) $server->id)
             ->where('name', $data['name'])
@@ -548,6 +580,8 @@ class YamabikoAdminController extends Controller
             'server_id' => 'required|integer|min:1',
             'group_ids' => 'nullable|array',
             'group_ids.*' => 'integer|min:1',
+            'route_ids' => 'nullable|array',
+            'route_ids.*' => 'integer|min:1',
             'host' => 'required|string|max:255',
             'port' => 'required|integer|min:1|max:65535',
             'kcp_public_port' => 'nullable|integer|min:1|max:65535',
@@ -598,6 +632,11 @@ class YamabikoAdminController extends Controller
                 return response()->json(['message' => '不能多层嵌套复用，请直接复用原始节点'], 422);
             }
             $id = $data['id'] ?? null;
+        if (array_key_exists('route_ids', $data)) {
+            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
+        } elseif (empty($id)) {
+            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
+        }
             $aliasEnabled = array_key_exists('enabled', $data) ? (bool) $data['enabled'] : true;
             $aliasGroups = YamabikoService::parseGroupIds($data['group_ids'] ?? []);
             if ($aliasEnabled && (bool) $target->enabled && (string) $target->channel === 'yamabiko') {
@@ -634,6 +673,7 @@ class YamabikoAdminController extends Controller
                 'channel' => (string) $target->channel,
                 'server_id' => (int) $target->server_id,
                 'group_ids' => json_encode($aliasGroups),
+                'route_ids' => null,
                 'host' => (string) $target->host,
                 'port' => (int) $target->port,
                 'landing_enabled' => false,
@@ -825,6 +865,11 @@ class YamabikoAdminController extends Controller
         }
 
         $id = $data['id'] ?? null;
+        if (array_key_exists('route_ids', $data)) {
+            $payload['route_ids'] = json_encode(YamabikoService::parseRouteIds($data['route_ids'] ?? []));
+        } elseif (empty($id)) {
+            $payload['route_ids'] = json_encode(YamabikoService::defaultRouteIds());
+        }
         if ((bool) $payload['enabled'] && $channel === 'yamabiko') {
             $simNode = (object) [
                 'id' => $id ? (int) $id : 0,

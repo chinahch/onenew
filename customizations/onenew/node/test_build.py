@@ -49,6 +49,10 @@ class BuildTest(unittest.TestCase):
                 builder.validate_source(root)
             features.append('onenew-listener-lifecycle-v1')
             path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'overlays'):
+                builder.validate_source(root)
+            features.append('onenew-route-precedence-v1')
+            path.write_text(json.dumps(manifest))
             self.assertEqual(builder.validate_source(root), manifest)
 
     def test_version_metadata_matches_installer_and_release_catalog(self):

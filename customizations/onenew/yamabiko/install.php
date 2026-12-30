@@ -279,4 +279,11 @@ PHP
             // Machine-level events (e.g., sync.nodes)
 PHP
     );
+
+    $routeObserver = $root . '/app/Observers/ServerRouteObserver.php';
+    replaceOnce(
+        $routeObserver,
+        "        foreach (\$servers as \$server) {\n            NodeSyncService::notifyConfigUpdated(\$server->id);\n        }",
+        "        foreach (\$servers as \$server) {\n            NodeSyncService::notifyConfigUpdated(\$server->id);\n        }\n        \\App\\Onenew\\Yamabiko\\YamabikoService::notifyRouteUpdated(\$routeId);"
+    );
 }

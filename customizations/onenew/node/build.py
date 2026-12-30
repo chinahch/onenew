@@ -13,6 +13,7 @@ def validate_source(source):
     required.add('onenew-udp-headroom-v1')
     required.add('onenew-staged-health-v2')
     required.add('onenew-listener-lifecycle-v1')
+    required.add('onenew-route-precedence-v1')
     if manifest.get('upstream_commit') != UPSTREAM or not required.issubset(manifest.get('features', [])):
         raise ValueError('Requires pinned dual-kernel source and all Onenew overlays')
     return manifest

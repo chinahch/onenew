@@ -206,12 +206,13 @@ const nextAvailablePort = (nodes) => {
   return p;
 };
 
-const emptyNode = (serverId, channel = 'yamabiko', port = 1083) => ({
+const emptyNode = (serverId, channel = 'yamabiko', port = 1083, defaultRouteIds = []) => ({
   id: null,
   name: '',
   channel,
   server_id: serverId || '',
   group_ids: [],
+  route_ids: [...(Array.isArray(defaultRouteIds) ? defaultRouteIds : [])],
   host: '127.0.0.1',
   port: port || 1083,
   kcp_public_port: '',
@@ -364,10 +365,13 @@ export function YamabikoPage({ react: React, get, post }) {
     ? (data.peers || []).filter(p => p.server_id === selectedServer.id)
     : [];
   const allGroups = data.groups || [];
+  const allRoutes = data.routes || [];
+  const defaultRouteIds = Array.isArray(data.default_route_ids) ? data.default_route_ids : [];
   const allNodes = data.nodes || [];
   const allLandings = data.landings || [];
   const selfStealSites = Array.isArray(data.self_steal_sites) ? data.self_steal_sites : [];
   const groupNameMap = Object.fromEntries(allGroups.map(g => [g.id, g.name]));
+  const routeNameMap = Object.fromEntries(allRoutes.map(r => [r.id, r.remarks]));
   const serverNameMap = Object.fromEntries((data.servers || []).map(s => [s.id, s.name]));
   const landingNameMap = Object.fromEntries(allLandings.map(l => [l.id, l.name]));
 
@@ -465,6 +469,7 @@ export function YamabikoPage({ react: React, get, post }) {
         channel: nodeModal.channel,
         server_id: Number(nodeModal.server_id),
         group_ids: nodeModal.group_ids || [],
+        route_ids: Array.isArray(nodeModal.route_ids) ? nodeModal.route_ids.map(Number).filter(n => n > 0) : [],
         host: nodeModal.host,
         port: Number(nodeModal.port),
         landing_enabled: !!(nodeModal.landing_enabled && nodeModal.landing_id),
@@ -787,7 +792,7 @@ export function YamabikoPage({ react: React, get, post }) {
           type: 'button',
           className: 'onenew-ymbk-btn primary',
           disabled: !(data.servers || []).length,
-          onClick: () => setNodeModal(emptyNode(selectedServerId || data.servers?.[0]?.id || '', 'yamabiko', nextAvailablePort(allNodes))),
+          onClick: () => setNodeModal(emptyNode(selectedServerId || data.servers?.[0]?.id || '', 'yamabiko', nextAvailablePort(allNodes), defaultRouteIds)),
         }, '新建 SOCKS 节点')
       ),
       !allNodes.length
@@ -864,6 +869,13 @@ export function YamabikoPage({ react: React, get, post }) {
                           : h('span', { className: 'onenew-ymbk-badge muted' }, '直连')),
                       (!n.alias_of && Array.isArray(n.landing_rules) && n.landing_rules.length > 0)
                         ? h('span', { className: 'onenew-ymbk-badge ok', style: { marginLeft: '4px' } }, `+${n.landing_rules.length}分流`)
+                        : null,
+                      (!n.alias_of && Array.isArray(n.route_ids) && n.route_ids.length > 0)
+                        ? h('span', {
+                            className: 'onenew-ymbk-badge muted',
+                            style: { marginLeft: '4px' },
+                            title: `路由组：${n.route_ids.map(id => routeNameMap[id] || `#${id}`).join('、')}`,
+                          }, `${n.route_ids.length}路由组`)
                         : null,
                       (() => {
                         if (n.alias_of) return null;
@@ -1224,6 +1236,32 @@ export function YamabikoPage({ react: React, get, post }) {
                   );
                 })
               )
+        ),
+        !nodeModal.alias_of && h('div', { className: 'onenew-ymbk-field' },
+          h('strong', null, '路由组（屏蔽/分流）'),
+          !allRoutes.length
+            ? h('span', { className: 'onenew-ymbk-note' }, '暂无路由组（可在「路由管理」中添加）')
+            : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '4px' } },
+                allRoutes.map(r => {
+                  const checked = (nodeModal.route_ids || []).includes(r.id);
+                  return h('label', { key: r.id, style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
+                    h('input', {
+                      type: 'checkbox',
+                      style: { width: 'auto' },
+                      checked,
+                      onChange: e => {
+                        const prev = Array.isArray(nodeModal.route_ids) ? nodeModal.route_ids : [];
+                        const next = e.target.checked
+                          ? [...new Set([...prev, r.id])]
+                          : prev.filter(id => id !== r.id);
+                        setNodeModal({ ...nodeModal, route_ids: next });
+                      },
+                    }),
+                    r.remarks
+                  );
+                })
+              ),
+          h('div', { className: 'onenew-ymbk-note', style: { marginTop: '4px' } }, '默认勾选新闻、敏感、BT；拦截规则优先于落地出口生效。')
         ),
         h('label', { className: 'onenew-ymbk-field' }, '备注',
           h('textarea', { rows: 2, value: nodeModal.remarks || '', onChange: e => setNodeModal({ ...nodeModal, remarks: e.target.value }) })),

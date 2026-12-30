@@ -48,6 +48,7 @@ jobs:
           python3 onenew/customizations/onenew/node/runtime-log-patch.py --source prepared
           python3 onenew/customizations/onenew/node/live-bandwidth-patch.py --source prepared
           python3 onenew/customizations/onenew/node/udp-headroom-patch.py --source prepared
+          python3 onenew/customizations/onenew/node/route-precedence-patch.py --source prepared
           python3 onenew/customizations/onenew/node/diskless-caddy-patch.py --source prepared
           gofmt -w prepared/internal/probe/probe.go prepared/internal/probe/stages.go prepared/internal/probe/stages_test.go
       - name: Verify panel health scheduling
@@ -66,6 +67,7 @@ jobs:
           python3 onenew/customizations/onenew/node/test_hot_apply.py
           python3 onenew/customizations/onenew/node/test_runtime_log_patch.py
           python3 onenew/customizations/onenew/node/test_udp_headroom_patch.py
+          python3 onenew/customizations/onenew/node/test_route_precedence_patch.py
           python3 onenew/customizations/onenew/node/test_installer.py
           python3 onenew/customizations/onenew/node/test_token_validation.py
           python3 onenew/customizations/onenew/node/test_service_health.py

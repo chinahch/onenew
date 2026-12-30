@@ -5,6 +5,7 @@ namespace App\Onenew\Yamabiko;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Facades\Schema;
 
 final class YamabikoService
 {
@@ -31,6 +32,7 @@ final class YamabikoService
         'www.intel.com',
     ];
     public const LANDING_REDIRECT_PORT = 12345;
+    public const DEFAULT_ROUTE_REMARKS = ['新闻', '敏感', 'BT'];
 
     public static function bumpServerWantedRev(int $serverId): int
     {
@@ -126,6 +128,32 @@ final class YamabikoService
             }
             foreach (array_keys($serverIds) as $sid) {
                 self::notifyServerSync($sid, null, 'landing_updated');
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    public static function notifyRouteUpdated(int $routeId): void
+    {
+        if ($routeId <= 0) {
+            return;
+        }
+        try {
+            if (!Schema::hasTable('v2_onenew_yamabiko_nodes') || !Schema::hasColumn('v2_onenew_yamabiko_nodes', 'route_ids')) {
+                return;
+            }
+            $rows = DB::table('v2_onenew_yamabiko_nodes')
+                ->whereNull('alias_of')
+                ->where('enabled', true)
+                ->get(['id', 'server_id', 'route_ids']);
+            $serverIds = [];
+            foreach ($rows as $r) {
+                if (in_array($routeId, self::parseRouteIds($r->route_ids ?? null), true)) {
+                    $serverIds[(int) $r->server_id] = true;
+                }
+            }
+            foreach (array_keys($serverIds) as $sid) {
+                self::notifyServerSync($sid, null, 'route_updated');
             }
         } catch (\Throwable) {
         }
@@ -1145,6 +1173,151 @@ MBLK;
         $ids = array_values(array_unique($ids));
         sort($ids);
         return $ids;
+    }
+
+    /**
+     * @return int[]
+     */
+    public static function parseRouteIds(mixed $raw): array
+    {
+        return self::parseGroupIds($raw);
+    }
+
+    /**
+     * @return int[]
+     */
+    public static function defaultRouteIds(): array
+    {
+        try {
+            if (!Schema::hasTable('v2_server_route')) {
+                return [];
+            }
+            return DB::table('v2_server_route')
+                ->whereIn('remarks', self::DEFAULT_ROUTE_REMARKS)
+                ->orderBy('id')
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->filter(fn ($id) => $id > 0)
+                ->values()
+                ->all();
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @return array{block: array<int, array<string, mixed>>, direct: array<int, array<string, mixed>>}
+     */
+    public static function compileNodeRouteGroupRules(object $node): array
+    {
+        $out = ['block' => [], 'direct' => []];
+        $routeIds = self::parseRouteIds($node->route_ids ?? null);
+        if (empty($routeIds)) {
+            return $out;
+        }
+        try {
+            if (!Schema::hasTable('v2_server_route')) {
+                return $out;
+            }
+            $rows = DB::table('v2_server_route')
+                ->whereIn('id', $routeIds)
+                ->orderBy('id')
+                ->get(['id', 'match', 'action', 'action_value']);
+        } catch (\Throwable) {
+            return $out;
+        }
+        foreach ($rows as $row) {
+            $rawMatch = $row->match ?? null;
+            $items = is_array($rawMatch) ? $rawMatch : (json_decode((string) $rawMatch, true) ?: []);
+            if (!is_array($items) || empty($items)) {
+                continue;
+            }
+            $domains = [];
+            $domainSuffixes = [];
+            $domainKeywords = [];
+            $domainRegexes = [];
+            $ipCidrs = [];
+            foreach ($items as $item) {
+                if (!is_string($item)) {
+                    continue;
+                }
+                $item = trim($item);
+                if ($item === '') {
+                    continue;
+                }
+                $lower = strtolower($item);
+                if (str_starts_with($lower, 'geosite:') || str_starts_with($lower, 'geoip:')) {
+                    continue;
+                }
+                if (str_starts_with($lower, 'full:')) {
+                    $v = strtolower(trim(substr($item, 5)));
+                    if ($v !== '') {
+                        $domains[$v] = $v;
+                    }
+                    continue;
+                }
+                if (str_starts_with($lower, 'keyword:')) {
+                    $v = strtolower(trim(substr($item, 8)));
+                    if ($v !== '') {
+                        $domainKeywords[$v] = $v;
+                    }
+                    continue;
+                }
+                if (str_starts_with($lower, 'regexp:')) {
+                    $v = trim(substr($item, 7));
+                    if ($v !== '') {
+                        $domainRegexes[$v] = $v;
+                    }
+                    continue;
+                }
+                if (str_contains($item, '/')) {
+                    $ipCidrs[$item] = $item;
+                    continue;
+                }
+                if (filter_var($item, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                    $cidr = $item . '/32';
+                    $ipCidrs[$cidr] = $cidr;
+                    continue;
+                }
+                if (filter_var($item, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+                    $cidr = $item . '/128';
+                    $ipCidrs[$cidr] = $cidr;
+                    continue;
+                }
+                if (str_starts_with($lower, 'domain:')) {
+                    $item = substr($item, 7);
+                }
+                $item = strtolower(ltrim(trim($item), '*.'));
+                $item = trim($item, '.');
+                if ($item !== '') {
+                    $domainSuffixes[$item] = $item;
+                }
+            }
+            $action = strtolower(trim((string) ($row->action ?? 'block')));
+            if ($action === 'direct') {
+                $bucket = 'direct';
+                $target = ['outbound' => 'direct'];
+            } else {
+                $bucket = 'block';
+                $target = ['action' => 'reject'];
+            }
+            if (!empty($domains)) {
+                $out[$bucket][] = array_merge(['domain' => array_values($domains)], $target);
+            }
+            if (!empty($domainSuffixes)) {
+                $out[$bucket][] = array_merge(['domain_suffix' => array_values($domainSuffixes)], $target);
+            }
+            if (!empty($domainKeywords)) {
+                $out[$bucket][] = array_merge(['domain_keyword' => array_values($domainKeywords)], $target);
+            }
+            if (!empty($domainRegexes)) {
+                $out[$bucket][] = array_merge(['domain_regex' => array_values($domainRegexes)], $target);
+            }
+            if (!empty($ipCidrs)) {
+                $out[$bucket][] = array_merge(['ip_cidr' => array_values($ipCidrs)], $target);
+            }
+        }
+        return $out;
     }
 
     public static function userPeerName(object $user): string
@@ -2797,6 +2970,11 @@ PS;
         }
         $rules[] = ['ip_is_private' => true, 'action' => 'reject'];
         $rules[] = ['ip_cidr' => ['100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'], 'action' => 'reject'];
+        $routeGroupRules = self::compileNodeRouteGroupRules($node);
+        $hasRouteGroupRules = !empty($routeGroupRules['block']) || !empty($routeGroupRules['direct']);
+        foreach ($routeGroupRules['block'] as $rgRule) {
+            $rules[] = $rgRule;
+        }
 
         $hasGlobal = false;
         $finalTag = 'direct';
@@ -2868,10 +3046,16 @@ PS;
             $hasRules = true;
         }
 
+        foreach ($routeGroupRules['direct'] as $rgRule) {
+            $rules[] = $rgRule;
+        }
+
         $prefVal = strtolower(trim($ipPrefer));
         if (!$hasGlobal && !$hasRules) {
             $healthGroups = [];
-            if (!$allowDirectIpPrefer || !in_array($prefVal, ['v4', 'v6'], true)) {
+            $wantDirectIpPrefer = $allowDirectIpPrefer && in_array($prefVal, ['v4', 'v6'], true);
+            $emitDirectResolve = in_array($prefVal, ['v4', 'v6'], true) && ($wantDirectIpPrefer || $hasRouteGroupRules);
+            if (!$hasRouteGroupRules && !$wantDirectIpPrefer) {
                 return null;
             }
             $directInbounds = [
@@ -2907,13 +3091,21 @@ PS;
             }
             $directRules = [
                 ['inbound' => $directSniff, 'action' => 'sniff'],
-                ['inbound' => $directSniff, 'action' => 'resolve', 'strategy' => $prefVal === 'v4' ? 'ipv4_only' : 'ipv6_only'],
             ];
+            if ($emitDirectResolve) {
+                $directRules[] = ['inbound' => $directSniff, 'action' => 'resolve', 'strategy' => $prefVal === 'v4' ? 'ipv4_only' : 'ipv6_only'];
+            }
             if ($useLookBounce) {
                 $directRules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
             }
             $directRules[] = ['ip_is_private' => true, 'action' => 'reject'];
             $directRules[] = ['ip_cidr' => ['100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'], 'action' => 'reject'];
+            foreach ($routeGroupRules['block'] as $rgRule) {
+                $directRules[] = $rgRule;
+            }
+            foreach ($routeGroupRules['direct'] as $rgRule) {
+                $directRules[] = $rgRule;
+            }
             return [
                 'log' => ['level' => 'warn', 'timestamp' => true],
                 'inbounds' => $directInbounds,

@@ -215,4 +215,155 @@ final class YamabikoSecurityTest extends TestCase
         self::assertSame('0.01', $extQuery['fec-target'] ?? null);
         self::assertSame('0', $extQuery['streams'] ?? null);
     }
+
+    public function test_default_route_ids_picks_news_sensitive_bt(): void
+    {
+        $now = time();
+        $newsId = DB::table('v2_server_route')->insertGetId([
+            'remarks' => '新闻',
+            'match' => json_encode(['nytimes.com']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $sensId = DB::table('v2_server_route')->insertGetId([
+            'remarks' => '敏感',
+            'match' => json_encode(['example.org']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $btId = DB::table('v2_server_route')->insertGetId([
+            'remarks' => 'BT',
+            'match' => json_encode(['nyaa.si']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        DB::table('v2_server_route')->insertGetId([
+            'remarks' => 'ping0',
+            'match' => json_encode(['ping0.cc']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        self::assertSame([$newsId, $sensId, $btId], YamabikoService::defaultRouteIds());
+    }
+
+    public function test_build_node_landing_singbox_config_direct_node_with_route_ids_blocks_domains(): void
+    {
+        $now = time();
+        $ping0Id = DB::table('v2_server_route')->insertGetId([
+            'remarks' => 'ping0',
+            'match' => json_encode(['ping0.cc', 'geosite:category-ads']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $newsId = DB::table('v2_server_route')->insertGetId([
+            'remarks' => '新闻',
+            'match' => json_encode(['nytimes.com']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $node = (object) [
+            'id' => 77,
+            'channel' => 'yamabiko',
+            'landing_enabled' => false,
+            'landing_id' => null,
+            'landing_rules' => [],
+            'route_ids' => json_encode([$ping0Id, $newsId]),
+            'ip_prefer' => '',
+        ];
+        $health = [];
+        $cfg = YamabikoService::buildNodeLandingSingboxConfig($node, 12427, 22427, $health, '', '', false);
+        self::assertIsArray($cfg);
+        self::assertSame([], $health);
+        self::assertSame('direct', $cfg['route']['final'] ?? null);
+
+        $rules = $cfg['route']['rules'] ?? [];
+        self::assertSame('sniff', $rules[0]['action'] ?? null);
+        $blocked = [];
+        foreach ($rules as $r) {
+            self::assertNotSame('resolve', $r['action'] ?? null, 'Direct node without ip_prefer must not emit resolve rule');
+            if (($r['action'] ?? null) === 'reject' && isset($r['domain_suffix'])) {
+                foreach ($r['domain_suffix'] as $d) {
+                    $blocked[] = $d;
+                }
+            }
+        }
+        self::assertContains('ping0.cc', $blocked);
+        self::assertContains('nytimes.com', $blocked);
+    }
+
+    public function test_build_node_landing_singbox_config_landing_node_places_route_blocks_before_landing_rules(): void
+    {
+        $now = time();
+        $ping0Id = DB::table('v2_server_route')->insertGetId([
+            'remarks' => 'ping0',
+            'match' => json_encode(['ping0.cc']),
+            'action' => 'block',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $landingId = DB::table('onenew_landings')->insertGetId([
+            'name' => 'test-landing',
+            'link_ciphertext' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode([
+                'link' => 'socks://198.51.100.99:1080#test-landing',
+                'variants' => [
+                    'singbox' => [
+                        'protocol' => 'socks',
+                        'settings' => [
+                            'server' => '198.51.100.99',
+                            'server_port' => 1080,
+                            'version' => '5',
+                        ],
+                    ],
+                ],
+            ])),
+            'enabled' => true,
+            'sort' => 0,
+            'version' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $node = (object) [
+            'id' => 78,
+            'channel' => 'yamabiko',
+            'landing_enabled' => true,
+            'landing_id' => $landingId,
+            'landing_rules' => json_encode([
+                ['landing_id' => $landingId, 'domains' => ['instagram.com']],
+            ]),
+            'route_ids' => json_encode([$ping0Id]),
+            'ip_prefer' => '',
+        ];
+        $health = [];
+        $cfg = YamabikoService::buildNodeLandingSingboxConfig($node, 12428, 22428, $health, '', '', false);
+        self::assertIsArray($cfg);
+        self::assertSame('landing_sel', $cfg['route']['final'] ?? null);
+
+        $rules = $cfg['route']['rules'] ?? [];
+        $ssrfIdx = null;
+        $blockIdx = null;
+        $landingRuleIdx = null;
+        foreach ($rules as $i => $r) {
+            if (($r['ip_is_private'] ?? false) === true && ($r['action'] ?? null) === 'reject') {
+                $ssrfIdx = $i;
+            }
+            if (($r['action'] ?? null) === 'reject' && in_array('ping0.cc', $r['domain_suffix'] ?? [], true)) {
+                $blockIdx = $i;
+            }
+            if (($r['outbound'] ?? null) === 'landing_r_sel_0') {
+                $landingRuleIdx = $i;
+            }
+        }
+        self::assertNotNull($ssrfIdx);
+        self::assertNotNull($blockIdx);
+        self::assertNotNull($landingRuleIdx);
+        self::assertLessThan($blockIdx, $ssrfIdx);
+        self::assertLessThan($landingRuleIdx, $blockIdx);
+    }
 }
