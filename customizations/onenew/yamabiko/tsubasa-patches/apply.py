@@ -505,12 +505,6 @@ func (c *Conn) Datagram(stream uint64, p []byte) {
 		}""",
         """\t\tif cfg.ConnWindow == 0 {
 			cfg.ConnWindow = uint64(min(16<<20, memory.Limit()/8))
-		}
-		if cfg.StreamSendBuffer == 0 {
-			cfg.StreamSendBuffer = 1 << 20
-		}
-		if cfg.StreamSendTotal == 0 {
-			cfg.StreamSendTotal = 16 << 20
 		}""",
         "patch6e:main.streamLimits",
     )
