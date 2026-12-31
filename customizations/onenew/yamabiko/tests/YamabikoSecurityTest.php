@@ -575,4 +575,69 @@ final class YamabikoSecurityTest extends TestCase
             DB::table('v2_onenew_yamabiko_servers')->where('machine_id', $machineId)->count()
         );
     }
+
+    public function test_ip_prefer_v4_enforces_ipv4_exit_on_ipv6_entry_node(): void
+    {
+        $sid = DB::table('v2_onenew_yamabiko_servers')->insertGetId([
+            'name' => 'ipv6-entry-v4-exit',
+            'host' => '2a06:9801:3541:f5::a',
+            'sync_token' => 'tok_ipv6_v4_' . bin2hex(random_bytes(8)),
+            'udp_port_start' => 40261,
+            'udp_port_end' => 40270,
+            'tun_addr' => '10.9.0.1/24',
+            'look_mode' => 'quic',
+            'look_site' => 'www.bing.com:443',
+            'look_name' => 'www.bing.com',
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $nid = DB::table('v2_onenew_yamabiko_nodes')->insertGetId([
+            'name' => 'v6-in-v4-out',
+            'channel' => 'yamabiko',
+            'server_id' => $sid,
+            'group_ids' => json_encode([1]),
+            'host' => '127.0.0.1',
+            'port' => 1099,
+            'udp_port_start' => 40261,
+            'udp_port_end' => 40270,
+            'look_mode' => 'quic',
+            'look_site' => 'www.bing.com:443',
+            'look_name' => 'www.bing.com',
+            'ip_prefer' => 'v4',
+            'streams_tcp' => true,
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $server = DB::table('v2_onenew_yamabiko_servers')->where('id', $sid)->first();
+        $node = DB::table('v2_onenew_yamabiko_nodes')->where('id', $nid)->first();
+
+        $health = [];
+        $cfg = YamabikoService::buildNodeLandingSingboxConfig($node, 12376, 22376, $health, '', 'www.bing.com:443', true);
+        self::assertIsArray($cfg);
+        $rules = $cfg['route']['rules'] ?? [];
+        $hasResolve = false;
+        $hasRejectV6 = false;
+        foreach ($rules as $r) {
+            if (($r['action'] ?? null) === 'resolve' && ($r['strategy'] ?? null) === 'ipv4_only') {
+                $hasResolve = true;
+            }
+            if (($r['action'] ?? null) === 'reject' && ($r['ip_cidr'] ?? null) === ['::/0']) {
+                $hasRejectV6 = true;
+            }
+        }
+        self::assertTrue($hasResolve, 'Expected ipv4_only resolve rule');
+        self::assertTrue($hasRejectV6, 'Expected ::/0 reject rule in sing-box config');
+
+        $script = YamabikoService::renderNodeServerInstallScript($server, $node, 'https://panel.example.test');
+        self::assertStringContainsString('priority -150', $script);
+        self::assertStringContainsString('udp sport 40261-40270 accept', $script);
+        self::assertStringContainsString('udp dport 53 accept', $script);
+        self::assertStringContainsString('meta l4proto tcp reject with icmpx type no-route', $script);
+        self::assertStringContainsString('meta l4proto udp reject with icmpx type no-route', $script);
+        self::assertStringContainsString("iifname \"tsub{$nid}\" meta nfproto ipv6 reject with icmpx type no-route", $script);
+        self::assertStringNotContainsString('RestrictAddressFamilies=~AF_INET6', $script);
+    }
 }

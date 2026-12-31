@@ -3123,6 +3123,13 @@ PS;
             if ($useLookBounce) {
                 $directRules[] = ['inbound' => ['ymbk-look-bounce'], 'outbound' => 'direct'];
             }
+            if ($emitDirectResolve) {
+                if ($prefVal === 'v4') {
+                    $directRules[] = ['inbound' => $directSniff, 'ip_cidr' => ['::/0'], 'action' => 'reject'];
+                } elseif ($prefVal === 'v6') {
+                    $directRules[] = ['inbound' => $directSniff, 'ip_cidr' => ['0.0.0.0/0'], 'action' => 'reject'];
+                }
+            }
             $directRules[] = ['ip_is_private' => true, 'action' => 'reject'];
             $directRules[] = ['ip_cidr' => ['100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'], 'action' => 'reject'];
             foreach ($routeGroupRules['block'] as $rgRule) {
@@ -3187,8 +3194,10 @@ PS;
         $resolveRules = [];
         if ($prefVal === 'v4') {
             $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'ipv4_only'];
+            $resolveRules[] = ['inbound' => $sniffInbounds, 'ip_cidr' => ['::/0'], 'action' => 'reject'];
         } elseif ($prefVal === 'v6') {
             $resolveRules[] = ['inbound' => $sniffInbounds, 'action' => 'resolve', 'strategy' => 'ipv6_only'];
+            $resolveRules[] = ['inbound' => $sniffInbounds, 'ip_cidr' => ['0.0.0.0/0'], 'action' => 'reject'];
         } elseif ($hasSocksLanding) {
             // Resolve locally before sending to SOCKS5 landings so upstream domain-based
             // blocks (0x02) and IPv6-less proxies (0x01) do not break ChatGPT/OpenAI.
@@ -3908,9 +3917,63 @@ SBLK;
             $guardTable = "tsubasa_guard_node_{$nid}";
             $guardScript = "/usr/local/bin/tsubasa-guard-node-{$nid}.sh";
             $faketcpSynTable = "tsubasa_faketcp_syn_node_{$nid}";
+            $faketcpPortExpr = ($udpStart === $udpEnd) ? (string) $udpStart : "{$udpStart}-{$udpEnd}";
+            $isFakeTcp = in_array($ymbkTr, ['faketcp', 'faketcp-auto', 'auto'], true);
+            $nodeUnit = "tsubasa-node-{$nid}.service";
+            $rcNodeUnit = "tsubasa-node-{$nid}";
+            $rcLandingUnit = "tsubasa-landing-node-{$nid}";
             $guardLandingAccept = $landingCfg !== null
                 ? "    iifname \"{$tunName}\" tcp dport {$redirPort} accept\n"
                 : '';
+            $guardForwardFamilyReject = '';
+            $guardOutputFamilyBlock = '';
+            if ($ipPrefForMode === 'v4') {
+                $guardForwardFamilyReject = "    iifname \"{$tunName}\" meta nfproto ipv6 reject with icmpx type no-route\n";
+                $tcpSportRule = $isFakeTcp
+                    ? "  nft add rule inet {$guardTable} output \${CG_EXPR} tcp sport {$faketcpPortExpr} accept || true\n"
+                    : '';
+                $guardOutputFamilyBlock = <<<OBLK
+CG_EXPR=""
+if [ -d "/sys/fs/cgroup/system.slice/{$nodeUnit}" ]; then
+  CG_EXPR='socket cgroupv2 level 2 "system.slice/{$nodeUnit}"'
+elif [ -d "/sys/fs/cgroup/openrc.{$rcNodeUnit}" ]; then
+  CG_EXPR='socket cgroupv2 level 1 "openrc.{$rcNodeUnit}"'
+fi
+if [ -n "\$CG_EXPR" ]; then
+  nft add chain inet {$guardTable} output '{ type filter hook output priority -150; policy accept; }' 2>/dev/null || true
+  nft add rule inet {$guardTable} output meta nfproto != ipv6 accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} ip6 daddr '{ ::1/128, fc00::/7, fe80::/10 }' accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} udp sport {$faketcpPortExpr} accept || true
+{$tcpSportRule}  nft add rule inet {$guardTable} output \${CG_EXPR} udp dport 53 accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} tcp dport 53 accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} meta l4proto tcp reject with icmpx type no-route || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} meta l4proto udp reject with icmpx type no-route || true
+fi
+OBLK;
+            } elseif ($ipPrefForMode === 'v6') {
+                $guardForwardFamilyReject = "    iifname \"{$tunName}\" meta nfproto ipv4 reject with icmpx type no-route\n";
+                $tcpSportRule = $isFakeTcp
+                    ? "  nft add rule inet {$guardTable} output \${CG_EXPR} tcp sport {$faketcpPortExpr} accept || true\n"
+                    : '';
+                $guardOutputFamilyBlock = <<<OBLK
+CG_EXPR=""
+if [ -d "/sys/fs/cgroup/system.slice/{$nodeUnit}" ]; then
+  CG_EXPR='socket cgroupv2 level 2 "system.slice/{$nodeUnit}"'
+elif [ -d "/sys/fs/cgroup/openrc.{$rcNodeUnit}" ]; then
+  CG_EXPR='socket cgroupv2 level 1 "openrc.{$rcNodeUnit}"'
+fi
+if [ -n "\$CG_EXPR" ]; then
+  nft add chain inet {$guardTable} output '{ type filter hook output priority -150; policy accept; }' 2>/dev/null || true
+  nft add rule inet {$guardTable} output meta nfproto != ipv4 accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} ip daddr '{ 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 }' accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} udp sport {$faketcpPortExpr} accept || true
+{$tcpSportRule}  nft add rule inet {$guardTable} output \${CG_EXPR} udp dport 53 accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} tcp dport 53 accept || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} meta l4proto tcp reject with icmpx type no-route || true
+  nft add rule inet {$guardTable} output \${CG_EXPR} meta l4proto udp reject with icmpx type no-route || true
+fi
+OBLK;
+            }
             $guardScriptWriteBlock = <<<GBLK
 cat > {$guardScript} <<'EOF_GUARD_SH'
 #!/usr/bin/env bash
@@ -3929,11 +3992,12 @@ table inet {$guardTable} {
     iifname "{$tunName}" oifname "tsub*" drop
     iifname "{$tunName}" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } drop
     iifname "{$tunName}" ip6 daddr { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 } drop
-  }
+{$guardForwardFamilyReject}  }
 }
 EOF_GUARD
 then
   echo "[guard] Applied TUN isolation guard ({$guardTable}) for {$tunName}."
+{$guardOutputFamilyBlock}
 else
   echo "[guard] WARN: failed to apply nftables TUN isolation guard ({$guardTable})." >&2
 fi
@@ -3941,8 +4005,6 @@ EOF_GUARD_SH
 chmod 0700 {$guardScript}
 GBLK;
             $guardBlock = "{$guardScript} || true";
-            $faketcpPortExpr = ($udpStart === $udpEnd) ? (string) $udpStart : "{$udpStart}-{$udpEnd}";
-            $isFakeTcp = in_array($ymbkTr, ['faketcp', 'faketcp-auto', 'auto'], true);
             $wantV4Only = ($landingCfg === null)
                 && (strtolower(trim((string) ($node->ip_prefer ?? ''))) === 'v4')
                 && $isIpv4Host;
@@ -3982,9 +4044,6 @@ FBLK;
             } else {
                 $faketcpSynBlock = "nft delete table inet {$faketcpSynTable} 2>/dev/null || true";
             }
-            $nodeUnit = "tsubasa-node-{$nid}.service";
-            $rcNodeUnit = "tsubasa-node-{$nid}";
-            $rcLandingUnit = "tsubasa-landing-node-{$nid}";
             $tsVer = self::DEFAULT_TSUBASA_VERSION;
             $tsReleaseBase = self::DEFAULT_TSUBASA_RELEASE_BASE;
             $tsShaAmd64 = self::DEFAULT_TSUBASA_AMD64_SHA256;
