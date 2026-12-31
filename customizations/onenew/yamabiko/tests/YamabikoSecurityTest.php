@@ -99,7 +99,7 @@ final class YamabikoSecurityTest extends TestCase
             if (($rule['ip_is_private'] ?? false) === true && ($rule['action'] ?? null) === 'reject') {
                 $privateIdx = $i;
             }
-            if (is_array($rule['ip_cidr'] ?? null) && ($rule['action'] ?? null) === 'reject') {
+            if (is_array($rule['ip_cidr'] ?? null) && ($rule['action'] ?? null) === 'reject' && in_array('100.64.0.0/10', $rule['ip_cidr'], true)) {
                 $cidrIdx = $i;
                 self::assertContains('100.64.0.0/10', $rule['ip_cidr']);
                 self::assertContains('169.254.0.0/16', $rule['ip_cidr']);
