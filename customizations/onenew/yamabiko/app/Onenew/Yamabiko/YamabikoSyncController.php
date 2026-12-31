@@ -188,6 +188,19 @@ class YamabikoSyncController extends Controller
                 'profile-update-interval' => '1',
             ]);
         }
+        if (in_array($flag, ['mihomo', 'clash-tsubasa', 'mihomo-tsubasa', 'mihomo-alpha'], true)) {
+            $subsHost = (string) $request->getHost();
+            $body = YamabikoService::renderUserMihomoSubscription($user, $subsHost);
+            $appName = function_exists('admin_setting') ? (trim((string) admin_setting('app_name', '')) ?: 'Yamabiko') : 'Yamabiko';
+            $fileName = rawurlencode($appName . '-Tsubasa.yaml');
+            return response($body, 200, [
+                'Content-Type' => 'text/yaml; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+                'subscription-userinfo' => $userInfoHeader,
+                'profile-update-interval' => '1',
+                'Content-Disposition' => "attachment;filename*=UTF-8''{$fileName}",
+            ]);
+        }
         $asClash = str_contains($flag, 'clash') || str_contains($flag, 'mihomo') || str_contains($flag, 'stash')
             || str_contains($ua, 'clash') || str_contains($ua, 'mihomo') || str_contains($ua, 'stash');
 

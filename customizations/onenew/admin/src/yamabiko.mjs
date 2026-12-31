@@ -70,6 +70,7 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
   const formalUrl = target.subscribe_url || info?.user?.subscribe_url || '';
   const ymbkSubUrl = info?.user?.yamabiko_sub_url || '';
   const tsubasaSubUrl = info?.user?.tsubasa_sub_url || (ymbkSubUrl ? `${ymbkSubUrl}?format=tsubasa` : '');
+  const mihomoSubUrl = info?.user?.mihomo_sub_url || (ymbkSubUrl ? `${ymbkSubUrl}?format=mihomo` : '');
   const nodes = info?.nodes || [];
   const uStatus = info?.user ? userBadge(info.user) : null;
 
@@ -96,7 +97,8 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
                 h('pre', { className: 'onenew-ymbk-code' }, ymbkSubUrl || '暂无'),
                 h('div', { className: 'onenew-ymbk-actions' },
                   h('button', { type: 'button', className: 'onenew-ymbk-btn sm primary', disabled: !ymbkSubUrl, onClick: () => copy(ymbkSubUrl, 'Yamabiko 订阅链接') }, '复制 Yamabiko 订阅链接'),
-                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: !tsubasaSubUrl, onClick: () => copy(tsubasaSubUrl, 'tsubasa:// 订阅链接') }, '复制 tsubasa:// 订阅')
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: !tsubasaSubUrl, onClick: () => copy(tsubasaSubUrl, 'tsubasa:// 订阅链接') }, '复制 tsubasa:// 订阅'),
+                  h('button', { type: 'button', className: 'onenew-ymbk-btn sm', disabled: !mihomoSubUrl, onClick: () => copy(mihomoSubUrl, 'Mihomo Alpha 订阅链接') }, '复制 Mihomo 订阅')
                 ),
                 !nodes.length
                   ? h('div', { className: 'onenew-ymbk-note' }, '该用户权限组暂无启用的 SOCKS 节点，请前往左侧「Yamabiko」→ 新建 SOCKS 节点并勾选该权限组。')

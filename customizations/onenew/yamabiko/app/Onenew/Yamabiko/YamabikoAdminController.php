@@ -1251,6 +1251,7 @@ class YamabikoAdminController extends Controller
                 'subscribe_url' => $formalSubUrl,
                 'yamabiko_sub_url' => $yamabikoSubUrl,
                 'tsubasa_sub_url' => $yamabikoSubUrl . '?format=tsubasa',
+                'mihomo_sub_url' => $yamabikoSubUrl . '?format=mihomo',
                 'kcp_sync_command' => '',
             ],
             'nodes' => $nodeItems,

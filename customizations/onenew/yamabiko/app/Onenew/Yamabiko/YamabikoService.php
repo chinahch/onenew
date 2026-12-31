@@ -1783,6 +1783,242 @@ YAML . "\n";
     }
 
     /**
+     * Build a native MetaCubeX/mihomo (Alpha) `type: tsubasa` outbound proxy definition.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function buildMihomoTsubasaProxy(object $server, object $peer, ?string $label = null): ?array
+    {
+        $password = trim((string) ($peer->password ?? ''));
+        $host = trim((string) ($server->host ?? ''), " \t\r\n[]");
+        if ($password === '' || $host === '') {
+            return null;
+        }
+        $tr = strtolower(trim((string) ($server->ymbk_transport ?? 'udp')));
+        if ($tr === 'faketcp') {
+            return null;
+        }
+        if (isset($server->streams_tcp) && !((bool) $server->streams_tcp)) {
+            return null;
+        }
+        $name = trim((string) ($label ?? ''));
+        if ($name === '') {
+            $name = trim((string) ($peer->label ?? '')) !== ''
+                ? trim((string) $peer->label)
+                : ((string) ($server->name ?? 'Tsubasa') . '-' . (string) ($peer->name ?? 'peer'));
+        }
+        $name = trim(str_replace(["\r", "\n"], '', $name));
+        if ($name === '') {
+            $name = $host;
+        }
+        $port = max(1, min(65535, (int) ($server->udp_port_start ?? 15300)));
+
+        $proxy = [
+            'name' => $name,
+            'type' => 'tsubasa',
+            'server' => $host,
+            'port' => $port,
+            'password' => $password,
+            'udp' => true,
+        ];
+
+        $lookMode = strtolower(trim((string) ($server->look_mode ?? 'quic')));
+        if ($lookMode === 'quic') {
+            $proxy['look'] = 'quic';
+            $proxy['look-name'] = trim((string) ($server->look_name ?? '')) ?: self::DEFAULT_LOOK_NAME;
+        } elseif ($lookMode === 'obfs') {
+            $proxy['obfs'] = true;
+            $proxy['obfs-prefix'] = 'tls';
+        }
+
+        $proxy['fec'] = true;
+        $proxy['harq'] = true;
+        if (isset($server->ymbk_fec_target) && $server->ymbk_fec_target !== null) {
+            $fecTarget = (float) $server->ymbk_fec_target;
+            if ($fecTarget > 0 && $fecTarget < 1) {
+                $proxy['fec-target'] = $fecTarget;
+            }
+        }
+
+        $proxy['paths'] = max(1, min(16, (int) ($server->paths ?? 4)));
+
+        $hop = trim((string) ($server->hop_interval ?? ''));
+        if ($hop !== '' && preg_match('/^\d+(?:ms|s|m|h)$/', $hop)) {
+            $proxy['hop'] = $hop;
+        }
+
+        $maxRate = trim((string) ($server->ymbk_max_rate ?? ''));
+        if (ctype_digit($maxRate) && (int) $maxRate > 0) {
+            $maxRate .= 'M';
+        }
+        if ($maxRate !== '' && preg_match('/^\d+(?:\.\d+)?[kKmMgG]$/', $maxRate)) {
+            $proxy['max-rate'] = $maxRate;
+        }
+
+        $window = strtolower(trim((string) ($server->ymbk_window ?? '')));
+        if ($window === 'auto' || $window === 'none' || preg_match('/^\d+-\d+$/', $window)) {
+            $proxy['window'] = $window;
+        }
+
+        return $proxy;
+    }
+
+    /**
+     * Render a full Clash/Mihomo Alpha YAML profile containing native `type: tsubasa` proxies.
+     */
+    public static function renderUserMihomoSubscription(object $user, ?string $subsHost = null): string
+    {
+        $emptyYaml = "proxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n";
+        if (self::userPeerStatus($user) !== 'active') {
+            return $emptyYaml;
+        }
+        $nodes = array_values(array_filter(self::nodesForUser($user), fn ($n) => (string) $n->channel !== 'kcp'));
+        if (empty($nodes)) {
+            return $emptyYaml;
+        }
+        $serverIds = array_values(array_unique(array_map(fn ($n) => (int) $n->server_id, $nodes)));
+        $serverMap = DB::table('v2_onenew_yamabiko_servers')
+            ->whereIn('id', $serverIds)
+            ->get()
+            ->keyBy('id')
+            ->all();
+
+        $proxies = [];
+        $proxyNames = [];
+        $seenNames = [];
+        foreach ($nodes as $n) {
+            $srv = $serverMap[(int) $n->server_id] ?? null;
+            if (!$srv) {
+                continue;
+            }
+            $eff = self::effectiveNodeServer($srv, $n);
+            $peer = self::buildBoundPeerObject($eff, $user, $n);
+            $proxy = self::buildMihomoTsubasaProxy($eff, $peer, (string) $n->name);
+            if ($proxy === null) {
+                continue;
+            }
+            $baseName = (string) $proxy['name'];
+            $uniqueName = $baseName;
+            $suffix = 2;
+            while (isset($seenNames[$uniqueName])) {
+                $uniqueName = $baseName . ' #' . $suffix;
+                $suffix++;
+            }
+            $seenNames[$uniqueName] = true;
+            $proxy['name'] = $uniqueName;
+            $proxies[] = $proxy;
+            $proxyNames[] = $uniqueName;
+        }
+        if (empty($proxies)) {
+            return $emptyYaml;
+        }
+
+        $config = null;
+        $template = null;
+        if (function_exists('subscribe_template')) {
+            try {
+                $template = subscribe_template('clashmeta');
+            } catch (\Throwable) {
+                $template = null;
+            }
+        }
+        if ((!is_string($template) || trim($template) === '') && function_exists('base_path')) {
+            $defaultPath = base_path('resources/rules/default.clash.yaml');
+            if (is_file($defaultPath) && is_readable($defaultPath)) {
+                $raw = file_get_contents($defaultPath);
+                if (is_string($raw) && trim($raw) !== '') {
+                    $template = $raw;
+                }
+            }
+        }
+        if (is_string($template) && trim($template) !== '') {
+            try {
+                $parsed = \Symfony\Component\Yaml\Yaml::parse($template);
+                if (is_array($parsed)) {
+                    $config = $parsed;
+                }
+            } catch (\Throwable) {
+                $config = null;
+            }
+        }
+        if (!is_array($config)) {
+            $config = [
+                'mixed-port' => 7890,
+                'allow-lan' => true,
+                'mode' => 'rule',
+                'log-level' => 'info',
+                'proxies' => [],
+                'proxy-groups' => [
+                    ['name' => '$app_name', 'type' => 'select', 'proxies' => ['自动选择', 'DIRECT']],
+                    ['name' => '自动选择', 'type' => 'url-test', 'proxies' => [], 'url' => 'http://www.gstatic.com/generate_204', 'interval' => 300, 'tolerance' => 50],
+                ],
+                'rules' => [
+                    'GEOIP,CN,DIRECT',
+                    'MATCH,$app_name',
+                ],
+            ];
+        }
+
+        $existingProxies = isset($config['proxies']) && is_array($config['proxies']) ? $config['proxies'] : [];
+        $config['proxies'] = array_merge($existingProxies, $proxies);
+
+        $groups = isset($config['proxy-groups']) && is_array($config['proxy-groups']) ? $config['proxy-groups'] : [];
+        $resolvedGroups = [];
+        foreach ($groups as $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            $groupProxies = isset($group['proxies']) && is_array($group['proxies']) ? $group['proxies'] : [];
+            $isFilter = false;
+            $nextGroupProxies = [];
+            foreach ($groupProxies as $src) {
+                if (is_string($src) && preg_match('/^\/.*\/[imsxuADU]*$/', $src) && @preg_match($src, '') !== false) {
+                    $isFilter = true;
+                    foreach ($proxyNames as $dst) {
+                        if (@preg_match($src, $dst) === 1) {
+                            $nextGroupProxies[] = $dst;
+                        }
+                    }
+                } else {
+                    $nextGroupProxies[] = $src;
+                }
+            }
+            if (!$isFilter) {
+                $nextGroupProxies = array_merge($nextGroupProxies, $proxyNames);
+            }
+            if (empty($nextGroupProxies)) {
+                continue;
+            }
+            $group['proxies'] = array_values($nextGroupProxies);
+            $resolvedGroups[] = $group;
+        }
+        $config['proxy-groups'] = $resolvedGroups;
+
+        $rules = isset($config['rules']) && is_array($config['rules']) ? $config['rules'] : [];
+        $cleanHost = trim(str_replace(["\r", "\n"], '', (string) ($subsHost ?? '')));
+        if ($cleanHost !== '' && preg_match('/^[a-zA-Z0-9.:-]+$/', $cleanHost)) {
+            $directRule = "DOMAIN,{$cleanHost},DIRECT";
+            if (!in_array($directRule, $rules, true)) {
+                array_unshift($rules, $directRule);
+            }
+        }
+        $config['rules'] = array_values($rules);
+
+        $appName = function_exists('admin_setting')
+            ? (trim((string) admin_setting('app_name', '')) ?: 'Yamabiko')
+            : 'Yamabiko';
+
+        $yaml = \Symfony\Component\Yaml\Yaml::dump(
+            $config,
+            4,
+            2,
+            \Symfony\Component\Yaml\Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE
+        );
+        $yaml = str_replace('$app_name', $appName, $yaml);
+        return rtrim($yaml, "\r\n") . "\n";
+    }
+
+    /**
      * Render a clean subscription for iOS YamabikoVPN (NEPacketTunnelProvider):
      * - Omits synthetic info-banner nodes ("剩余流量" / "套餐到期")
      * - Omits faketcp-only nodes (unsupported on unjailbroken iOS)

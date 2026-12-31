@@ -640,4 +640,200 @@ final class YamabikoSecurityTest extends TestCase
         self::assertStringContainsString("iifname \"tsub{$nid}\" meta nfproto ipv6 reject with icmpx type no-route", $script);
         self::assertStringNotContainsString('RestrictAddressFamilies=~AF_INET6', $script);
     }
+
+    public function test_render_mihomo_tsubasa_proxy_and_subscription(): void
+    {
+        $peer = (object) [
+            'password' => 'deadbeefdeadbeefdeadbeefdeadbeef',
+            'name' => 'peer1',
+            'label' => 'US-Node',
+        ];
+
+        $quicServer = (object) [
+            'host' => '[2a06:9801:3541::1]',
+            'udp_port_start' => 38524,
+            'look_mode' => 'quic',
+            'look_name' => 'www.bing.com',
+            'ymbk_transport' => 'udp',
+            'paths' => 2,
+            'hop_interval' => '5m',
+            'ymbk_max_rate' => '100',
+            'ymbk_window' => 'auto',
+            'ymbk_fec_target' => 0.01,
+            'streams_tcp' => true,
+        ];
+        $quicProxy = YamabikoService::buildMihomoTsubasaProxy($quicServer, $peer, 'US-IPv6');
+        self::assertIsArray($quicProxy);
+        self::assertSame('US-IPv6', $quicProxy['name']);
+        self::assertSame('tsubasa', $quicProxy['type']);
+        self::assertSame('2a06:9801:3541::1', $quicProxy['server']);
+        self::assertSame(38524, $quicProxy['port']);
+        self::assertTrue($quicProxy['udp']);
+        self::assertSame('quic', $quicProxy['look']);
+        self::assertSame('www.bing.com', $quicProxy['look-name']);
+        self::assertArrayNotHasKey('obfs', $quicProxy);
+        self::assertTrue($quicProxy['fec']);
+        self::assertTrue($quicProxy['harq']);
+        self::assertSame(2, $quicProxy['paths']);
+        self::assertSame('5m', $quicProxy['hop']);
+        self::assertSame('100M', $quicProxy['max-rate']);
+        self::assertSame('auto', $quicProxy['window']);
+        self::assertSame(0.01, $quicProxy['fec-target']);
+
+        $obfsServer = (object) [
+            'host' => '203.0.113.10',
+            'udp_port_start' => 15300,
+            'look_mode' => 'obfs',
+            'ymbk_transport' => 'udp',
+            'streams_tcp' => true,
+        ];
+        $obfsProxy = YamabikoService::buildMihomoTsubasaProxy($obfsServer, $peer, 'OBFS-Node');
+        self::assertIsArray($obfsProxy);
+        self::assertTrue($obfsProxy['obfs']);
+        self::assertSame('tls', $obfsProxy['obfs-prefix']);
+        self::assertArrayNotHasKey('look', $obfsProxy);
+        self::assertArrayNotHasKey('look-name', $obfsProxy);
+
+        $faketcpServer = (object) [
+            'host' => '203.0.113.10',
+            'udp_port_start' => 15300,
+            'ymbk_transport' => 'faketcp',
+            'streams_tcp' => true,
+        ];
+        self::assertNull(YamabikoService::buildMihomoTsubasaProxy($faketcpServer, $peer, 'FTCP'));
+
+        $autoServer = (object) [
+            'host' => '203.0.113.10',
+            'udp_port_start' => 15300,
+            'ymbk_transport' => 'faketcp-auto',
+            'streams_tcp' => true,
+        ];
+        self::assertIsArray(YamabikoService::buildMihomoTsubasaProxy($autoServer, $peer, 'AUTO'));
+
+        $noStreamsServer = (object) [
+            'host' => '203.0.113.10',
+            'udp_port_start' => 15300,
+            'ymbk_transport' => 'udp',
+            'streams_tcp' => false,
+        ];
+        self::assertNull(YamabikoService::buildMihomoTsubasaProxy($noStreamsServer, $peer, 'NOST'));
+
+        $now = time();
+        $uid = DB::table('v2_user')->insertGetId([
+            'email' => 'mihomo-test@example.com',
+            'password' => 'hashed',
+            'uuid' => '00000000-0000-0000-0000-000000000099',
+            'token' => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'group_id' => 99,
+            'transfer_enable' => 10737418240,
+            'u' => 0,
+            'd' => 0,
+            'banned' => 0,
+            'expired_at' => $now + 86400,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $user = DB::table('v2_user')->where('id', $uid)->first();
+
+        $sid = DB::table('v2_onenew_yamabiko_servers')->insertGetId([
+            'name' => 'mh-srv',
+            'host' => '[2a06:9801:3541::1]',
+            'sync_token' => 'tok_mh_test_1234567890',
+            'udp_port_start' => 38524,
+            'udp_port_end' => 38534,
+            'tun_addr' => '10.9.0.1/24',
+            'look_mode' => 'quic',
+            'look_name' => 'www.bing.com',
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Two enabled yamabiko nodes with identical name (should deduplicate), plus skipped faketcp & kcp nodes.
+        DB::table('v2_onenew_yamabiko_nodes')->insert([
+            [
+                'name' => 'Dup-Node',
+                'channel' => 'yamabiko',
+                'server_id' => $sid,
+                'group_ids' => json_encode([99]),
+                'host' => '127.0.0.1',
+                'port' => 1091,
+                'udp_port_start' => 38524,
+                'udp_port_end' => 38534,
+                'ymbk_transport' => 'udp',
+                'look_mode' => 'quic',
+                'look_name' => 'www.bing.com',
+                'streams_tcp' => true,
+                'enabled' => true,
+                'sort' => 1,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'name' => 'Dup-Node',
+                'channel' => 'yamabiko',
+                'server_id' => $sid,
+                'group_ids' => json_encode([99]),
+                'host' => '127.0.0.1',
+                'port' => 1092,
+                'udp_port_start' => 38540,
+                'udp_port_end' => 38550,
+                'ymbk_transport' => 'udp',
+                'look_mode' => 'quic',
+                'look_name' => 'www.bing.com',
+                'streams_tcp' => true,
+                'enabled' => true,
+                'sort' => 2,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'name' => 'Skip-FakeTCP',
+                'channel' => 'yamabiko',
+                'server_id' => $sid,
+                'group_ids' => json_encode([99]),
+                'host' => '127.0.0.1',
+                'port' => 1093,
+                'udp_port_start' => 38560,
+                'udp_port_end' => 38570,
+                'ymbk_transport' => 'faketcp',
+                'look_mode' => 'quic',
+                'look_name' => 'www.bing.com',
+                'streams_tcp' => true,
+                'enabled' => true,
+                'sort' => 3,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'name' => 'Skip-KCP',
+                'channel' => 'kcp',
+                'server_id' => $sid,
+                'group_ids' => json_encode([99]),
+                'host' => '127.0.0.1',
+                'port' => 1094,
+                'udp_port_start' => 38580,
+                'udp_port_end' => 38590,
+                'ymbk_transport' => 'udp',
+                'look_mode' => 'quic',
+                'look_name' => 'www.bing.com',
+                'streams_tcp' => true,
+                'enabled' => true,
+                'sort' => 4,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+
+        $yaml = YamabikoService::renderUserMihomoSubscription($user, 'sub.example.com');
+        $parsed = \Symfony\Component\Yaml\Yaml::parse($yaml);
+        self::assertIsArray($parsed);
+        self::assertCount(2, $parsed['proxies']);
+        $names = array_column($parsed['proxies'], 'name');
+        self::assertSame(['Dup-Node', 'Dup-Node #2'], $names);
+        self::assertSame('2a06:9801:3541::1', $parsed['proxies'][0]['server']);
+        self::assertSame('tsubasa', $parsed['proxies'][0]['type']);
+        self::assertNotEmpty($parsed['proxy-groups']);
+        self::assertContains('DOMAIN,sub.example.com,DIRECT', $parsed['rules']);
+    }
 }
