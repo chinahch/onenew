@@ -17,7 +17,12 @@ final class ProbeStages
                 $row = \Illuminate\Support\Facades\DB::table('onenew_landings')->find($lid);
                 if (!$row || !$row->enabled) throw new ProbeUnavailable('configuration_unavailable');
                 $names[$tag] = (string) $row->name;
-                $variants[$tag] = \App\Onenew\LandingLibrary\Library::payload($row)['variants'][$kernel === 'xray' ? 'xray-caddy' : 'singbox'] ?? null;
+                $variantCore = $kernel === 'xray' ? 'xray-caddy' : 'singbox';
+                $variant = \App\Onenew\LandingLibrary\Library::payload($row)['variants'][$variantCore] ?? null;
+                if (is_array($variant) && ($variant['protocol'] ?? null) === 'tsubasa') {
+                    $variant = \App\Onenew\LandingLibrary\TsubasaBridge::compiledOutbound((int) $lid, $variantCore, $tag);
+                }
+                $variants[$tag] = $variant;
             }
         }
         $landings = [];

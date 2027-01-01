@@ -117,7 +117,9 @@ final class AiExitResolver
                 $payload = \App\Onenew\LandingLibrary\Library::payload($row);
                 $variantKey = $core === 'singbox' ? 'singbox' : 'xray-caddy';
                 $outbound = $payload['variants'][$variantKey] ?? $payload['variants']['singbox'] ?? null;
-                if (is_array($outbound)) {
+                if (is_array($outbound) && ($outbound['protocol'] ?? null) === 'tsubasa') {
+                    $outbound = \App\Onenew\LandingLibrary\TsubasaBridge::compiledOutbound($landingId, $variantKey, $tag);
+                } elseif (is_array($outbound)) {
                     $outbound['tag'] = $tag;
                 }
             } catch (\Throwable) {

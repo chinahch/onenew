@@ -217,6 +217,17 @@ class LandingLibraryTest extends TestCase
         $this->assertSame('127.0.0.1',$sbNode->fresh()->custom_outbounds[0]['settings']['server']);
         $this->assertSame($port,$sbNode->fresh()->custom_outbounds[0]['settings']['server_port']);
 
+        // ProbeStages and AiExitResolver must also resolve tsubasa landings to the loopback SOCKS5 bridge.
+        $stageLanding=\App\Onenew\ProbeStages::payload($sbNode->fresh(),'singbox')['landings'][0];
+        $this->assertArrayNotHasKey('error_code',$stageLanding);
+        $this->assertSame('socks',$stageLanding['outbound']['protocol']);
+        $this->assertSame('127.0.0.1',$stageLanding['outbound']['settings']['server']);
+        $this->assertSame($port,$stageLanding['outbound']['settings']['server_port']);
+
+        $aiGpt=\App\Onenew\AiExitResolver::forNode($sbNode->fresh(),'singbox')['gpt']['outbound'];
+        $this->assertSame('socks',$aiGpt['protocol']);
+        $this->assertSame($port,$aiGpt['settings']['server_port']);
+
         $xrNode=Server::create(['name'=>'XR','type'=>'vmess','host'=>'xr.example','port'=>443,'server_port'=>443,'rate'=>1,'group_ids'=>[],'enabled'=>true]);
         ServerService::updateMetrics($xrNode,['kernel_type'=>'xray','onenew_runtime'=>false]);
         $xrNode->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
