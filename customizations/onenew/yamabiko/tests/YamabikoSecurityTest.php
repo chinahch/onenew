@@ -1133,6 +1133,7 @@ final class YamabikoSecurityTest extends TestCase
             'port' => 1091,
             'udp_port_start' => 15300,
             'udp_port_end' => 15331,
+            'landing_enabled' => true,
             'landing_id' => $lidY,
             'enabled' => true,
             'created_at' => now(),
@@ -1157,7 +1158,7 @@ final class YamabikoSecurityTest extends TestCase
         // buildNodeLandingSingboxConfig emits loopback SOCKS5 outbound.
         $sbCfg = YamabikoService::buildNodeLandingSingboxConfig($ymbkNode, 12351);
         self::assertNotNull($sbCfg);
-        $landingOut = collect($sbCfg['outbounds'])->firstWhere('tag', 'landing_global');
+        $landingOut = collect($sbCfg['outbounds'])->firstWhere('tag', 'landing');
         self::assertSame('socks', $landingOut['type']);
         self::assertSame('127.0.0.1', $landingOut['server']);
         self::assertSame($portY, $landingOut['server_port']);

@@ -3738,13 +3738,15 @@ HCBLK;
     private static function collectNodeReferencedLandingIds(object $node): array
     {
         $ids = [];
-        $primary = (int) ($node->landing_id ?? 0);
-        if ($primary > 0) {
-            $ids[$primary] = true;
-        }
-        $backup = (int) ($node->landing_backup_id ?? 0);
-        if ($backup > 0) {
-            $ids[$backup] = true;
+        if ((bool) ($node->landing_enabled ?? false)) {
+            $primary = (int) ($node->landing_id ?? 0);
+            if ($primary > 0) {
+                $ids[$primary] = true;
+            }
+            $backup = (int) ($node->landing_backup_id ?? 0);
+            if ($backup > 0) {
+                $ids[$backup] = true;
+            }
         }
         if (!empty($node->landing_rules)) {
             foreach (self::parseLandingRules($node->landing_rules) as $rule) {
@@ -3778,7 +3780,7 @@ HCBLK;
             ->where('server_id', (int) $server->id)
             ->whereNull('alias_of')
             ->where('enabled', true)
-            ->get(['landing_id', 'landing_backup_id', 'landing_rules']);
+            ->get(['landing_enabled', 'landing_id', 'landing_backup_id', 'landing_rules']);
         foreach ($ymbkNodes as $n) {
             foreach (self::collectNodeReferencedLandingIds($n) as $lid) {
                 $ids[$lid] = true;
