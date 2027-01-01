@@ -1051,12 +1051,14 @@ final class YamabikoSecurityTest extends TestCase
             'host' => 'entry.example',
             'udp_port_start' => 15300,
             'udp_port_end' => 15331,
-            'tun_cidr' => '10.90.0.0/24',
+            'tun_addr' => '10.90.0.1/24',
+            'look_mode' => 'quic',
+            'look_name' => 'www.dell.com',
             'sync_token' => bin2hex(random_bytes(24)),
             'machine_id' => $machine->id,
             'enabled' => true,
-            'created_at' => $now,
-            'updated_at' => $now,
+            'created_at' => now(),
+            'updated_at' => now(),
         ]);
         $srv = DB::table('v2_onenew_yamabiko_servers')->where('id', $srvId)->first();
 
@@ -1127,13 +1129,14 @@ final class YamabikoSecurityTest extends TestCase
             'server_id' => $srvId,
             'name' => 'YmbkNode',
             'channel' => 'yamabiko',
+            'host' => '127.0.0.1',
             'port' => 1091,
             'udp_port_start' => 15300,
             'udp_port_end' => 15331,
             'landing_id' => $lidY,
             'enabled' => true,
-            'created_at' => $now,
-            'updated_at' => $now,
+            'created_at' => now(),
+            'updated_at' => now(),
         ]);
         $ymbkNode = DB::table('v2_onenew_yamabiko_nodes')->where('id', $nid)->first();
         $caddyNode = \App\Models\Server::create([
