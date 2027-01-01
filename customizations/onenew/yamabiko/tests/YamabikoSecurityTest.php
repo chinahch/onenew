@@ -351,10 +351,14 @@ final class YamabikoSecurityTest extends TestCase
 
         $rules = $cfg['route']['rules'] ?? [];
         self::assertSame('sniff', $rules[0]['action'] ?? null);
+        $inboundsByTag = [];
         foreach ($cfg['inbounds'] ?? [] as $ib) {
-            self::assertArrayNotHasKey('sniff', $ib);
-            self::assertArrayNotHasKey('sniff_override_destination', $ib);
+            $inboundsByTag[$ib['tag'] ?? ''] = $ib;
         }
+        self::assertTrue($inboundsByTag['ymbk-node-redirect']['sniff'] ?? false);
+        self::assertTrue($inboundsByTag['ymbk-node-redirect']['sniff_override_destination'] ?? false);
+        self::assertArrayNotHasKey('sniff', $inboundsByTag['ymbk-meter-socks'] ?? []);
+        self::assertArrayNotHasKey('sniff_override_destination', $inboundsByTag['ymbk-meter-socks'] ?? []);
         self::assertSame([
             'inbound' => ['ymbk-node-redirect', 'ymbk-meter-socks'],
             'action' => 'resolve',
@@ -639,6 +643,60 @@ final class YamabikoSecurityTest extends TestCase
         self::assertStringContainsString('meta l4proto udp reject with icmpx type no-route', $script);
         self::assertStringContainsString("iifname \"tsub{$nid}\" meta nfproto ipv6 reject with icmpx type no-route", $script);
         self::assertStringNotContainsString('RestrictAddressFamilies=~AF_INET6', $script);
+
+        // Direct node with explicit ip_prefer='v4' must enable sniff_override_destination on redirect inbound.
+        $directIb = [];
+        foreach ($cfg['inbounds'] ?? [] as $ib) {
+            $directIb[$ib['tag'] ?? ''] = $ib;
+        }
+        self::assertTrue($directIb['ymbk-node-redirect']['sniff'] ?? false);
+        self::assertTrue($directIb['ymbk-node-redirect']['sniff_override_destination'] ?? false);
+
+        // Non-SOCKS (hysteria2) landing node with default ip_prefer must restore FQDN via sniff_override_destination
+        // and omit resolve rule so the remote landing resolves domains automatically.
+        $hy2Id = DB::table('onenew_landings')->insertGetId([
+            'name' => 'hy2-test-landing',
+            'link_ciphertext' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode([
+                'link' => 'hysteria2://pw@198.51.100.88:52242?sni=example.com#hy2-test-landing',
+                'variants' => [
+                    'singbox' => [
+                        'protocol' => 'hysteria2',
+                        'settings' => [
+                            'server' => '198.51.100.88',
+                            'server_port' => 52242,
+                            'password' => 'pw',
+                            'tls' => ['enabled' => true, 'server_name' => 'example.com', 'insecure' => true],
+                        ],
+                    ],
+                ],
+            ])),
+            'enabled' => true,
+            'sort' => 0,
+            'version' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $hy2Node = (object) [
+            'id' => 79,
+            'channel' => 'yamabiko',
+            'landing_enabled' => true,
+            'landing_id' => $hy2Id,
+            'landing_rules' => [],
+            'route_ids' => [],
+            'ip_prefer' => '',
+        ];
+        $hy2Health = [];
+        $hy2Cfg = YamabikoService::buildNodeLandingSingboxConfig($hy2Node, 12429, 22429, $hy2Health, '', 'www.bing.com:443', true);
+        self::assertIsArray($hy2Cfg);
+        $hy2Ib = [];
+        foreach ($hy2Cfg['inbounds'] ?? [] as $ib) {
+            $hy2Ib[$ib['tag'] ?? ''] = $ib;
+        }
+        self::assertTrue($hy2Ib['ymbk-node-redirect']['sniff'] ?? false);
+        self::assertTrue($hy2Ib['ymbk-node-redirect']['sniff_override_destination'] ?? false);
+        foreach ($hy2Cfg['route']['rules'] ?? [] as $r) {
+            self::assertNotSame('resolve', $r['action'] ?? null, 'Non-SOCKS landing with default ip_prefer must not emit resolve rule');
+        }
     }
 
     public function test_render_mihomo_tsubasa_proxy_and_subscription(): void

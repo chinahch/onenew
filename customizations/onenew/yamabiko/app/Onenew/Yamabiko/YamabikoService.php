@@ -2620,6 +2620,8 @@ YAML . "\n";
                     'tag' => 'ymbk-redirect',
                     'listen' => '::',
                     'listen_port' => self::LANDING_REDIRECT_PORT,
+                    'sniff' => true,
+                    'sniff_override_destination' => true,
                 ],
             ],
             'outbounds' => [
@@ -3321,14 +3323,18 @@ PS;
             if (!$hasRouteGroupRules && !$wantDirectIpPrefer) {
                 return null;
             }
-            $directInbounds = [
-                [
-                    'type' => 'redirect',
-                    'tag' => 'ymbk-node-redirect',
-                    'listen' => '::',
-                    'listen_port' => $redirPort,
-                ],
+            $directRedirect = [
+                'type' => 'redirect',
+                'tag' => 'ymbk-node-redirect',
+                'listen' => '::',
+                'listen_port' => $redirPort,
             ];
+            if ($emitDirectResolve) {
+                // Restore sniffed FQDN so sing-box action:resolve (ipv4_only/ipv6_only) applies on redirect.
+                $directRedirect['sniff'] = true;
+                $directRedirect['sniff_override_destination'] = true;
+            }
+            $directInbounds = [$directRedirect];
             $directSniff = ['ymbk-node-redirect'];
             if ($meterSocksPort > 0) {
                 $directInbounds[] = [
@@ -3396,6 +3402,8 @@ PS;
                 'tag' => 'ymbk-node-redirect',
                 'listen' => '::',
                 'listen_port' => $redirPort,
+                'sniff' => true,
+                'sniff_override_destination' => true,
             ],
         ];
         $sniffInbounds = ['ymbk-node-redirect'];
