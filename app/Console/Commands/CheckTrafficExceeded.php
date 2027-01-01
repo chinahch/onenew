@@ -58,44 +58,6 @@ class CheckTrafficExceeded extends Command
             }
         }
 
-        if (class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)) {
-            $notifiedPairs = [];
-            foreach ($groupedUsers as $groupId => $users) {
-                if (!$groupId) {
-                    continue;
-                }
-                $sids = Server::whereJsonContains('group_ids', (string) $groupId)->pluck('id')->all();
-                foreach ($users as $u) {
-                    foreach ($sids as $sid) {
-                        $notifiedPairs[(int) $u->id . ':' . (int) $sid] = true;
-                    }
-                }
-            }
-            $scopedRemoves = [];
-            foreach ($exceededUsers as $u) {
-                $scope = \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $u->id);
-                if ($scope === null) {
-                    continue;
-                }
-                foreach ($scope['caddy_node_ids'] as $sid) {
-                    $key = (int) $u->id . ':' . (int) $sid;
-                    if (!isset($notifiedPairs[$key])) {
-                        $scopedRemoves[(int) $sid][] = (int) $u->id;
-                    }
-                }
-            }
-            foreach ($scopedRemoves as $sid => $uids) {
-                if (!NodeSyncService::isNodeOnline($sid)) {
-                    continue;
-                }
-                NodeSyncService::push($sid, 'sync.user.delta', [
-                    'action' => 'remove',
-                    'users' => array_map(fn($id) => ['id' => $id], array_values(array_unique($uids))),
-                ]);
-                $notifiedCount++;
-            }
-        }
-
         $this->info("Checked " . count($pendingUserIds) . " users, notified {$notifiedCount} nodes for " . $exceededUsers->count() . " exceeded users.");
     }
 }

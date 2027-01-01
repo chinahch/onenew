@@ -286,4 +286,202 @@ PHP
         "        foreach (\$servers as \$server) {\n            NodeSyncService::notifyConfigUpdated(\$server->id);\n        }",
         "        foreach (\$servers as \$server) {\n            NodeSyncService::notifyConfigUpdated(\$server->id);\n        }\n        \\App\\Onenew\\Yamabiko\\YamabikoService::notifyRouteUpdated(\$routeId);"
     );
+
+    // Per-user node whitelist isolation (Caddy & Yamabiko)
+    $serverService = $root . '/app/Services/ServerService.php';
+    replaceOnce(
+        $serverService,
+        "    public static function getAvailableServers(User \$user): array\n    {\n        \$servers = Server::whereJsonContains('group_ids', (string) \$user->group_id)\n            ->where('show', true)",
+        <<<'PHP'
+    public static function getAvailableServers(User $user): array
+    {
+        $scope = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
+            ? \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $user->id)
+            : null;
+        if ($scope !== null) {
+            if (empty($scope['caddy_node_ids'])) {
+                return [];
+            }
+            $baseQuery = Server::whereIn('id', $scope['caddy_node_ids']);
+        } else {
+            $baseQuery = Server::whereJsonContains('group_ids', (string) $user->group_id);
+        }
+
+        $servers = $baseQuery
+            ->where('show', true)
+PHP
+    );
+    replaceOnce(
+        $serverService,
+        "    public static function getAvailableUsers(Server \$node)\n    {\n        \$groupIds = \$node->group_ids ?? [];\n        if (empty(\$groupIds)) {\n            return collect();\n        }\n        \$users = User::toBase()\n            ->whereIn('group_id', \$groupIds)\n            ->whereRaw('u + d < transfer_enable')",
+        <<<'PHP'
+    public static function getAvailableUsers(Server $node)
+    {
+        $groupIds = $node->group_ids ?? [];
+        $scopeDiff = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
+            ? \App\Onenew\Yamabiko\UserNodeScope::forCaddyNode((int) $node->id)
+            : ['exclude' => [], 'include' => []];
+        if (empty($groupIds) && empty($scopeDiff['include'])) {
+            return collect();
+        }
+        $users = User::toBase()
+            ->where(function ($query) use ($groupIds, $scopeDiff) {
+                if (!empty($groupIds)) {
+                    $query->where(function ($gq) use ($groupIds, $scopeDiff) {
+                        $gq->whereIn('group_id', $groupIds);
+                        if (!empty($scopeDiff['exclude'])) {
+                            $gq->whereNotIn('id', $scopeDiff['exclude']);
+                        }
+                    });
+                }
+                if (!empty($scopeDiff['include'])) {
+                    if (!empty($groupIds)) {
+                        $query->orWhereIn('id', $scopeDiff['include']);
+                    } else {
+                        $query->whereIn('id', $scopeDiff['include']);
+                    }
+                }
+            })
+            ->whereRaw('u + d < transfer_enable')
+PHP
+    );
+
+    $nodeSyncService = $root . '/app/Services/NodeSyncService.php';
+    replaceOnce(
+        $nodeSyncService,
+        "    public static function notifyUserChanged(User \$user): void\n    {\n        if (!\$user->group_id)\n            return;\n\n        \$servers = Server::whereJsonContains('group_ids', (string) \$user->group_id)->get();",
+        <<<'PHP'
+    public static function notifyUserChanged(User $user): void
+    {
+        $scope = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
+            ? \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $user->id)
+            : null;
+        if ($scope !== null) {
+            if (empty($scope['caddy_node_ids'])) {
+                return;
+            }
+            $servers = Server::whereIn('id', $scope['caddy_node_ids'])->get();
+        } else {
+            if (!$user->group_id)
+                return;
+
+            $servers = Server::whereJsonContains('group_ids', (string) $user->group_id)->get();
+        }
+PHP
+    );
+    replaceOnce(
+        $nodeSyncService,
+        "    /**\n     * Full sync: push config + users to a node\n     */",
+        <<<'PHP'
+    /**
+     * Push delta add/remove when a user's per-node whitelist scope changes.
+     *
+     * @param array{enabled: bool, caddy_node_ids: int[], yamabiko_node_ids: int[]}|null $oldScope
+     * @param array{enabled: bool, caddy_node_ids: int[], yamabiko_node_ids: int[]}|null $newScope
+     * @return array{removed: int, added: int}
+     */
+    public static function notifyUserScopeChanged(User $user, ?array $oldScope, ?array $newScope): array
+    {
+        $groupServerIds = $user->group_id
+            ? Server::whereJsonContains('group_ids', (string) $user->group_id)->pluck('id')->map(fn ($v) => (int) $v)->all()
+            : [];
+        $oldIds = $oldScope !== null ? $oldScope['caddy_node_ids'] : $groupServerIds;
+        $newIds = $newScope !== null ? $newScope['caddy_node_ids'] : $groupServerIds;
+
+        $removed = 0;
+        foreach (array_diff($oldIds, $newIds) as $serverId) {
+            if (!self::isNodeOnline($serverId)) {
+                continue;
+            }
+            self::push($serverId, 'sync.user.delta', [
+                'action' => 'remove',
+                'users' => [['id' => $user->id]],
+            ]);
+            $removed++;
+        }
+
+        $added = 0;
+        if ($user->isAvailable()) {
+            foreach (array_diff($newIds, $oldIds) as $serverId) {
+                if (!self::isNodeOnline($serverId)) {
+                    continue;
+                }
+                self::push($serverId, 'sync.user.delta', [
+                    'action' => 'add',
+                    'users' => [
+                        [
+                            'id' => $user->id,
+                            'uuid' => $user->uuid,
+                            'speed_limit' => $user->speed_limit,
+                            'device_limit' => $user->device_limit,
+                        ],
+                    ],
+                ]);
+                $added++;
+            }
+        }
+
+        return ['removed' => $removed, 'added' => $added];
+    }
+
+    /**
+     * Full sync: push config + users to a node
+     */
+PHP
+    );
+
+    $checkTraffic = $root . '/app/Console/Commands/CheckTrafficExceeded.php';
+    replaceOnce(
+        $checkTraffic,
+        "                NodeSyncService::push(\$server->id, 'sync.user.delta', [\n                    'action' => 'remove',\n                    'users' => array_map(fn(\$id) => ['id' => \$id], \$userIdsInGroup),\n                ]);\n                \$notifiedCount++;\n            }\n        }\n\n        \$this->info(\"Checked \" . count(\$pendingUserIds) . \" users, notified {\$notifiedCount} nodes for \" . \$exceededUsers->count() . \" exceeded users.\");",
+        <<<'PHP'
+                NodeSyncService::push($server->id, 'sync.user.delta', [
+                    'action' => 'remove',
+                    'users' => array_map(fn($id) => ['id' => $id], $userIdsInGroup),
+                ]);
+                $notifiedCount++;
+            }
+        }
+
+        if (class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)) {
+            $notifiedPairs = [];
+            foreach ($groupedUsers as $groupId => $users) {
+                if (!$groupId) {
+                    continue;
+                }
+                $sids = Server::whereJsonContains('group_ids', (string) $groupId)->pluck('id')->all();
+                foreach ($users as $u) {
+                    foreach ($sids as $sid) {
+                        $notifiedPairs[(int) $u->id . ':' . (int) $sid] = true;
+                    }
+                }
+            }
+            $scopedRemoves = [];
+            foreach ($exceededUsers as $u) {
+                $scope = \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $u->id);
+                if ($scope === null) {
+                    continue;
+                }
+                foreach ($scope['caddy_node_ids'] as $sid) {
+                    $key = (int) $u->id . ':' . (int) $sid;
+                    if (!isset($notifiedPairs[$key])) {
+                        $scopedRemoves[(int) $sid][] = (int) $u->id;
+                    }
+                }
+            }
+            foreach ($scopedRemoves as $sid => $uids) {
+                if (!NodeSyncService::isNodeOnline($sid)) {
+                    continue;
+                }
+                NodeSyncService::push($sid, 'sync.user.delta', [
+                    'action' => 'remove',
+                    'users' => array_map(fn($id) => ['id' => $id], array_values(array_unique($uids))),
+                ]);
+                $notifiedCount++;
+            }
+        }
+
+        $this->info("Checked " . count($pendingUserIds) . " users, notified {$notifiedCount} nodes for " . $exceededUsers->count() . " exceeded users.");
+PHP
+    );
 }

@@ -54,19 +54,7 @@ class ServerService
      */
     public static function getAvailableServers(User $user): array
     {
-        $scope = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
-            ? \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $user->id)
-            : null;
-        if ($scope !== null) {
-            if (empty($scope['caddy_node_ids'])) {
-                return [];
-            }
-            $baseQuery = Server::whereIn('id', $scope['caddy_node_ids']);
-        } else {
-            $baseQuery = Server::whereJsonContains('group_ids', (string) $user->group_id);
-        }
-
-        $servers = $baseQuery
+        $servers = Server::whereJsonContains('group_ids', (string) $user->group_id)
             ->where('show', true)
             ->where(function ($query) {
                 $query->whereNull('transfer_enable')
@@ -102,30 +90,11 @@ class ServerService
     public static function getAvailableUsers(Server $node)
     {
         $groupIds = $node->group_ids ?? [];
-        $scopeDiff = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
-            ? \App\Onenew\Yamabiko\UserNodeScope::forCaddyNode((int) $node->id)
-            : ['exclude' => [], 'include' => []];
-        if (empty($groupIds) && empty($scopeDiff['include'])) {
+        if (empty($groupIds)) {
             return collect();
         }
         $users = User::toBase()
-            ->where(function ($query) use ($groupIds, $scopeDiff) {
-                if (!empty($groupIds)) {
-                    $query->where(function ($gq) use ($groupIds, $scopeDiff) {
-                        $gq->whereIn('group_id', $groupIds);
-                        if (!empty($scopeDiff['exclude'])) {
-                            $gq->whereNotIn('id', $scopeDiff['exclude']);
-                        }
-                    });
-                }
-                if (!empty($scopeDiff['include'])) {
-                    if (!empty($groupIds)) {
-                        $query->orWhereIn('id', $scopeDiff['include']);
-                    } else {
-                        $query->whereIn('id', $scopeDiff['include']);
-                    }
-                }
-            })
+            ->whereIn('group_id', $groupIds)
             ->whereRaw('u + d < transfer_enable')
             ->where(function ($query) {
                 $query->where('expired_at', '>=', time())

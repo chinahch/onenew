@@ -56,20 +56,10 @@ class NodeSyncService
      */
     public static function notifyUserChanged(User $user): void
     {
-        $scope = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
-            ? \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $user->id)
-            : null;
-        if ($scope !== null) {
-            if (empty($scope['caddy_node_ids'])) {
-                return;
-            }
-            $servers = Server::whereIn('id', $scope['caddy_node_ids'])->get();
-        } else {
-            if (!$user->group_id)
-                return;
+        if (!$user->group_id)
+            return;
 
-            $servers = Server::whereJsonContains('group_ids', (string) $user->group_id)->get();
-        }
+        $servers = Server::whereJsonContains('group_ids', (string) $user->group_id)->get();
         foreach ($servers as $server) {
             if (!self::isNodeOnline($server->id))
                 continue;
@@ -112,57 +102,6 @@ class NodeSyncService
                 'users' => [['id' => $userId]],
             ]);
         }
-    }
-
-    /**
-     * Push delta add/remove when a user's per-node whitelist scope changes.
-     *
-     * @param array{enabled: bool, caddy_node_ids: int[], yamabiko_node_ids: int[]}|null $oldScope
-     * @param array{enabled: bool, caddy_node_ids: int[], yamabiko_node_ids: int[]}|null $newScope
-     * @return array{removed: int, added: int}
-     */
-    public static function notifyUserScopeChanged(User $user, ?array $oldScope, ?array $newScope): array
-    {
-        $groupServerIds = $user->group_id
-            ? Server::whereJsonContains('group_ids', (string) $user->group_id)->pluck('id')->map(fn ($v) => (int) $v)->all()
-            : [];
-        $oldIds = $oldScope !== null ? $oldScope['caddy_node_ids'] : $groupServerIds;
-        $newIds = $newScope !== null ? $newScope['caddy_node_ids'] : $groupServerIds;
-
-        $removed = 0;
-        foreach (array_diff($oldIds, $newIds) as $serverId) {
-            if (!self::isNodeOnline($serverId)) {
-                continue;
-            }
-            self::push($serverId, 'sync.user.delta', [
-                'action' => 'remove',
-                'users' => [['id' => $user->id]],
-            ]);
-            $removed++;
-        }
-
-        $added = 0;
-        if ($user->isAvailable()) {
-            foreach (array_diff($newIds, $oldIds) as $serverId) {
-                if (!self::isNodeOnline($serverId)) {
-                    continue;
-                }
-                self::push($serverId, 'sync.user.delta', [
-                    'action' => 'add',
-                    'users' => [
-                        [
-                            'id' => $user->id,
-                            'uuid' => $user->uuid,
-                            'speed_limit' => $user->speed_limit,
-                            'device_limit' => $user->device_limit,
-                        ],
-                    ],
-                ]);
-                $added++;
-            }
-        }
-
-        return ['removed' => $removed, 'added' => $added];
     }
 
     /**
