@@ -43,6 +43,11 @@ trait HasLandingBindings
             if(class_exists(LandingFailover::class)){
                 LandingFailover::syncForNode($node);
             }
+            if(!empty($node->machine_id) && class_exists(\App\Onenew\Yamabiko\YamabikoService::class)){
+                try{
+                    \App\Onenew\Yamabiko\YamabikoService::notifyMachineLandingUpdated((int)$node->machine_id);
+                }catch(\Throwable){}
+            }
         });
     }
 }

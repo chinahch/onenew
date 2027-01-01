@@ -205,6 +205,62 @@ export function parseLink(raw,core,tag){
         }
         if(p.obfs){if(p.obfs!=='salamander'||!p['obfs-password'])fail('仅支持带密码的 salamander 混淆');settings.obfs={type:'salamander',password:p['obfs-password']}}else if(p['obfs-password'])fail('缺少混淆类型');
       }
+    }else if(protocol==='tsubasa'){
+      const p=params(query,['transport','obfs','look','sni','hello','also','ports','via','ip','paths','hop','max-rate','window','fec-target','streams','udp']);
+      const password=decode(auth);
+      if(!password)fail('Tsubasa 密码为空');
+      let t=(p.transport||'udp').toLowerCase();
+      if(t==='tcp')t='udp';else if(t==='auto')t='faketcp-auto';
+      if(!['udp','faketcp','faketcp-auto'].includes(t))fail('Tsubasa transport 无效');
+      const obfs=(p.obfs||'').toLowerCase();
+      if(!['','none','tls'].includes(obfs))fail('Tsubasa obfs 无效');
+      const look=(p.look||'').toLowerCase();
+      if(!['','quic','tls'].includes(look))fail('Tsubasa look 无效');
+      if(look){
+        if(obfs==='tls')fail('Tsubasa look 与 obfs=tls 不能同时启用');
+        if(look==='quic'&&!['udp','faketcp-auto'].includes(t))fail('Tsubasa look=quic 仅适用于 udp/faketcp-auto');
+        if(look==='tls'&&t!=='faketcp')fail('Tsubasa look=tls 仅适用于 faketcp');
+      }
+      if((p.also||p.ports)&&(!['udp','faketcp-auto'].includes(t)||p.via))fail('Tsubasa also/ports 仅适用于无 via 的 udp/faketcp-auto');
+      if(p.ports){
+        for(const item of p.ports.split(',')){
+          const s=item.trim();
+          if(!/^\d+$/.test(s)||+s<1||+s>65535)fail('Tsubasa ports 含无效端口');
+        }
+      }
+      const hello=(p.hello||'').toLowerCase();
+      if(!['','browser'].includes(hello))fail('Tsubasa hello 无效');
+      const ts={server:settings.server,server_port:settings.server_port,password,transport:t};
+      if(obfs)ts.obfs=obfs;
+      if(look)ts.look=look;
+      if(look&&p.sni!==undefined&&p.sni!=='')ts.sni=p.sni;
+      if(hello)ts.hello=hello;
+      for(const k of ['also','ports','via','ip'])if(p[k]!==undefined&&p[k]!=='')ts[k]=p[k];
+      if(p.paths!==undefined&&p.paths!==''){
+        if(!/^\d+$/.test(p.paths)||+p.paths<1||+p.paths>8)fail('Tsubasa paths 必须为 1–8 的整数');
+        ts.paths=+p.paths;
+      }
+      if(p.hop!==undefined&&p.hop!==''){
+        if(!/^\d+(?:ms|s|m|h)$/.test(p.hop))fail('Tsubasa hop 格式无效');
+        ts.hop=p.hop;
+      }
+      if(p['max-rate']!==undefined&&p['max-rate']!==''){
+        if(!/^\d+[kKmMgG]?$/.test(p['max-rate']))fail('Tsubasa max-rate 格式无效');
+        ts.max_rate=p['max-rate'];
+      }
+      if(p.window!==undefined&&p.window!==''){
+        if(!/^[a-zA-Z0-9-]+$/.test(p.window))fail('Tsubasa window 格式无效');
+        ts.window=p.window;
+      }
+      if(p['fec-target']!==undefined&&p['fec-target']!==''){
+        const n=Number(p['fec-target']);
+        if(!Number.isFinite(n)||n<=0||n>0.5)fail('Tsubasa fec-target 必须大于 0 且不超过 0.5');
+        ts.fec_target=n;
+      }
+      if(p.streams!==undefined)ts.streams_tcp=bool(p.streams);
+      if(p.udp!==undefined)ts.streams_udp=bool(p.udp);
+      for(const [k,v] of Object.entries(ts))if(typeof v==='string'&&/[\x00-\x1f\x7f]/.test(v))fail(`Tsubasa 参数 ${k} 包含非法控制字符`);
+      return {tag,protocol:'tsubasa',settings:ts};
     }else fail(`不支持 ${protocol} 链接`);
   }
   if(['vless','vmess','tuic'].includes(protocol)&&!(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(settings.uuid||'')))fail('UUID 格式无效');

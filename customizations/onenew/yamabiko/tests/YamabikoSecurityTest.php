@@ -1037,4 +1037,156 @@ final class YamabikoSecurityTest extends TestCase
         self::assertSame([$caddyA->id], array_column(\App\Services\ServerService::getAvailableServers($scopedUser), 'id'));
         self::assertSame([$ymbkAId], array_map(fn ($n) => (int) $n->id, YamabikoService::nodesForUser($scopedUser)));
     }
+
+    public function test_tsubasa_landing_bridge_toml_manifest_install_and_node_config(): void
+    {
+        $now = time();
+        $machine = \App\Models\ServerMachine::create([
+            'name' => 'BridgeMachine',
+            'token' => bin2hex(random_bytes(16)),
+            'is_active' => true,
+        ]);
+        $srvId = DB::table('v2_onenew_yamabiko_servers')->insertGetId([
+            'name' => 'BridgeSrv',
+            'host' => 'entry.example',
+            'udp_port_start' => 15300,
+            'udp_port_end' => 15331,
+            'tun_cidr' => '10.90.0.0/24',
+            'sync_token' => bin2hex(random_bytes(24)),
+            'machine_id' => $machine->id,
+            'enabled' => true,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $srv = DB::table('v2_onenew_yamabiko_servers')->where('id', $srvId)->first();
+
+        $link = 'tsubasa://p%24ss%22w0rd@exit.example:15300?look=quic&sni=www.dell.com&paths=5&hop=45s&max-rate=120M&fec-target=0.05&streams=1&udp=1';
+        $variant = [
+            'tag' => 'landing',
+            'protocol' => 'tsubasa',
+            'settings' => [
+                'server' => 'exit.example',
+                'server_port' => 15300,
+                'password' => 'p$ss"w0rd',
+                'transport' => 'udp',
+                'look' => 'quic',
+                'sni' => 'www.dell.com',
+                'paths' => 5,
+                'hop' => '45s',
+                'max_rate' => '120M',
+                'fec_target' => 0.05,
+                'streams_tcp' => true,
+                'streams_udp' => true,
+            ],
+        ];
+        $payload = ['link' => $link, 'variants' => ['singbox' => $variant, 'xray' => $variant, 'xray-caddy' => $variant]];
+        $lidY = DB::table('onenew_landings')->insertGetId([
+            'name' => 'TS-Y',
+            'enabled' => true,
+            'sort' => 0,
+            'version' => 1,
+            'link_ciphertext' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $lidC = DB::table('onenew_landings')->insertGetId([
+            'name' => 'TS-C',
+            'enabled' => true,
+            'sort' => 1,
+            'version' => 1,
+            'link_ciphertext' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $lidUnused = DB::table('onenew_landings')->insertGetId([
+            'name' => 'TS-Unused',
+            'enabled' => true,
+            'sort' => 2,
+            'version' => 1,
+            'link_ciphertext' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // TOML keeps only official params in `nodes` URI and places extended keys at top-level.
+        $toml = \App\Onenew\LandingLibrary\TsubasaBridge::renderBridgeToml($lidY, $payload);
+        $portY = \App\Onenew\LandingLibrary\TsubasaBridge::portForLanding($lidY);
+        self::assertStringContainsString("socks-listen = \"127.0.0.1:{$portY}\"", $toml);
+        self::assertStringContainsString('paths = 5', $toml);
+        self::assertStringContainsString('hop = "45s"', $toml);
+        self::assertStringContainsString('max-rate = "120M"', $toml);
+        self::assertStringContainsString('target = 0.05', $toml);
+        self::assertStringContainsString('udp = true', $toml);
+        self::assertStringContainsString('look=quic&sni=www.dell.com', $toml);
+        self::assertStringNotContainsString('paths=5', $toml);
+        self::assertStringNotContainsString('hop=45s', $toml);
+        self::assertStringNotContainsString('fec-target=', $toml);
+
+        // Bind $lidY to Yamabiko node and $lidC to linked Caddy node.
+        $nid = DB::table('v2_onenew_yamabiko_nodes')->insertGetId([
+            'server_id' => $srvId,
+            'name' => 'YmbkNode',
+            'channel' => 'yamabiko',
+            'port' => 1091,
+            'udp_port_start' => 15300,
+            'udp_port_end' => 15331,
+            'landing_id' => $lidY,
+            'enabled' => true,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $ymbkNode = DB::table('v2_onenew_yamabiko_nodes')->where('id', $nid)->first();
+        $caddyNode = \App\Models\Server::create([
+            'name' => 'CaddyBridge',
+            'type' => 'vless',
+            'host' => 'entry.example',
+            'port' => 443,
+            'server_port' => 443,
+            'rate' => 1,
+            'machine_id' => $machine->id,
+            'group_ids' => [],
+            'enabled' => true,
+        ]);
+        \App\Services\ServerService::updateMetrics($caddyNode, ['kernel_type' => 'singbox', 'onenew_runtime' => true]);
+        $caddyNode->onenew_landing_bindings = [['landing_id' => $lidC, 'global' => true, 'domains' => []]];
+        $caddyNode->save();
+
+        // buildNodeLandingSingboxConfig emits loopback SOCKS5 outbound.
+        $sbCfg = YamabikoService::buildNodeLandingSingboxConfig($ymbkNode, 12351);
+        self::assertNotNull($sbCfg);
+        $landingOut = collect($sbCfg['outbounds'])->firstWhere('tag', 'landing_global');
+        self::assertSame('socks', $landingOut['type']);
+        self::assertSame('127.0.0.1', $landingOut['server']);
+        self::assertSame($portY, $landingOut['server_port']);
+
+        // Manifest v=1 (default) omits bridges for v6 VPS backwards compatibility; v=2 includes both.
+        $mV1 = YamabikoService::buildServerSyncManifest($srv, 'https://panel.example', false);
+        self::assertCount(1, $mV1);
+        $mV2 = YamabikoService::buildServerSyncManifest($srv, 'https://panel.example', true);
+        $bridgeIds = array_column(array_filter($mV2, fn ($item) => $item['channel'] === 'tsubasa-bridge'), 'id');
+        self::assertSame(['bridge-' . $lidY, 'bridge-' . $lidC], array_values($bridgeIds));
+
+        // Node install script embeds inline bridge block BEFORE sing-box-ymbk and upgrades to v7.
+        $nodeScript = YamabikoService::renderNodeServerInstallScript($srv, $ymbkNode, 'https://panel.example');
+        $bridgePos = strpos($nodeScript, "landing-bridge-{$lidY}.toml");
+        $singboxPos = strpos($nodeScript, "landing-node-{$nid}.json");
+        self::assertNotFalse($bridgePos);
+        self::assertNotFalse($singboxPos);
+        self::assertLessThan($singboxPos, $bridgePos);
+        self::assertStringContainsString('ymbk-server-sync-v7', $nodeScript);
+
+        // Endpoint auth + referenced-only enforcement.
+        $this->get("/api/onenew/yamabiko/server/{$srvId}/tsubasa-bridge/{$lidY}/install.sh")->assertStatus(403);
+        $this->withToken($srv->sync_token)
+            ->get("/api/onenew/yamabiko/server/{$srvId}/tsubasa-bridge/{$lidUnused}/install.sh")
+            ->assertStatus(404);
+        $resp = $this->withToken($srv->sync_token)
+            ->get("/api/onenew/yamabiko/server/{$srvId}/tsubasa-bridge/{$lidC}/install.sh");
+        $resp->assertOk();
+        $body = $resp->getContent();
+        self::assertStringContainsString('/usr/local/bin/yamabiko-bridge -check', $body);
+        self::assertStringContainsString(\App\Onenew\LandingLibrary\TsubasaBridge::YAMABIKO_BRIDGE_AMD64_SHA256, $body);
+        self::assertStringContainsString("tsubasa-landing-bridge-{$lidC}.service", $body);
+        self::assertStringContainsString("<<'EOF_BR_TOML'", $body);
+    }
 }

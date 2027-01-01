@@ -19,9 +19,9 @@ final class ShareLink
         if (strlen($link) > 16384 || preg_match('/[\x00-\x20\x7f]/', $link)) self::fail('节点链接包含空白、控制字符或过长');
         if (!preg_match('~^([a-z0-9]+)://(.+)$~i', $link, $match)) self::fail('节点链接格式无效');
         $scheme = strtolower($match[1]);
-        if (!in_array($scheme,['vless','vmess','trojan','ss','socks','socks5','http','https','hy2','hysteria2','anytls','tuic'],true)) self::fail('暂不支持该节点协议');
+        if (!in_array($scheme,['vless','vmess','trojan','ss','socks','socks5','http','https','hy2','hysteria2','anytls','tuic','tsubasa'],true)) self::fail('暂不支持该节点协议');
         $type = ['ss'=>'shadowsocks', 'socks5'=>'socks', 'hy2'=>'hysteria', 'hysteria2'=>'hysteria', 'https'=>'http'][$scheme] ?? $scheme;
-        if (!in_array($type, ['vless','vmess','trojan','shadowsocks','socks','http','hysteria','anytls','tuic'], true)) self::fail('暂不支持该节点协议');
+        if (!in_array($type, ['vless','vmess','trojan','shadowsocks','socks','http','hysteria','anytls','tuic','tsubasa'], true)) self::fail('暂不支持该节点协议');
         $body = explode('#', $match[2], 2); $name = rawurldecode($body[1] ?? ''); $params = [];
         if ($type === 'vmess') {
             try { $vmess = json_decode(self::b64($body[0]), true, 24, JSON_THROW_ON_ERROR); }
@@ -55,7 +55,7 @@ final class ShareLink
             $separator = strpos($auth,':');
             $username = rawurldecode($separator===false?$auth:substr($auth,0,$separator));
             $password = $separator===false?'':rawurldecode(substr($auth,$separator+1));
-            if (in_array($type, ['trojan','hysteria','anytls'], true) && $separator!==false) { $username .= ':'.$password; $password = ''; }
+            if (in_array($type, ['trojan','hysteria','anytls','tsubasa'], true) && $separator!==false) { $username .= ':'.$password; $password = ''; }
             if (in_array($type, ['shadowsocks','socks'], true) && $separator===false && $username !== '') {
                 $credentials = str_contains($username, ':') ? $username : self::b64($username);
                 if (!str_contains($credentials, ':')) self::fail('认证信息缺少用户名/方法与密码分隔符');
@@ -65,7 +65,7 @@ final class ShareLink
         if ($host === '' || strlen($host) > 253 || !is_numeric($port) || (int) $port < 1 || (int) $port > 65535) self::fail('节点地址或端口无效');
         if (in_array($type, ['vless','vmess','tuic'], true) && !preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i', $username)) self::fail('节点 UUID 无效');
         if (in_array($type, ['vless','vmess'],true) && $password !== '') self::fail('该协议不支持 UUID 后附加密码');
-        if (in_array($type, ['trojan','hysteria','anytls'], true) && $username === '') self::fail('节点认证信息为空');
+        if (in_array($type, ['trojan','hysteria','anytls','tsubasa'], true) && $username === '') self::fail('节点认证信息为空');
         if ($type === 'shadowsocks' && ($username === '' || $password === '')) self::fail('SS 加密方式或密码为空');
         return compact('type','scheme','host','port','username','password','params','name') + ['vmess'=>$vmess ?? null];
     }
@@ -84,6 +84,7 @@ final class ShareLink
     {
         if (!in_array($format, ['clash','singbox'], true)) self::fail('未支持的外部节点订阅格式');
         $n = self::parse($link); $p = $n['params']; $sb = $format === 'singbox'; $type = $n['type'];
+        if ($type === 'tsubasa') self::fail('外部节点暂不支持直接转换 tsubasa 链接，请使用 Yamabiko 订阅');
         $allowed = ['encryption','flow','security','sni','peer','servername','fp','fingerprint','pbk','sid','spx','alpn','pcs','allowInsecure','insecure',
             'type','headerType','host','path','serviceName','mode','extra','obfs','obfs-password','upmbps','downmbps',
             'congestion_control','congestion-controller','udp_relay_mode','disable_sni','allow_insecure'];

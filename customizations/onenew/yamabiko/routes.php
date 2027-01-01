@@ -39,6 +39,7 @@ Route::middleware(['api'])->prefix('/api/onenew/yamabiko')->group(function () {
     Route::get('/server/{id}/install.sh', [YamabikoSyncController::class, 'serverInstallScript'])->whereNumber('id');
     Route::get('/server/{id}/master-sync.sh', [YamabikoSyncController::class, 'serverMasterSyncScript'])->whereNumber('id');
     Route::get('/server/{id}/sync-manifest.json', [YamabikoSyncController::class, 'serverSyncManifest'])->whereNumber('id');
+    Route::get('/server/{id}/tsubasa-bridge/{landingId}/install.sh', [YamabikoSyncController::class, 'serverTsubasaBridgeInstallScript'])->whereNumber(['id', 'landingId']);
     Route::get('/node/{id}/install.sh', [YamabikoSyncController::class, 'nodeServerInstallScript'])->whereNumber('id');
     Route::get('/node/{id}/install.ps1', [YamabikoSyncController::class, 'nodeClientInstallScript'])->whereNumber('id');
     Route::get('/node/{id}/meter-users.json', [YamabikoSyncController::class, 'nodeMeterUsers'])->whereNumber('id');

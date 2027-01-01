@@ -181,3 +181,38 @@ test('v2 health clearly identifies original CDN, fallback, local and landing out
  assert.equal(landing.label,'落地故障');assert.match(landing.detail,/出口A：落地故障/);
  assert.doesNotMatch(landing.detail,/公网回程|完整链路/);
 });
+
+test('tsubasa links parse cleanly across all three cores and reject conflicts',()=>{
+ const uri='tsubasa://my%3Apass@[2001:db8::1]:15300?look=quic&sni=www.dell.com&paths=4&hop=30s&max-rate=100M&window=auto&fec-target=0.05&streams=1&udp=1#HK';
+ for(const core of ['singbox','xray','xray-caddy']){
+  const out=parseLink(uri,core,'landing');
+  assert.equal(out.protocol,'tsubasa');
+  assert.equal(out.settings.server,'2001:db8::1');
+  assert.equal(out.settings.server_port,15300);
+  assert.equal(out.settings.password,'my:pass');
+  assert.equal(out.settings.transport,'udp');
+  assert.equal(out.settings.look,'quic');
+  assert.equal(out.settings.sni,'www.dell.com');
+  assert.equal(out.settings.paths,4);
+  assert.equal(out.settings.hop,'30s');
+  assert.equal(out.settings.max_rate,'100M');
+  assert.equal(out.settings.window,'auto');
+  assert.equal(out.settings.fec_target,0.05);
+  assert.equal(out.settings.streams_tcp,true);
+  assert.equal(out.settings.streams_udp,true);
+ }
+ const faketcp=parseLink('tsubasa://pw@exit.example:15300?transport=faketcp&look=tls&sni=www.bing.com','singbox','landing');
+ assert.equal(faketcp.settings.transport,'faketcp');
+ assert.equal(faketcp.settings.look,'tls');
+ const obfsOnly=parseLink('tsubasa://pw@exit.example:15300?obfs=tls','xray','landing');
+ assert.equal(obfsOnly.settings.obfs,'tls');
+ for(const bad of [
+  'tsubasa://exit.example:15300',
+  'tsubasa://pw@exit.example:15300?look=quic&obfs=tls',
+  'tsubasa://pw@exit.example:15300?transport=faketcp&look=quic',
+  'tsubasa://pw@exit.example:15300?transport=udp&look=tls',
+  'tsubasa://pw@exit.example:15300?paths=9',
+  'tsubasa://pw@exit.example:15300?unknown=1',
+  'tsubasa://pw@exit.example:15300?transport=faketcp&also=1.2.3.4',
+ ]) assert.throws(()=>parseLink(bad,'singbox','landing'));
+});

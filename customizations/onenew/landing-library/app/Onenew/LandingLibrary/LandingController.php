@@ -10,7 +10,11 @@ final class LandingController extends Controller
     public function index() {return $this->response(['data'=>DB::table(Library::TABLE)->orderBy('sort')->orderBy('id')->get()->map(fn($row)=>Library::summary($row))->all()]);}
     public function show(int $id) {
         $row=DB::table(Library::TABLE)->find($id);abort_unless($row,404);
-        return $this->response(Library::summary($row)+Library::payload($row));
+        $payload=Library::payload($row);
+        $extra=TsubasaBridge::isTsubasaPayload($payload)
+            ? ['bridge_port'=>TsubasaBridge::portForLanding($id),'bridge_variants'=>TsubasaBridge::compiledVariants($id)]
+            : [];
+        return $this->response(Library::summary($row)+$payload+$extra);
     }
     public function save(Request $request,?int $id=null) {
         abort_if(strlen($request->getContent())>120000,413);

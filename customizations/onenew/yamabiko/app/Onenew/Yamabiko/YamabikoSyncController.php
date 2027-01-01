@@ -323,7 +323,8 @@ class YamabikoSyncController extends Controller
         }
         DB::table('v2_onenew_yamabiko_servers')->where('id', (int) $server->id)->update(['last_sync_at' => time()]);
         $panelUrl = YamabikoService::panelUrl($request->getSchemeAndHttpHost());
-        $nodes = YamabikoService::buildServerSyncManifest($server, $panelUrl);
+        $includeBridges = ((string) $request->query('v', '') === '2');
+        $nodes = YamabikoService::buildServerSyncManifest($server, $panelUrl, $includeBridges);
         if ((string) $request->query('format', '') === 'txt') {
             $lines = [];
             foreach ($nodes as $n) {
@@ -338,6 +339,29 @@ class YamabikoSyncController extends Controller
             'Content-Type' => 'application/json; charset=UTF-8',
             'Cache-Control' => 'no-store',
         ]);
+    }
+
+    public function serverTsubasaBridgeInstallScript(Request $request, int $id, int $landingId): Response
+    {
+        $server = $this->authenticateServer($request, $id);
+        if (!$server) {
+            return response("echo 'ERROR: Unauthorized' >&2\nexit 1\n", 403, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        $bridges = YamabikoService::referencedTsubasaLandingsForServer($server);
+        if (!isset($bridges[$landingId])) {
+            return response("echo 'ERROR: Bridge landing not referenced by server' >&2\nexit 1\n", 404, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+            ]);
+        }
+        return response(
+            YamabikoService::renderTsubasaBridgeInstallScript($server, $landingId, $bridges[$landingId]['payload']),
+            200,
+            ['Content-Type' => 'text/x-shellscript; charset=UTF-8', 'Cache-Control' => 'no-store']
+        );
     }
 
     public function nodeMeterUsers(Request $request, int $id): Response

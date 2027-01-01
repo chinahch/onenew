@@ -105,11 +105,11 @@ final class YamabikoService
             return;
         }
         try {
+            $serverIds = [];
             $rows = DB::table('v2_onenew_yamabiko_nodes')
                 ->whereNull('alias_of')
                 ->where('enabled', true)
                 ->get(['id', 'server_id', 'landing_id', 'landing_backup_id', 'landing_rules']);
-            $serverIds = [];
             foreach ($rows as $r) {
                 $hit = ((int) ($r->landing_id ?? 0) === $landingId)
                     || ((int) ($r->landing_backup_id ?? 0) === $landingId);
@@ -126,8 +126,45 @@ final class YamabikoService
                     $serverIds[(int) $r->server_id] = true;
                 }
             }
+            if (Schema::hasTable('v2_server') && Schema::hasColumn('v2_server', 'onenew_landing_bindings')) {
+                $machineIds = [];
+                foreach (\App\Onenew\LandingLibrary\Library::references($landingId) as $caddyNode) {
+                    if (!empty($caddyNode->machine_id)) {
+                        $machineIds[(int) $caddyNode->machine_id] = true;
+                    }
+                }
+                if ($machineIds) {
+                    $linked = DB::table('v2_onenew_yamabiko_servers')
+                        ->where('enabled', true)
+                        ->whereIn('machine_id', array_keys($machineIds))
+                        ->pluck('id');
+                    foreach ($linked as $sid) {
+                        $serverIds[(int) $sid] = true;
+                    }
+                }
+            }
             foreach (array_keys($serverIds) as $sid) {
                 self::notifyServerSync($sid, null, 'landing_updated');
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    public static function notifyMachineLandingUpdated(int $machineId): void
+    {
+        if ($machineId <= 0) {
+            return;
+        }
+        try {
+            if (!Schema::hasTable('v2_onenew_yamabiko_servers')) {
+                return;
+            }
+            $sids = DB::table('v2_onenew_yamabiko_servers')
+                ->where('enabled', true)
+                ->where('machine_id', $machineId)
+                ->pluck('id');
+            foreach ($sids as $sid) {
+                self::notifyServerSync((int) $sid, null, 'landing_updated');
             }
         } catch (\Throwable) {
         }
@@ -2591,16 +2628,20 @@ YAML . "\n";
         if (!is_array($variant) || empty($variant['settings']) || !is_array($variant['settings'])) {
             return null;
         }
-        $outbound = $variant['settings'];
-        if (empty($outbound['type']) && !empty($variant['protocol'])) {
-            $outbound['type'] = (string) $variant['protocol'];
-        }
-        $outbound['tag'] = 'landing';
-        $prefVal = strtolower(trim((string) ($server->ip_prefer ?? '')));
-        if ($prefVal === 'v4') {
-            $outbound['domain_strategy'] = 'prefer_ipv4';
-        } elseif ($prefVal === 'v6') {
-            $outbound['domain_strategy'] = 'prefer_ipv6';
+        if (($variant['protocol'] ?? '') === 'tsubasa') {
+            $outbound = \App\Onenew\LandingLibrary\TsubasaBridge::singboxOutbound($landingId, 'landing');
+        } else {
+            $outbound = $variant['settings'];
+            if (empty($outbound['type']) && !empty($variant['protocol'])) {
+                $outbound['type'] = (string) $variant['protocol'];
+            }
+            $outbound['tag'] = 'landing';
+            $prefVal = strtolower(trim((string) ($server->ip_prefer ?? '')));
+            if ($prefVal === 'v4') {
+                $outbound['domain_strategy'] = 'prefer_ipv4';
+            } elseif ($prefVal === 'v6') {
+                $outbound['domain_strategy'] = 'prefer_ipv6';
+            }
         }
 
         return [
@@ -3190,6 +3231,9 @@ PS;
         if (!is_array($variant) || empty($variant['settings']) || !is_array($variant['settings'])) {
             return null;
         }
+        if (($variant['protocol'] ?? '') === 'tsubasa') {
+            return \App\Onenew\LandingLibrary\TsubasaBridge::singboxOutbound($landingId, $tag);
+        }
         $outbound = $variant['settings'];
         if (empty($outbound['type']) && !empty($variant['protocol'])) {
             $outbound['type'] = (string) $variant['protocol'];
@@ -3689,9 +3733,271 @@ HCBLK;
     }
 
     /**
-     * @return array<int, array{id: int, channel: string, sha256: string, install_url: string}>
+     * @return int[]
      */
-    public static function buildServerSyncManifest(object $server, string $panelUrl): array
+    private static function collectNodeReferencedLandingIds(object $node): array
+    {
+        $ids = [];
+        $primary = (int) ($node->landing_id ?? 0);
+        if ($primary > 0) {
+            $ids[$primary] = true;
+        }
+        $backup = (int) ($node->landing_backup_id ?? 0);
+        if ($backup > 0) {
+            $ids[$backup] = true;
+        }
+        if (!empty($node->landing_rules)) {
+            foreach (self::parseLandingRules($node->landing_rules) as $rule) {
+                $rLid = (int) ($rule['landing_id'] ?? 0);
+                if ($rLid > 0) {
+                    $ids[$rLid] = true;
+                }
+                $rBid = (int) ($rule['backup_landing_id'] ?? 0);
+                if ($rBid > 0) {
+                    $ids[$rBid] = true;
+                }
+            }
+        }
+        ksort($ids);
+        return array_keys($ids);
+    }
+
+    /**
+     * Return enabled tsubasa:// landings referenced by either Yamabiko nodes on this server
+     * or Caddy (v2_server) nodes on this server's linked machine_id.
+     *
+     * @return array<int, array{row: object, payload: array}>
+     */
+    public static function referencedTsubasaLandingsForServer(object $server): array
+    {
+        if (!Schema::hasTable(\App\Onenew\LandingLibrary\Library::TABLE)) {
+            return [];
+        }
+        $ids = [];
+        $ymbkNodes = DB::table('v2_onenew_yamabiko_nodes')
+            ->where('server_id', (int) $server->id)
+            ->whereNull('alias_of')
+            ->where('enabled', true)
+            ->get(['landing_id', 'landing_backup_id', 'landing_rules']);
+        foreach ($ymbkNodes as $n) {
+            foreach (self::collectNodeReferencedLandingIds($n) as $lid) {
+                $ids[$lid] = true;
+            }
+        }
+        $machineId = (int) ($server->machine_id ?? 0);
+        if ($machineId > 0 && Schema::hasTable('v2_server') && Schema::hasColumn('v2_server', 'onenew_landing_bindings')) {
+            $caddyRows = DB::table('v2_server')
+                ->where('machine_id', $machineId)
+                ->where('enabled', true)
+                ->whereNotNull('onenew_landing_bindings')
+                ->get(['onenew_landing_bindings']);
+            foreach ($caddyRows as $cr) {
+                $bindings = is_string($cr->onenew_landing_bindings)
+                    ? json_decode($cr->onenew_landing_bindings, true)
+                    : $cr->onenew_landing_bindings;
+                if (!is_array($bindings)) {
+                    continue;
+                }
+                foreach ($bindings as $b) {
+                    if (!is_array($b)) {
+                        continue;
+                    }
+                    $bLid = (int) ($b['landing_id'] ?? 0);
+                    if ($bLid > 0) {
+                        $ids[$bLid] = true;
+                    }
+                    $bBid = (int) ($b['backup_landing_id'] ?? 0);
+                    if ($bBid > 0) {
+                        $ids[$bBid] = true;
+                    }
+                }
+            }
+        }
+        if (!$ids) {
+            return [];
+        }
+        ksort($ids);
+        $rows = DB::table(\App\Onenew\LandingLibrary\Library::TABLE)
+            ->whereIn('id', array_keys($ids))
+            ->where('enabled', true)
+            ->orderBy('id')
+            ->get();
+        $out = [];
+        foreach ($rows as $row) {
+            $payload = \App\Onenew\LandingLibrary\Library::payload($row);
+            if (\App\Onenew\LandingLibrary\TsubasaBridge::isTsubasaPayload($payload)) {
+                $out[(int) $row->id] = ['row' => $row, 'payload' => $payload];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Render a bash block that installs/updates/starts a single loopback-only
+     * yamabiko SOCKS5 bridge service for a tsubasa:// landing.
+     */
+    public static function renderTsubasaBridgeBlock(int $landingId, array $payload): string
+    {
+        $port = \App\Onenew\LandingLibrary\TsubasaBridge::portForLanding($landingId);
+        $toml = \App\Onenew\LandingLibrary\TsubasaBridge::renderBridgeToml($landingId, $payload);
+        $ver = \App\Onenew\LandingLibrary\TsubasaBridge::YAMABIKO_BRIDGE_VERSION;
+        $amd64Url = \App\Onenew\LandingLibrary\TsubasaBridge::YAMABIKO_BRIDGE_AMD64_URL;
+        $amd64Sha = \App\Onenew\LandingLibrary\TsubasaBridge::YAMABIKO_BRIDGE_AMD64_SHA256;
+        $arm64Url = \App\Onenew\LandingLibrary\TsubasaBridge::YAMABIKO_BRIDGE_ARM64_URL;
+        $arm64Sha = \App\Onenew\LandingLibrary\TsubasaBridge::YAMABIKO_BRIDGE_ARM64_SHA256;
+        $rcUnit = "tsubasa-landing-bridge-{$landingId}";
+        $unit = "{$rcUnit}.service";
+        $tomlPath = "/etc/tsubasa/landing-bridge-{$landingId}.toml";
+
+        return <<<BBLK
+BR_TOTAL_MB=\$(awk '/^MemTotal:/ {print int(\$2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)
+BR_TOTAL_MB=\${BR_TOTAL_MB:-1024}
+if [ "\$BR_TOTAL_MB" -le 768 ] 2>/dev/null; then
+  BR_GOMEM="128MiB"; BR_MEMMAX="192M"
+elif [ "\$BR_TOTAL_MB" -le 1536 ] 2>/dev/null; then
+  BR_GOMEM="192MiB"; BR_MEMMAX="256M"
+else
+  BR_GOMEM="256MiB"; BR_MEMMAX=""
+fi
+BR_CUR_VER=\$(cat /etc/tsubasa/.yamabiko-bridge-version 2>/dev/null || echo "")
+BR_UPDATED=0
+if [ ! -x /usr/local/bin/yamabiko-bridge ] || [ "\$BR_CUR_VER" != "{$ver}" ]; then
+  echo "[bridge] Downloading yamabiko {$ver}..."
+  BR_ARCH=\$(uname -m)
+  case "\$BR_ARCH" in
+    x86_64|amd64) BR_URL="{$amd64Url}"; BR_EXPECTED_SHA="{$amd64Sha}" ;;
+    aarch64|arm64) BR_URL="{$arm64Url}"; BR_EXPECTED_SHA="{$arm64Sha}" ;;
+    *) echo "ERROR: Unsupported arch for yamabiko-bridge: \$BR_ARCH" >&2; exit 1 ;;
+  esac
+  TMP_BR=\$(mktemp -d)
+  curl -fSL --max-time 60 "\$BR_URL" -o "\$TMP_BR/yb.tar.gz"
+  if command -v sha256sum >/dev/null 2>&1; then
+    BR_ACTUAL_SHA=\$(sha256sum "\$TMP_BR/yb.tar.gz" | awk '{print \$1}')
+    if [ "\$BR_ACTUAL_SHA" != "\$BR_EXPECTED_SHA" ]; then
+      echo "ERROR: yamabiko archive SHA-256 mismatch (got \$BR_ACTUAL_SHA, want \$BR_EXPECTED_SHA)" >&2
+      rm -rf "\$TMP_BR"
+      exit 1
+    fi
+  fi
+  tar -xzf "\$TMP_BR/yb.tar.gz" -C "\$TMP_BR"
+  BIN_BR=\$(find "\$TMP_BR" -type f -name 'yamabiko' | head -n1 || true)
+  [ -n "\$BIN_BR" ] || { echo "ERROR: yamabiko binary not found in archive" >&2; rm -rf "\$TMP_BR"; exit 1; }
+  install -m 0755 "\$BIN_BR" /usr/local/bin/yamabiko-bridge.new
+  mv -f /usr/local/bin/yamabiko-bridge.new /usr/local/bin/yamabiko-bridge
+  mkdir -p /etc/tsubasa
+  chmod 700 /etc/tsubasa
+  echo "{$ver}" > /etc/tsubasa/.yamabiko-bridge-version
+  rm -rf "\$TMP_BR"
+  BR_UPDATED=1
+fi
+mkdir -p /etc/tsubasa
+chmod 700 /etc/tsubasa
+TMP_BR_TOML=\$(mktemp)
+cat > "\$TMP_BR_TOML" <<'EOF_BR_TOML'
+{$toml}
+EOF_BR_TOML
+chmod 600 "\$TMP_BR_TOML"
+if ! /usr/local/bin/yamabiko-bridge -check -config "\$TMP_BR_TOML"; then
+  echo "ERROR: yamabiko-bridge -check failed for landing {$landingId}; aborting without interrupting running bridge." >&2
+  rm -f "\$TMP_BR_TOML"
+  exit 1
+fi
+BR_CFG_CHANGED=0
+if [ ! -f {$tomlPath} ] || ! cmp -s "\$TMP_BR_TOML" {$tomlPath}; then
+  install -m 0600 "\$TMP_BR_TOML" {$tomlPath}
+  BR_CFG_CHANGED=1
+fi
+rm -f "\$TMP_BR_TOML"
+if [ "\$INIT_SYS" = "systemd" ]; then
+  TMP_BR_UNIT=\$(mktemp)
+  cat > "\$TMP_BR_UNIT" <<EOF_BR_U
+[Unit]
+Description=Tsubasa Landing Bridge ({$landingId})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/yamabiko-bridge -config {$tomlPath}
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+EOF_BR_U
+  sed -i "/^RestartSec=3$/a Environment=\"GOMEMLIMIT=\${BR_GOMEM}\"" "\$TMP_BR_UNIT"
+  if [ -n "\$BR_MEMMAX" ]; then
+    sed -i "/^RestartSec=3$/a MemoryMax=\${BR_MEMMAX}" "\$TMP_BR_UNIT"
+  fi
+  BR_UNIT_CHANGED=0
+  if [ ! -f /etc/systemd/system/{$unit} ] || ! cmp -s "\$TMP_BR_UNIT" /etc/systemd/system/{$unit}; then
+    install -m 0600 "\$TMP_BR_UNIT" /etc/systemd/system/{$unit}
+    BR_UNIT_CHANGED=1
+  fi
+  rm -f "\$TMP_BR_UNIT"
+  if [ "\$BR_UNIT_CHANGED" = "1" ]; then
+    systemctl daemon-reload
+    systemctl enable {$unit} >/dev/null 2>&1 || true
+  fi
+  if [ "\$BR_UPDATED" = "1" ] || [ "\$BR_CFG_CHANGED" = "1" ] || [ "\$BR_UNIT_CHANGED" = "1" ] || ! systemctl is-active --quiet {$unit}; then
+    systemctl restart {$unit}
+  fi
+else
+  TMP_RC_BR=\$(mktemp)
+  cat > "\$TMP_RC_BR" <<EOF_RC_BR
+#!/sbin/openrc-run
+name="{$rcUnit}"
+description="Tsubasa Landing Bridge ({$landingId})"
+command="/usr/local/bin/yamabiko-bridge"
+command_args="-config {$tomlPath}"
+command_background="yes"
+pidfile="/run/\\\${RC_SVCNAME}.pid"
+output_log="/var/log/{$rcUnit}.log"
+error_log="/var/log/{$rcUnit}.log"
+depend() { need net; }
+EOF_RC_BR
+  sed -i "/^depend()/i export GOMEMLIMIT=\"\${BR_GOMEM}\"" "\$TMP_RC_BR"
+  BR_UNIT_CHANGED=0
+  if [ ! -f /etc/init.d/{$rcUnit} ] || ! cmp -s "\$TMP_RC_BR" /etc/init.d/{$rcUnit}; then
+    install -m 0755 "\$TMP_RC_BR" /etc/init.d/{$rcUnit}
+    BR_UNIT_CHANGED=1
+  fi
+  rm -f "\$TMP_RC_BR"
+  rc-update add {$rcUnit} default >/dev/null 2>&1 || true
+  if [ "\$BR_UPDATED" = "1" ] || [ "\$BR_CFG_CHANGED" = "1" ] || [ "\$BR_UNIT_CHANGED" = "1" ] || ! rc-service {$rcUnit} status >/dev/null 2>&1; then
+    rc-service {$rcUnit} restart
+  fi
+fi
+echo "[bridge] {$rcUnit} active on 127.0.0.1:{$port}."
+BBLK;
+    }
+
+    public static function renderTsubasaBridgeInstallScript(object $server, int $landingId, array $payload): string
+    {
+        $block = self::renderTsubasaBridgeBlock($landingId, $payload);
+        return <<<BASH
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\$(id -u)" -ne 0 ]; then echo "ERROR: Please run as root." >&2; exit 1; fi
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  INIT_SYS=systemd
+elif command -v rc-service >/dev/null 2>&1 && [ -d /etc/init.d ]; then
+  INIT_SYS=openrc
+else
+  echo "ERROR: Unsupported init system (need systemd or OpenRC)." >&2
+  exit 1
+fi
+umask 0077
+{$block}
+BASH;
+    }
+
+    /**
+     * @return array<int, array{id: int|string, channel: string, sha256: string, install_url: string}>
+     */
+    public static function buildServerSyncManifest(object $server, string $panelUrl, bool $includeBridges = false): array
     {
         $rows = DB::table('v2_onenew_yamabiko_nodes')
             ->where('server_id', (int) $server->id)
@@ -3711,6 +4017,20 @@ HCBLK;
                 'install_url' => rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node/' . $nid . '/install.sh?token=' . rawurlencode((string) $server->sync_token),
             ];
         }
+        if ($includeBridges) {
+            $base = rtrim($panelUrl, '/');
+            $sid = (int) $server->id;
+            $tok = rawurlencode((string) $server->sync_token);
+            foreach (self::referencedTsubasaLandingsForServer($server) as $lid => $entry) {
+                $script = self::renderTsubasaBridgeInstallScript($server, $lid, $entry['payload']);
+                $out[] = [
+                    'id' => 'bridge-' . $lid,
+                    'channel' => 'tsubasa-bridge',
+                    'sha256' => hash('sha256', $script),
+                    'install_url' => "{$base}/api/onenew/yamabiko/server/{$sid}/tsubasa-bridge/{$lid}/install.sh?token={$tok}",
+                ];
+            }
+        }
         return $out;
     }
 
@@ -3723,7 +4043,7 @@ HCBLK;
 
         return <<<'EOF_W'
 #!/usr/bin/env bash
-# ymbk-server-sync-v6
+# ymbk-server-sync-v7
 set -euo pipefail
 umask 077
 if command -v flock >/dev/null 2>&1; then
@@ -3738,16 +4058,56 @@ DIR="/etc/ymbk-server"
 LOG_FILE="/var/log/ymbk-server-__SID__-sync.log"
 CURL_CFG="$DIR/server-__SID__.curl"
 STATE_FILE="$DIR/server-__SID__.nodes"
+BRIDGE_STATE_FILE="$DIR/server-__SID__.bridges"
+if [ -f "$CURL_CFG" ] && grep -q 'format=txt"' "$CURL_CFG" 2>/dev/null; then
+  sed -i 's|format=txt"|format=txt\&v=2"|' "$CURL_CFG"
+fi
 NEW_STATE=$(mktemp)
+NEW_BRIDGE_STATE=$(mktemp)
 MANIFEST=$(mktemp)
-trap 'rm -f "$NEW_STATE" "$MANIFEST"' EXIT
+trap 'rm -f "$NEW_STATE" "$NEW_BRIDGE_STATE" "$MANIFEST"' EXIT
 
 curl -fsSL --max-time 20 -K "$CURL_CFG" -o "$MANIFEST"
 
-# Apply new or changed nodes (atomic hash update ONLY after install succeeds)
+# Apply new or changed nodes and tsubasa landing bridges (atomic hash update ONLY after install succeeds)
 ANY_FAIL=0
 while read -r NID CH HASH; do
   [ -n "${NID:-}" ] || continue
+  if [ "$CH" = "tsubasa-bridge" ]; then
+    LID="${NID#bridge-}"
+    case "$LID" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    printf '%s\n' "$LID" >> "$NEW_BRIDGE_STATE"
+    BHASH_FILE="$DIR/bridge-${LID}.sha256"
+    BOLD_HASH=$(cat "$BHASH_FILE" 2>/dev/null || echo "")
+    if [ "$HASH" = "$BOLD_HASH" ]; then
+      continue
+    fi
+    BCFG=$(mktemp)
+    BSCR=$(mktemp)
+    BLOG=$(mktemp)
+    cat > "$BCFG" <<EOF_BC
+url = "__SERVER_BASE__/tsubasa-bridge/${LID}/install.sh"
+header = "Authorization: Bearer __TOK__"
+EOF_BC
+    chmod 600 "$BCFG"
+    if curl -fsSL --max-time 25 -K "$BCFG" -o "$BSCR"; then
+      if YMBK_FROM_SYNC=1 bash "$BSCR" >"$BLOG" 2>&1; then
+        printf '%s\n' "$HASH" > "$BHASH_FILE.tmp"
+        mv -f "$BHASH_FILE.tmp" "$BHASH_FILE"
+      else
+        ANY_FAIL=1
+        printf '[%s] [WARN] tsubasa bridge %s install failed; keeping previous hash for retry\n' "$(date -u +%FT%TZ)" "$LID" >> "$LOG_FILE"
+        tail -n 20 "$BLOG" >> "$LOG_FILE" 2>/dev/null || true
+      fi
+    else
+      ANY_FAIL=1
+      printf '[%s] [WARN] tsubasa bridge %s download failed; keeping previous hash for retry\n' "$(date -u +%FT%TZ)" "$LID" >> "$LOG_FILE"
+    fi
+    rm -f "$BCFG" "$BSCR" "$BLOG"
+    continue
+  fi
   printf '%s %s\n' "$NID" "$CH" >> "$NEW_STATE"
   HASH_FILE="$DIR/node-${NID}.sha256"
   OLD_HASH=$(cat "$HASH_FILE" 2>/dev/null || echo "")
@@ -3810,6 +4170,27 @@ if [ -f "$STATE_FILE" ]; then
   done < "$STATE_FILE"
 fi
 mv "$NEW_STATE" "$STATE_FILE"
+
+# Remove tsubasa landing bridges that are no longer referenced by any node on this server
+if [ -f "$BRIDGE_STATE_FILE" ]; then
+  while read -r OLID; do
+    [ -n "${OLID:-}" ] || continue
+    if ! grep -qxF "$OLID" "$NEW_BRIDGE_STATE"; then
+      BU="tsubasa-landing-bridge-${OLID}"
+      if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl disable --now "${BU}.service" 2>/dev/null || true
+        rm -f "/etc/systemd/system/${BU}.service"
+        systemctl daemon-reload || true
+      else
+        rc-service "$BU" stop 2>/dev/null || true
+        rc-update del "$BU" default 2>/dev/null || true
+        rm -f "/etc/init.d/$BU"
+      fi
+      rm -f "/etc/tsubasa/landing-bridge-${OLID}.toml" "$DIR/bridge-${OLID}.sha256"
+    fi
+  done < "$BRIDGE_STATE_FILE"
+fi
+mv "$NEW_BRIDGE_STATE" "$BRIDGE_STATE_FILE"
 if [ "$ANY_FAIL" -ne 0 ]; then
   exit 1
 fi
@@ -3821,11 +4202,12 @@ EOF_W;
         $sid = (int) $server->id;
         $base = rtrim($panelUrl, '/');
         $tok = (string) $server->sync_token;
-        $manifestUrl = "{$base}/api/onenew/yamabiko/server/{$sid}/sync-manifest.json?format=txt";
+        $manifestUrl = "{$base}/api/onenew/yamabiko/server/{$sid}/sync-manifest.json?format=txt&v=2";
         $nodeBaseUrl = "{$base}/api/onenew/yamabiko/node";
+        $serverBaseUrl = "{$base}/api/onenew/yamabiko/server/{$sid}";
         $workerBody = str_replace(
-            ['__SID__', '__NODE_BASE__', '__TOK__'],
-            [(string) $sid, $nodeBaseUrl, $tok],
+            ['__SID__', '__NODE_BASE__', '__SERVER_BASE__', '__TOK__'],
+            [(string) $sid, $nodeBaseUrl, $serverBaseUrl, $tok],
             self::renderMasterSyncWorkerBody($server, $panelUrl)
         );
 
@@ -3967,13 +4349,13 @@ BASH;
         $nodeCurlCfg = "{$hashDir}/node-{$nid}.curl";
         $sid = (int) $server->id;
         $masterWorkerBody = str_replace(
-            ['__SID__', '__NODE_BASE__', '__TOK__'],
-            [(string) $sid, rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node', (string) $server->sync_token],
+            ['__SID__', '__NODE_BASE__', '__SERVER_BASE__', '__TOK__'],
+            [(string) $sid, rtrim($panelUrl, '/') . '/api/onenew/yamabiko/node', rtrim($panelUrl, '/') . '/api/onenew/yamabiko/server/' . $sid, (string) $server->sync_token],
             self::renderMasterSyncWorkerBody($server, $panelUrl)
         );
         $wsDaemonBlock = self::renderServerWsDaemonBlock($sid);
         $vpsSyncBlock = <<<SBLK
-if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v6" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
+if [ -f /usr/local/bin/ymbk-server-{$sid}-sync.sh ] && ! grep -q "ymbk-server-sync-v7" /usr/local/bin/ymbk-server-{$sid}-sync.sh 2>/dev/null; then
   TMP_MSU=\$(mktemp)
   cat > "\$TMP_MSU" <<'EOF_MSU'
 {$masterWorkerBody}
@@ -3981,7 +4363,7 @@ EOF_MSU
   if bash -n "\$TMP_MSU" 2>/dev/null; then
     chmod 0700 "\$TMP_MSU"
     mv -f "\$TMP_MSU" /usr/local/bin/ymbk-server-{$sid}-sync.sh
-    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v6: guard cleanup + WS wait-lock)"
+    echo "[sync] Auto-upgraded /usr/local/bin/ymbk-server-{$sid}-sync.sh (v7: tsubasa landing bridge sync)"
   else
     rm -f "\$TMP_MSU"
   fi
@@ -4293,6 +4675,24 @@ FBLK;
                 . '/peers.toml?node=' . $nid;
             $syncToken = (string) $server->sync_token;
             $nodeArgs = "-mode server -listen \"{$listenSpec}\" -tun \"{$tunName}\" -tun-addr \"{$tunAddr}\" -gateway -fec{$lookFlags}{$streamsFlag}{$tcpFlag}{$extraFlags} -control \"127.0.0.1:{$ctrlPort}\" -peers {$peersFile}";
+
+            $tsubasaBridgeBlock = '';
+            $nodeLandingIds = self::collectNodeReferencedLandingIds($node);
+            if ($nodeLandingIds && Schema::hasTable(\App\Onenew\LandingLibrary\Library::TABLE)) {
+                $bridgeRows = DB::table(\App\Onenew\LandingLibrary\Library::TABLE)
+                    ->whereIn('id', $nodeLandingIds)
+                    ->where('enabled', true)
+                    ->orderBy('id')
+                    ->get();
+                $bridgeBlocks = [];
+                foreach ($bridgeRows as $br) {
+                    $bPayload = \App\Onenew\LandingLibrary\Library::payload($br);
+                    if (\App\Onenew\LandingLibrary\TsubasaBridge::isTsubasaPayload($bPayload)) {
+                        $bridgeBlocks[] = self::renderTsubasaBridgeBlock((int) $br->id, $bPayload);
+                    }
+                }
+                $tsubasaBridgeBlock = implode("\n", $bridgeBlocks);
+            }
 
             $landingBlock = '';
             if ($landingCfg !== null) {
@@ -4728,6 +5128,7 @@ EOF_PST
 else
   (crontab -l 2>/dev/null | grep -v "{$peersSyncBin}" || true; echo "* * * * * {$peersSyncBin} >/dev/null 2>&1") | crontab -
 fi
+{$tsubasaBridgeBlock}
 {$landingBlock}
 {$meterBlock}
 mkdir -p /etc/tsubasa

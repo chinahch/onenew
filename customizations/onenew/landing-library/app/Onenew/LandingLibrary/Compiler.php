@@ -44,6 +44,7 @@ final class Compiler
                 abort_unless($record && $record['enabled'],422,$label.'不存在或已停用：'.$id);
                 $out=$record['variants'][$core]??null;
                 abort_unless(is_array($out),422,$label.' '.$id.' 缺少 '.$core.' 内核配置');
+                if(($out['protocol']??null)==='tsubasa')$out=TsubasaBridge::compiledOutbound($id,$core,$tag);
                 $out=\App\Onenew\ExitProbePayload::build($core,$out)['outbound'];
                 $out['tag']=$tag;$outbounds[]=$out;$emitted[$tag]=true;
             }

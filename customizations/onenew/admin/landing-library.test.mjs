@@ -36,3 +36,24 @@ test('backup landing validation accepts distinct backup and rejects self-backup'
  assert.equal(mod.validateLandingBindings([{landing_id:1,backup_landing_id:null,global:true,domains:[]}]),'');
  assert.match(mod.validateLandingBindings([{landing_id:1,backup_landing_id:1,global:true,domains:[]}]),/相同/);
 });
+test('tsubasa landing builds all three core variants and derives remark name',()=>{
+ const link='tsubasa://secret@exit.example:15300?look=quic&sni=www.dell.com#%E5%AE%B6%E5%AE%BDTsubasa';
+ const built=mod.buildLandingVariants(link);
+ assert.deepEqual(Object.keys(built.variants),['singbox','xray','xray-caddy']);
+ assert.deepEqual(built.unsupported,{});
+ assert.equal(built.variants.singbox.protocol,'tsubasa');
+ assert.equal(mod.publicLandingName(link),'家宽Tsubasa');
+});
+test('node landing field probes tsubasa landings via loopback bridge variant',async()=>{
+ const runner=harness();
+ const values={id:1,machine_id:4,runtime_metrics:{kernel_type:'singbox'},onenew_landing_bindings:[{landing_id:9,global:true,domains:[]}]};
+ const bridgeOutbound={tag:'landing',protocol:'socks',settings:{server:'127.0.0.1',server_port:31009,version:'5'}};
+ const saved={id:9,name:'TsubasaExit',protocol:'tsubasa',host:'exit.example',port:15300,bridge_port:31009,variants:{singbox:{tag:'landing',protocol:'tsubasa',settings:{server:'exit.example',server_port:15300}}},bridge_variants:{singbox:bridgeOutbound}};
+ const props={get:async path=>({data:path.endsWith('/9')?saved:[{id:9,name:'TsubasaExit',enabled:true}]}),post:()=>{},form:{getValues:()=>values,watch:()=>({unsubscribe(){}}),setValue:()=>{}}};
+ runner.render(mod.NodeLandingField,props);runner.effects();await tick();
+ const tree=runner.render(mod.NodeLandingField,props);
+ const probe=all(tree).find(n=>n.type?.name==='LandingProbe');
+ assert.deepEqual(probe.props.outbound,bridgeOutbound);
+ assert.match(label(tree),/127\.0\.0\.1:31009/);
+ runner.cleanup();
+});

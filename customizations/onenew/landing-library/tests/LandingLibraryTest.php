@@ -177,4 +177,61 @@ class LandingLibraryTest extends TestCase
         catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){$this->assertSame(422,$e->getStatusCode());}
     }
 
+    public function test_tsubasa_landing_validates_and_compiles_to_loopback_socks_bridge(): void {
+        $this->admin();
+        $link='tsubasa://my%3Asecret@exit.example:15300?look=quic&sni=www.dell.com&paths=4&hop=30s&max-rate=100M#TS';
+        $variant=['tag'=>'landing','protocol'=>'tsubasa','settings'=>[
+            'server'=>'exit.example','server_port'=>15300,'password'=>'my:secret',
+            'transport'=>'udp','look'=>'quic','sni'=>'www.dell.com',
+            'paths'=>4,'hop'=>'30s','max_rate'=>'100M','streams_tcp'=>true,'streams_udp'=>true,
+        ]];
+        $draft=['name'=>'TS','link'=>$link,'enabled'=>true,'sort'=>0,'variants'=>['singbox'=>$variant,'xray'=>$variant,'xray-caddy'=>$variant]];
+        $id=$this->postJson(self::URL,$draft)->assertOk()->json('id');
+        $port=31000+($id%1000);
+        $this->getJson(self::URL.'/'.$id)->assertOk()
+            ->assertJsonPath('protocol','tsubasa')
+            ->assertJsonPath('bridge_port',$port)
+            ->assertJsonPath('bridge_variants.singbox.protocol','socks')
+            ->assertJsonPath('bridge_variants.singbox.settings.server','127.0.0.1')
+            ->assertJsonPath('bridge_variants.singbox.settings.server_port',$port)
+            ->assertJsonPath('bridge_variants.xray.settings.servers.0.address','127.0.0.1')
+            ->assertJsonPath('bridge_variants.xray-caddy.stream_settings.network','tcp');
+
+        // Reject tampered variants (host mismatch, look+obfs conflict, unknown setting key).
+        $bad=$draft;$bad['variants']['singbox']['settings']['server']='evil.example';
+        $this->postJson(self::URL,$bad)->assertUnprocessable();
+        $bad=$draft;$bad['variants']['singbox']['settings']['obfs']='tls';
+        $this->postJson(self::URL,$bad)->assertUnprocessable();
+        $bad=$draft;$bad['variants']['singbox']['settings']['evil_key']='x';
+        $this->postJson(self::URL,$bad)->assertUnprocessable();
+
+        // ExitProbePayload itself remains strict and rejects raw tsubasa.
+        try{\App\Onenew\ExitProbePayload::build('singbox',$variant);$this->fail('ExitProbePayload accepted raw tsubasa');}
+        catch(\Symfony\Component\HttpKernel\Exception\HttpException $e){$this->assertSame(422,$e->getStatusCode());}
+
+        // Compile onto singbox, xray, and xray-caddy nodes -> loopback SOCKS5 bridge.
+        $sbNode=$this->node();
+        $sbNode->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
+        $sbNode->save();
+        $this->assertSame('socks',$sbNode->fresh()->custom_outbounds[0]['protocol']);
+        $this->assertSame('127.0.0.1',$sbNode->fresh()->custom_outbounds[0]['settings']['server']);
+        $this->assertSame($port,$sbNode->fresh()->custom_outbounds[0]['settings']['server_port']);
+
+        $xrNode=Server::create(['name'=>'XR','type'=>'vmess','host'=>'xr.example','port'=>443,'server_port'=>443,'rate'=>1,'group_ids'=>[],'enabled'=>true]);
+        ServerService::updateMetrics($xrNode,['kernel_type'=>'xray','onenew_runtime'=>false]);
+        $xrNode->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
+        $xrNode->save();
+        $this->assertSame('socks',$xrNode->fresh()->custom_outbounds[0]['protocol']);
+        $this->assertSame('127.0.0.1',$xrNode->fresh()->custom_outbounds[0]['settings']['servers'][0]['address']);
+        $this->assertSame($port,$xrNode->fresh()->custom_outbounds[0]['settings']['servers'][0]['port']);
+        $this->assertArrayNotHasKey('stream_settings',$xrNode->fresh()->custom_outbounds[0]);
+
+        $xcNode=Server::create(['name'=>'XC','type'=>'vless','host'=>'xc.example','port'=>443,'server_port'=>443,'rate'=>1,'group_ids'=>[],'enabled'=>true]);
+        ServerService::updateMetrics($xcNode,['kernel_type'=>'xray','onenew_runtime'=>true]);
+        $xcNode->onenew_landing_bindings=[['landing_id'=>$id,'global'=>true,'domains'=>[]]];
+        $xcNode->save();
+        $this->assertSame('socks',$xcNode->fresh()->custom_outbounds[0]['protocol']);
+        $this->assertSame('tcp',$xcNode->fresh()->custom_outbounds[0]['stream_settings']['network']);
+    }
+
 }
