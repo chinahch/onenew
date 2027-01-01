@@ -480,28 +480,10 @@ WSBLK;
      */
     public static function buildNodeMeterUsers(object $node): array
     {
-        $groupIds = self::parseGroupIds($node->group_ids ?? null);
-        $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
-            ->where('alias_of', (int) $node->id)
-            ->where('enabled', true)
-            ->get(['group_ids']);
-        foreach ($aliasRows as $ar) {
-            foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
-                $groupIds[] = $gid;
-            }
-        }
-        $groupIds = array_values(array_unique($groupIds));
-        if (empty($groupIds)) {
-            return [];
-        }
-        $rows = DB::table('v2_user')
-            ->whereIn('group_id', $groupIds)
-            ->get(['id', 'token', 'uuid', 'banned', 'expired_at', 'u', 'd', 'transfer_enable']);
+        $srvStub = (object) ['id' => (int) ($node->server_id ?? 0)];
+        $rows = self::activeUsersForYamabikoTarget($srvStub, $node, time());
         $out = [];
         foreach ($rows as $u) {
-            if (self::userPeerStatus($u) !== 'active') {
-                continue;
-            }
             $out[] = [
                 'user_id' => (int) $u->id,
                 'username' => 'u' . (int) $u->id,
@@ -1477,8 +1459,12 @@ MBLK;
 
     public static function nodesForUser(object $user): array
     {
+        $scope = UserNodeScope::forUser((int) ($user->id ?? 0));
+        if ($scope !== null && empty($scope['yamabiko_node_ids'])) {
+            return [];
+        }
         $gid = (int) ($user->group_id ?? 0);
-        if ($gid <= 0) {
+        if ($scope === null && $gid <= 0) {
             return [];
         }
         $rows = DB::table('v2_onenew_yamabiko_nodes')
@@ -1489,12 +1475,17 @@ MBLK;
         foreach ($rows as $row) {
             $byId[(int) $row->id] = $row;
         }
+        $allowedSet = $scope !== null ? array_fill_keys($scope['yamabiko_node_ids'], true) : null;
         $matched = [];
         foreach ($rows as $row) {
             if (!((bool) ($row->enabled ?? false))) {
                 continue;
             }
-            if (!in_array($gid, self::parseGroupIds($row->group_ids ?? null), true)) {
+            if ($allowedSet !== null) {
+                if (!isset($allowedSet[(int) $row->id])) {
+                    continue;
+                }
+            } elseif (!in_array($gid, self::parseGroupIds($row->group_ids ?? null), true)) {
                 continue;
             }
             $resolved = self::resolveNodeAlias($row, $byId, true);
@@ -2256,6 +2247,73 @@ YAML . "\n";
     }
 
     /**
+     * Resolve active v2_user rows authorized for a Yamabiko node (+ its enabled aliases)
+     * or server-wide fallback, honoring per-user UserNodeScope whitelist isolation.
+     */
+    private static function activeUsersForYamabikoTarget(object $server, ?object $node, int $now): \Illuminate\Support\Collection
+    {
+        $groupIds = [];
+        $targetNodeIds = [];
+        if ($node !== null) {
+            $targetNodeIds[] = (int) $node->id;
+            foreach (self::parseGroupIds($node->group_ids ?? null) as $gid) {
+                $groupIds[$gid] = true;
+            }
+            $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('alias_of', (int) $node->id)
+                ->where('enabled', true)
+                ->get(['id', 'group_ids']);
+            foreach ($aliasRows as $ar) {
+                $targetNodeIds[] = (int) $ar->id;
+                foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
+            }
+        } else {
+            $nodeRows = DB::table('v2_onenew_yamabiko_nodes')
+                ->where('server_id', (int) $server->id)
+                ->where('channel', 'yamabiko')
+                ->where('enabled', true)
+                ->get(['id', 'group_ids']);
+            foreach ($nodeRows as $nr) {
+                $targetNodeIds[] = (int) $nr->id;
+                foreach (self::parseGroupIds($nr->group_ids ?? null) as $gid) {
+                    $groupIds[$gid] = true;
+                }
+            }
+        }
+
+        $groupList = array_keys($groupIds);
+        $scopeDiff = UserNodeScope::forYamabikoNodes($targetNodeIds);
+        if (empty($groupList) && empty($scopeDiff['include'])) {
+            return collect();
+        }
+
+        return DB::table('v2_user')
+            ->where(function ($query) use ($groupList, $scopeDiff) {
+                if (!empty($groupList)) {
+                    $query->where(function ($gq) use ($groupList, $scopeDiff) {
+                        $gq->whereIn('group_id', $groupList);
+                        if (!empty($scopeDiff['exclude'])) {
+                            $gq->whereNotIn('id', $scopeDiff['exclude']);
+                        }
+                    });
+                }
+                if (!empty($scopeDiff['include'])) {
+                    if (!empty($groupList)) {
+                        $query->orWhereIn('id', $scopeDiff['include']);
+                    } else {
+                        $query->whereIn('id', $scopeDiff['include']);
+                    }
+                }
+            })
+            ->orderBy('id')
+            ->get(['id', 'email', 'token', 'uuid', 'banned', 'expired_at', 'u', 'd', 'transfer_enable'])
+            ->filter(fn ($u) => self::isV2UserActive($u, $now))
+            ->values();
+    }
+
+    /**
      * Resolve the exact deterministic tunnel IP map for a server+node matching renderPeersToml().
      *
      * @return array{users: array<int, string>, tun_addr: string, mask: string}
@@ -2275,41 +2333,7 @@ YAML . "\n";
             ->filter(fn ($p) => self::isPeerActive($p, $now))
             ->values();
 
-        $groupIds = [];
-        if ($node !== null) {
-            foreach (self::parseGroupIds($node->group_ids ?? null) as $gid) {
-                $groupIds[$gid] = true;
-            }
-            $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
-                ->where('alias_of', (int) $node->id)
-                ->where('enabled', true)
-                ->get(['group_ids']);
-            foreach ($aliasRows as $ar) {
-                foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
-                    $groupIds[$gid] = true;
-                }
-            }
-        } else {
-            $nodeRows = DB::table('v2_onenew_yamabiko_nodes')
-                ->where('server_id', (int) $server->id)
-                ->where('channel', 'yamabiko')
-                ->where('enabled', true)
-                ->get(['group_ids']);
-            foreach ($nodeRows as $nr) {
-                foreach (self::parseGroupIds($nr->group_ids ?? null) as $gid) {
-                    $groupIds[$gid] = true;
-                }
-            }
-        }
-
-        $activeUsers = empty($groupIds)
-            ? collect()
-            : DB::table('v2_user')
-                ->whereIn('group_id', array_keys($groupIds))
-                ->orderBy('id')
-                ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable'])
-                ->filter(fn ($u) => self::isV2UserActive($u, $now))
-                ->values();
+        $activeUsers = self::activeUsersForYamabikoTarget($server, $node, $now);
 
         return [
             'users' => self::allocatePeerTunnelIps($tunAddr, $manualPeers, $activeUsers),
@@ -2350,41 +2374,8 @@ YAML . "\n";
             $blocks[] = "ips = [\"{$tunnelIp}\"]";
         }
 
-        // Collect permission groups: scoped to $node (+ its enabled aliases) when provided,
-        // otherwise fall back to the union across all enabled Yamabiko nodes on this server.
-        $groupIds = [];
-        if ($node !== null) {
-            foreach (self::parseGroupIds($node->group_ids ?? null) as $gid) {
-                $groupIds[$gid] = true;
-            }
-            $aliasRows = DB::table('v2_onenew_yamabiko_nodes')
-                ->where('alias_of', (int) $node->id)
-                ->where('enabled', true)
-                ->get(['group_ids']);
-            foreach ($aliasRows as $ar) {
-                foreach (self::parseGroupIds($ar->group_ids ?? null) as $gid) {
-                    $groupIds[$gid] = true;
-                }
-            }
-        } else {
-            $nodeRows = DB::table('v2_onenew_yamabiko_nodes')
-                ->where('server_id', (int) $server->id)
-                ->where('channel', 'yamabiko')
-                ->where('enabled', true)
-                ->get(['group_ids']);
-            foreach ($nodeRows as $nr) {
-                foreach (self::parseGroupIds($nr->group_ids ?? null) as $gid) {
-                    $groupIds[$gid] = true;
-                }
-            }
-        }
-        if (!empty($groupIds)) {
-            $users = DB::table('v2_user')
-                ->whereIn('group_id', array_keys($groupIds))
-                ->orderBy('id')
-                ->get(['id', 'email', 'token', 'banned', 'expired_at', 'u', 'd', 'transfer_enable'])
-                ->filter(fn ($u) => self::isV2UserActive($u, $now))
-                ->values();
+        $users = self::activeUsersForYamabikoTarget($server, $node, $now);
+        if ($users->isNotEmpty()) {
             $ipMap = self::allocatePeerTunnelIps($tunAddr, $peers, $users);
 
             foreach ($users as $user) {

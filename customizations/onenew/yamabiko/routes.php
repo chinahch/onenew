@@ -23,6 +23,8 @@ Route::middleware(['api', 'admin'])->prefix('/api/onenew/admin/yamabiko')->group
     Route::post('/nodes/reorder', [YamabikoAdminController::class, 'reorderNodes']);
     Route::get('/nodes/{id}/install-command', [YamabikoAdminController::class, 'nodeInstallCommand'])->whereNumber('id');
     Route::get('/user/{userId}/links', [YamabikoAdminController::class, 'userLinks'])->whereNumber('userId');
+    Route::get('/user/{userId}/node-scope', [YamabikoAdminController::class, 'getUserNodeScope'])->whereNumber('userId');
+    Route::post('/user/{userId}/node-scope', [YamabikoAdminController::class, 'saveUserNodeScope'])->whereNumber('userId');
 
     Route::post('/peers/save', [YamabikoAdminController::class, 'savePeer']);
     Route::post('/peers/delete', [YamabikoAdminController::class, 'deletePeer']);

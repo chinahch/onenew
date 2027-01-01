@@ -1241,6 +1241,8 @@ class YamabikoAdminController extends Controller
             ];
         }
 
+        $rawScope = UserNodeScope::rawForUser($userId);
+
         return response()->json([
             'user' => [
                 'id' => (int) $user->id,
@@ -1253,6 +1255,11 @@ class YamabikoAdminController extends Controller
                 'tsubasa_sub_url' => $yamabikoSubUrl . '?format=tsubasa',
                 'mihomo_sub_url' => $yamabikoSubUrl . '?format=mihomo',
                 'kcp_sync_command' => '',
+                'node_scope' => [
+                    'enabled' => $rawScope['enabled'],
+                    'caddy_count' => count($rawScope['caddy_node_ids']),
+                    'yamabiko_count' => count($rawScope['yamabiko_node_ids']),
+                ],
             ],
             'nodes' => $nodeItems,
         ])->header('Cache-Control', 'no-store');
@@ -1384,5 +1391,96 @@ class YamabikoAdminController extends Controller
         YamabikoService::notifyServerSync($sid, null, 'server_saved');
 
         return $this->machineDeployCommands($request, $machineId);
+    }
+
+    public function getUserNodeScope(int $userId): JsonResponse
+    {
+        $user = DB::table('v2_user')->where('id', $userId)->first(['id', 'email', 'group_id']);
+        if (!$user) {
+            return response()->json(['message' => '用户不存在'], 404);
+        }
+        $gid = (int) ($user->group_id ?? 0);
+        $groupName = $gid > 0
+            ? (string) (DB::table('v2_server_group')->where('id', $gid)->value('name') ?? ('#' . $gid))
+            : '未分配权限组';
+
+        $scope = UserNodeScope::rawForUser($userId);
+
+        $caddyNodes = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('v2_server')) {
+            $rows = DB::table('v2_server')
+                ->orderBy('sort')
+                ->orderBy('id')
+                ->get(['id', 'name', 'type', 'host', 'port', 'show', 'group_ids']);
+            foreach ($rows as $r) {
+                $gids = YamabikoService::parseGroupIds($r->group_ids ?? null);
+                $caddyNodes[] = [
+                    'id' => (int) $r->id,
+                    'name' => (string) $r->name,
+                    'type' => (string) $r->type,
+                    'host' => (string) ($r->host ?? ''),
+                    'port' => (string) ($r->port ?? ''),
+                    'show' => (bool) ($r->show ?? false),
+                    'in_user_group' => $gid > 0 && in_array($gid, $gids, true),
+                ];
+            }
+        }
+
+        $yamabikoNodes = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('v2_onenew_yamabiko_nodes')) {
+            $srvNames = DB::table('v2_onenew_yamabiko_servers')->pluck('name', 'id')->all();
+            $rows = DB::table('v2_onenew_yamabiko_nodes')
+                ->orderBy('sort')
+                ->orderBy('id')
+                ->get(['id', 'name', 'channel', 'server_id', 'enabled', 'group_ids']);
+            foreach ($rows as $r) {
+                $gids = YamabikoService::parseGroupIds($r->group_ids ?? null);
+                $yamabikoNodes[] = [
+                    'id' => (int) $r->id,
+                    'name' => (string) $r->name,
+                    'channel' => (string) ($r->channel ?? 'yamabiko'),
+                    'server_name' => (string) ($srvNames[(int) $r->server_id] ?? ('#' . (int) $r->server_id)),
+                    'enabled' => (bool) ($r->enabled ?? false),
+                    'in_user_group' => $gid > 0 && in_array($gid, $gids, true),
+                ];
+            }
+        }
+
+        return response()->json([
+            'user' => [
+                'id' => (int) $user->id,
+                'email' => (string) $user->email,
+                'group_id' => $gid > 0 ? $gid : null,
+                'group_name' => $groupName,
+            ],
+            'scope' => $scope,
+            'caddy_nodes' => $caddyNodes,
+            'yamabiko_nodes' => $yamabikoNodes,
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function saveUserNodeScope(Request $request, int $userId): JsonResponse
+    {
+        if (!DB::table('v2_user')->where('id', $userId)->exists()) {
+            return response()->json(['message' => '用户不存在'], 404);
+        }
+        $data = $request->validate([
+            'enabled' => 'required|boolean',
+            'caddy_node_ids' => 'nullable|array',
+            'caddy_node_ids.*' => 'integer|min:1',
+            'yamabiko_node_ids' => 'nullable|array',
+            'yamabiko_node_ids.*' => 'integer|min:1',
+        ]);
+        $result = UserNodeScope::save(
+            $userId,
+            (bool) $data['enabled'],
+            $data['caddy_node_ids'] ?? [],
+            $data['yamabiko_node_ids'] ?? []
+        );
+        return response()->json([
+            'ok' => true,
+            'scope' => $result['scope'],
+            'sync' => $result['sync'],
+        ]);
     }
 }

@@ -3,6 +3,8 @@ import { serviceLabels } from './rules.mjs';
 import catalog from './catalog.json' with { type: 'json' };
 import { toggleLandingService } from './landing-library.mjs';
 
+import { openUserNodeScopeModal, onUserNodeScopeSaved } from './user-node-scope.mjs';
+
 const API = '/api/onenew/admin/yamabiko';
 
 function formatRelativeOrTime(epochSec) {
@@ -41,20 +43,29 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
   const [loading, setLoading] = React.useState(false);
   const [err, setErr] = React.useState('');
 
-  React.useEffect(() => {
-    const handler = user => {
-      setTarget(user);
-      setInfo(null);
-      setErr('');
-      setLoading(true);
-      get(`${API}/user/${Number(user.id)}/links`, { baseURL: '/' })
-        .then(res => setInfo(res))
-        .catch(e => setErr(e?.message || '获取链接失败'))
-        .finally(() => setLoading(false));
-    };
-    subModalListeners.add(handler);
-    return () => subModalListeners.delete(handler);
+  const fetchLinks = React.useCallback(user => {
+    setTarget(user);
+    setInfo(null);
+    setErr('');
+    setLoading(true);
+    get(`${API}/user/${Number(user.id)}/links`, { baseURL: '/' })
+      .then(res => setInfo(res))
+      .catch(e => setErr(e?.message || '获取链接失败'))
+      .finally(() => setLoading(false));
   }, [get]);
+
+  React.useEffect(() => {
+    subModalListeners.add(fetchLinks);
+    return () => subModalListeners.delete(fetchLinks);
+  }, [fetchLinks]);
+
+  React.useEffect(() => {
+    return onUserNodeScopeSaved(savedUserId => {
+      if (target && Number(target.id) === Number(savedUserId)) {
+        fetchLinks(target);
+      }
+    });
+  }, [target, fetchLinks]);
 
   if (!target) return null;
 
@@ -76,9 +87,14 @@ export function UserSubscribeModalHost({ react: React, get, toast }) {
 
   return h('div', backdropClose(() => setTarget(null)),
     h('div', { className: 'onenew-ymbk-modal', onClick: e => e.stopPropagation() },
-      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
-        h('h3', null, `复制订阅链接 · ${target.email}`),
-        uStatus && h('span', { className: `onenew-ymbk-badge ${uStatus.tone}` }, uStatus.label)
+      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('h3', { style: { margin: 0 } }, `复制订阅链接 · ${target.email}`),
+          uStatus && h('span', { className: `onenew-ymbk-badge ${uStatus.tone}` }, uStatus.label),
+          info?.user?.node_scope?.enabled && h('span', { className: 'onenew-ymbk-badge warn' },
+            `🎯 指定节点隔离 (${info.user.node_scope.caddy_count} Caddy / ${info.user.node_scope.yamabiko_count} Yamabiko)`)
+        ),
+        h('button', { type: 'button', className: 'onenew-ymbk-btn sm', onClick: () => openUserNodeScopeModal(target) }, '🎯 指定节点')
       ),
       h('div', { className: 'onenew-ymbk-field' },
         h('strong', null, '1. 正式项目订阅链接（原 Xboard 节点）'),

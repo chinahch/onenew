@@ -12,11 +12,17 @@ final class ExternalNodes
     {
         if ($user->banned || (int)$user->u+(int)$user->d >= (int)$user->transfer_enable ||
             ($user->expired_at !== null && (int)$user->expired_at <= time())) return $servers;
+        $hasScope = class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)
+            && \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $user->id) !== null;
         $names = array_fill_keys(array_column($servers, 'name'), true);
         foreach (DB::table(self::TABLE)->where('enabled', true)->orderBy('sort')->orderBy('id')->get() as $row) {
             $users = json_decode($row->user_ids, true, 16, JSON_THROW_ON_ERROR);
             $groups = json_decode($row->group_ids, true, 16, JSON_THROW_ON_ERROR);
-            if (!in_array((int)$user->id, $users, true) && !in_array((int)$user->group_id, $groups, true)) continue;
+            if ($hasScope) {
+                if (!in_array((int)$user->id, $users, true)) continue;
+            } elseif (!in_array((int)$user->id, $users, true) && !in_array((int)$user->group_id, $groups, true)) {
+                continue;
+            }
             $link = Crypt::decryptString($row->link_ciphertext); $parsed = ShareLink::parse($link);
             $name = $row->name;
             if (isset($names[$name])) $name .= ' (外部 #'.$row->id.')';

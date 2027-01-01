@@ -894,4 +894,145 @@ final class YamabikoSecurityTest extends TestCase
         self::assertNotEmpty($parsed['proxy-groups']);
         self::assertContains('DOMAIN,sub.example.com,DIRECT', $parsed['rules']);
     }
+
+    public function test_user_node_scope_true_isolation_for_caddy_and_yamabiko(): void
+    {
+        $now = time();
+        $scopedUid = DB::table('v2_user')->insertGetId([
+            'email' => 'scoped@example.com',
+            'password' => 'hashed',
+            'uuid' => '00000000-0000-0000-0000-000000000101',
+            'token' => 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            'group_id' => 55,
+            'transfer_enable' => 10737418240,
+            'u' => 0,
+            'd' => 0,
+            'banned' => 0,
+            'expired_at' => $now + 86400,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $normalUid = DB::table('v2_user')->insertGetId([
+            'email' => 'normal@example.com',
+            'password' => 'hashed',
+            'uuid' => '00000000-0000-0000-0000-000000000102',
+            'token' => 'cccccccccccccccccccccccccccccccc',
+            'group_id' => 55,
+            'transfer_enable' => 10737418240,
+            'u' => 0,
+            'd' => 0,
+            'banned' => 0,
+            'expired_at' => $now + 86400,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        $caddyA = \App\Models\Server::create([
+            'type' => 'vless',
+            'name' => 'Caddy-A-Group55',
+            'group_ids' => ['55'],
+            'host' => '198.51.100.1',
+            'port' => '443',
+            'server_port' => 443,
+            'protocol_settings' => ['network' => 'tcp', 'tls' => 0],
+            'show' => true,
+            'enabled' => true,
+            'sort' => 1,
+        ]);
+        $caddyB = \App\Models\Server::create([
+            'type' => 'vless',
+            'name' => 'Caddy-B-Group88',
+            'group_ids' => ['88'],
+            'host' => '198.51.100.2',
+            'port' => '443',
+            'server_port' => 443,
+            'protocol_settings' => ['network' => 'tcp', 'tls' => 0],
+            'show' => true,
+            'enabled' => true,
+            'sort' => 2,
+        ]);
+
+        $sid = DB::table('v2_onenew_yamabiko_servers')->insertGetId([
+            'name' => 'scope-srv',
+            'host' => '198.51.100.3',
+            'sync_token' => 'tok_scope_test_1234567890',
+            'udp_port_start' => 15300,
+            'udp_port_end' => 15310,
+            'tun_addr' => '10.9.0.1/24',
+            'look_mode' => 'quic',
+            'look_name' => 'www.bing.com',
+            'enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $ymbkAId = DB::table('v2_onenew_yamabiko_nodes')->insertGetId([
+            'name' => 'Ymbk-A-Group55',
+            'channel' => 'yamabiko',
+            'server_id' => $sid,
+            'group_ids' => json_encode([55]),
+            'host' => '127.0.0.1',
+            'port' => 1091,
+            'udp_port_start' => 15300,
+            'udp_port_end' => 15310,
+            'enabled' => true,
+            'sort' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $ymbkBId = DB::table('v2_onenew_yamabiko_nodes')->insertGetId([
+            'name' => 'Ymbk-B-Group88',
+            'channel' => 'yamabiko',
+            'server_id' => $sid,
+            'group_ids' => json_encode([88]),
+            'host' => '127.0.0.1',
+            'port' => 1092,
+            'udp_port_start' => 15320,
+            'udp_port_end' => 15330,
+            'enabled' => true,
+            'sort' => 2,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $srv = DB::table('v2_onenew_yamabiko_servers')->where('id', $sid)->first();
+        $ymbkA = DB::table('v2_onenew_yamabiko_nodes')->where('id', $ymbkAId)->first();
+        $ymbkB = DB::table('v2_onenew_yamabiko_nodes')->where('id', $ymbkBId)->first();
+        $scopedUser = \App\Models\User::findOrFail($scopedUid);
+
+        // Enable strict whitelist allowing ONLY Caddy-B and Ymbk-B (both in group 88, NOT 55).
+        \App\Onenew\Yamabiko\UserNodeScope::save($scopedUid, true, [$caddyB->id], [$ymbkBId]);
+
+        $caddyList = \App\Services\ServerService::getAvailableServers($scopedUser);
+        self::assertSame([$caddyB->id], array_column($caddyList, 'id'));
+
+        $usersA = \App\Services\ServerService::getAvailableUsers($caddyA)->pluck('id')->all();
+        $usersB = \App\Services\ServerService::getAvailableUsers($caddyB)->pluck('id')->all();
+        self::assertContains($normalUid, $usersA);
+        self::assertNotContains($scopedUid, $usersA);
+        self::assertContains($scopedUid, $usersB);
+
+        $ymbkList = YamabikoService::nodesForUser($scopedUser);
+        self::assertSame([$ymbkBId], array_map(fn ($n) => (int) $n->id, $ymbkList));
+
+        $tomlA = YamabikoService::renderPeersToml($srv, $now, null, $ymbkA)['toml'];
+        $tomlB = YamabikoService::renderPeersToml($srv, $now, null, $ymbkB)['toml'];
+        self::assertStringContainsString("[u{$normalUid}]", $tomlA);
+        self::assertStringNotContainsString("[u{$scopedUid}]", $tomlA);
+        self::assertStringContainsString("[u{$scopedUid}]", $tomlB);
+
+        $meterA = array_column(YamabikoService::buildNodeMeterUsers($ymbkA), 'user_id');
+        $meterB = array_column(YamabikoService::buildNodeMeterUsers($ymbkB), 'user_id');
+        self::assertNotContains($scopedUid, $meterA);
+        self::assertContains($scopedUid, $meterB);
+
+        // Yamabiko-only whitelist (0 Caddy nodes allowed).
+        \App\Onenew\Yamabiko\UserNodeScope::save($scopedUid, true, [], [$ymbkBId]);
+        self::assertSame([], \App\Services\ServerService::getAvailableServers($scopedUser));
+        self::assertNotContains($scopedUid, \App\Services\ServerService::getAvailableUsers($caddyB)->pluck('id')->all());
+
+        // Disable whitelist -> reverts cleanly to permission group 55.
+        \App\Onenew\Yamabiko\UserNodeScope::save($scopedUid, false, [], []);
+        self::assertSame([$caddyA->id], array_column(\App\Services\ServerService::getAvailableServers($scopedUser), 'id'));
+        self::assertSame([$ymbkAId], array_map(fn ($n) => (int) $n->id, YamabikoService::nodesForUser($scopedUser)));
+    }
 }
