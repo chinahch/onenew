@@ -79,7 +79,7 @@ export function NodeLandingField({react:React,form,get,post}){
   h('span',{className:'onenew-library-proto'},detail.protocol||'—'),
   h('span',{className:'onenew-library-endpoint'},
     h('span',{className:'onenew-library-host'},detail.host||'—'),
-    detail.port?h('span',{className:'onenew-library-port'},`:${detail.port}`):null)),detail?.protocol==='tsubasa'&&detail.bridge_port&&h('p',{className:'onenew-library-refs'},`本地 Yamabiko 桥接 127.0.0.1:${detail.bridge_port}（需服务器已装 Yamabiko 同步，保存同步后可测）`),detail&&core&&!outbound&&h('p',{role:'alert'},'此落地不支持当前运行内核，请更换落地。'),backupDetail&&h('div',{className:'onenew-library-detail-row'},
+    detail.port?h('span',{className:'onenew-library-port'},`:${detail.port}`):null)),detail?.protocol==='tsubasa'&&detail.bridge_port&&h('p',{className:'onenew-library-refs'},`本地 Yamabiko 桥接 127.0.0.1:${detail.bridge_port}（需服务器已装 Yamabiko 同步；请先保存节点并等待约 15 秒同步拉起桥接后再点「测试解析落地」）`),detail&&core&&!outbound&&h('p',{role:'alert'},'此落地不支持当前运行内核，请更换落地。'),backupDetail&&h('div',{className:'onenew-library-detail-row'},
   h('span',{className:'onenew-library-refs'},'备'),
   h('span',{className:'onenew-library-proto'},backupDetail.protocol||'—'),
   h('span',{className:'onenew-library-endpoint'},

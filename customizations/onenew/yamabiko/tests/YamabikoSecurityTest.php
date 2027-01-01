@@ -1110,19 +1110,43 @@ final class YamabikoSecurityTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        // TOML keeps only official params in `nodes` URI and places extended keys at top-level.
+        // TOML uses legacy password + exits (required by yamabiko v314.67 runSocksMode) and places extended keys at top-level.
         $toml = \App\Onenew\LandingLibrary\TsubasaBridge::renderBridgeToml($lidY, $payload);
         $portY = \App\Onenew\LandingLibrary\TsubasaBridge::portForLanding($lidY);
+        self::assertStringNotContainsString('nodes =', $toml);
+        self::assertStringContainsString('password = "p$ss\\"w0rd"', $toml);
+        self::assertStringContainsString("exits = [\"landing-{$lidY}=exit.example:15300\"]", $toml);
+        self::assertStringContainsString('transport = "udp"', $toml);
         self::assertStringContainsString("socks-listen = \"127.0.0.1:{$portY}\"", $toml);
         self::assertStringContainsString('paths = 5', $toml);
         self::assertStringContainsString('hop = "45s"', $toml);
         self::assertStringContainsString('max-rate = "120M"', $toml);
         self::assertStringContainsString('target = 0.05', $toml);
+        self::assertStringContainsString('look = "quic"', $toml);
+        self::assertStringContainsString('look-name = "www.dell.com"', $toml);
+        self::assertStringContainsString("[obfs]\nenabled = false", $toml);
         self::assertStringContainsString('udp = true', $toml);
-        self::assertStringContainsString('look=quic&sni=www.dell.com', $toml);
-        self::assertStringNotContainsString('paths=5', $toml);
-        self::assertStringNotContainsString('hop=45s', $toml);
-        self::assertStringNotContainsString('fec-target=', $toml);
+
+        // obfs=tls + network address ip=10.9.0.0/24 normalizes to usable host 10.9.0.2/24 and enables [obfs] prefix="tls".
+        $obfsPayload = [
+            'link' => 'tsubasa://secret@exit.example:59037?obfs=tls&ip=10.9.0.0%2F24',
+            'variants' => ['singbox' => [
+                'tag' => 'landing',
+                'protocol' => 'tsubasa',
+                'settings' => [
+                    'server' => 'exit.example',
+                    'server_port' => 59037,
+                    'password' => 'secret',
+                    'transport' => 'udp',
+                    'obfs' => 'tls',
+                    'ip' => '10.9.0.0/24',
+                ],
+            ]],
+        ];
+        $obfsToml = \App\Onenew\LandingLibrary\TsubasaBridge::renderBridgeToml(69, $obfsPayload);
+        self::assertStringContainsString('tun-addr = "10.9.0.2/24"', $obfsToml);
+        self::assertStringContainsString("[obfs]\nenabled = true\nprefix = \"tls\"", $obfsToml);
+        self::assertStringNotContainsString('look =', $obfsToml);
 
         // Bind $lidY to Yamabiko node and $lidC to linked Caddy node.
         $nid = DB::table('v2_onenew_yamabiko_nodes')->insertGetId([

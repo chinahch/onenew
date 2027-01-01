@@ -317,7 +317,23 @@ final class TsubasaBridge
     {
         $port = self::portForLanding($landingId);
         $s = self::extractSettings($payload);
-        $uri = self::buildOfficialUri($s, $landingId);
+        $host = trim((string) ($s['server'] ?? ''), '[]');
+        $srvPort = (int) ($s['server_port'] ?? 0);
+        $password = (string) ($s['password'] ?? '');
+        abort_unless($host !== '' && $srvPort >= 1 && $srvPort <= 65535 && $password !== '', 422, 'Tsubasa 落地参数不完整');
+        $hostPart = str_contains($host, ':') ? '[' . $host . ']' : $host;
+        $exitSpec = 'landing-' . $landingId . '=' . $hostPart . ':' . $srvPort;
+
+        $transport = strtolower(trim((string) ($s['transport'] ?? 'udp')));
+        if ($transport === '' || $transport === 'tcp') {
+            $transport = 'udp';
+        } elseif ($transport === 'auto') {
+            $transport = 'faketcp-auto';
+        }
+        $look = strtolower(trim((string) ($s['look'] ?? '')));
+        $obfs = strtolower(trim((string) ($s['obfs'] ?? '')));
+        $sni = trim((string) ($s['sni'] ?? ''));
+
         $paths = isset($s['paths']) ? max(1, min(8, (int) $s['paths'])) : 4;
         $hop = trim((string) ($s['hop'] ?? ''));
         $maxRate = trim((string) ($s['max_rate'] ?? ''));
@@ -331,12 +347,32 @@ final class TsubasaBridge
         $streamsTcp = array_key_exists('streams_tcp', $s) && $s['streams_tcp'] !== null ? (bool) $s['streams_tcp'] : true;
         $streamsUdp = array_key_exists('streams_udp', $s) && $s['streams_udp'] !== null ? (bool) $s['streams_udp'] : true;
 
+        // yamabiko v314.67 runSocksMode() only accepts legacy `password` + `exits`, not `nodes = [...]`.
         $lines = [
-            'nodes = ["' . self::escapeTomlString($uri) . '"]',
+            'password = "' . self::escapeTomlString($password) . '"',
+            'exits = ["' . self::escapeTomlString($exitSpec) . '"]',
+            'transport = "' . self::escapeTomlString($transport) . '"',
             'socks-listen = "127.0.0.1:' . $port . '"',
             'paths = ' . $paths,
             'reorder = true',
         ];
+        $tunAddr = self::normalizeTunAddr((string) ($s['ip'] ?? ''));
+        if ($tunAddr !== null) {
+            $lines[] = 'tun-addr = "' . self::escapeTomlString($tunAddr) . '"';
+        }
+        $portsRaw = trim((string) ($s['ports'] ?? ''));
+        if ($portsRaw !== '') {
+            $portItems = [];
+            foreach (explode(',', $portsRaw) as $pStr) {
+                $pStr = trim($pStr);
+                if (ctype_digit($pStr) && (int) $pStr >= 1 && (int) $pStr <= 65535) {
+                    $portItems[] = '"' . $pStr . '"';
+                }
+            }
+            if ($portItems) {
+                $lines[] = 'server-ports = [' . implode(', ', $portItems) . ']';
+            }
+        }
         if ($hop !== '') {
             $lines[] = 'hop = "' . self::escapeTomlString($hop) . '"';
         }
@@ -346,6 +382,12 @@ final class TsubasaBridge
         if ($window !== '') {
             $lines[] = 'window = "' . self::escapeTomlString($window) . '"';
         }
+        if ($look !== '') {
+            $lines[] = 'look = "' . self::escapeTomlString($look) . '"';
+            if ($sni !== '') {
+                $lines[] = 'look-name = "' . self::escapeTomlString($sni) . '"';
+            }
+        }
         $lines[] = '';
         $lines[] = '[fec]';
         $lines[] = 'enabled = true';
@@ -353,11 +395,55 @@ final class TsubasaBridge
             $lines[] = 'target = ' . rtrim(rtrim(number_format($fecTarget, 4, '.', ''), '0'), '.');
         }
         $lines[] = '';
+        $lines[] = '[obfs]';
+        if ($look === '' && $obfs === 'tls') {
+            $lines[] = 'enabled = true';
+            $lines[] = 'prefix = "tls"';
+        } else {
+            $lines[] = 'enabled = false';
+        }
+        $lines[] = '';
         $lines[] = '[streams]';
         $lines[] = 'tcp = ' . ($streamsTcp ? 'true' : 'false');
         $lines[] = 'udp = ' . ($streamsUdp ? 'true' : 'false');
 
         return implode("\n", $lines) . "\n";
+    }
+
+    private static function normalizeTunAddr(string $raw): ?string
+    {
+        $first = trim(explode(',', $raw, 2)[0]);
+        if ($first === '' || !preg_match('/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/D', $first, $m)) {
+            return null;
+        }
+        $ipLong = ip2long($m[1]);
+        $bits = (int) $m[2];
+        if ($ipLong === false || $bits < 1 || $bits > 30) {
+            return null;
+        }
+        $ip = $ipLong & 0xFFFFFFFF;
+        $firstOctet = ($ip >> 24) & 0xFF;
+        // Reject unspecified (0/8), loopback (127/8), multicast (224/4+), broadcast.
+        if ($firstOctet === 0 || $firstOctet === 127 || $firstOctet >= 224 || $ip === 0xFFFFFFFF) {
+            return null;
+        }
+        $mask = (0xFFFFFFFF << (32 - $bits)) & 0xFFFFFFFF;
+        $network = $ip & $mask;
+        $broadcast = $network | ((~$mask) & 0xFFFFFFFF);
+        if ($ip === $broadcast) {
+            return null;
+        }
+        if ($ip === $network) {
+            $candidate = $network + 2;
+            if ($candidate >= $broadcast) {
+                $candidate = $network + 1;
+            }
+            if ($candidate >= $broadcast) {
+                return null;
+            }
+            return long2ip($candidate) . '/' . $bits;
+        }
+        return long2ip($ip) . '/' . $bits;
     }
 
     private static function escapeTomlString(string $value): string
