@@ -180,6 +180,14 @@ test('v2 health clearly identifies original CDN, fallback, local and landing out
  const landing=run('local_listener_roundtrip',r('succeeded'),null,'landing_fault',[{name:'出口A',...r('failed','transport_failed')}]);
  assert.equal(landing.label,'落地故障');assert.match(landing.detail,/出口A：落地故障/);
  assert.doesNotMatch(landing.detail,/公网回程|完整链路/);
+ const multi=run('local_listener_roundtrip',r('succeeded'),null,'partial_landing_fault',[{name:'ATT',...r('succeeded')},{name:'干杯ATT-tsubasa',...r('failed','proxy_failed')},{name:'resiux-ATT',...r('succeeded')}]);
+ assert.deepEqual(multi.lines,[
+  {text:'本地监听正常',tone:'success'},
+  {text:'ATT：落地正常',tone:'success'},
+  {text:'干杯ATT-tsubasa：落地故障',tone:'failed'},
+  {text:'resiux-ATT：落地正常',tone:'success'},
+ ]);
+ assert.equal(multi.detail,'本地监听正常\nATT：落地正常\n干杯ATT-tsubasa：落地故障\nresiux-ATT：落地正常');
 });
 
 test('tsubasa links parse cleanly across all three cores and reject conflicts',()=>{

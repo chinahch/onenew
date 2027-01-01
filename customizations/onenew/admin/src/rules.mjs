@@ -331,11 +331,12 @@ export function planRules({link,core,tag,services,customDomains='',mode='replace
 }
 export function healthLabel(node,now=Date.now()){
   const h=node?.proxy_health,t=Date.parse(h?.finished_at||h?.created_at||''),age=now-t;
-  if(Number.isFinite(t)&&age>=0&&age<600000&&h?.state==='running')return {label:'检测中',tone:'pending',detail:'服务器正在执行真实代理自测'};
-  if(h?.state==='unsupported')return {label:'不支持检测',tone:'pending',detail:'当前节点或落地协议不支持自动检测'};
-  if(h?.error_code==='configuration_unavailable')return {label:'配置不可用',tone:'pending',detail:'未能构建完整检测配置，尚未归因故障'};
-  if(h?.state==='expired')return {label:'检测超时',tone:'pending',detail:'上次自测任务已过期，等待服务器重新领取检测任务'};
-  if(!Number.isFinite(t)||age<0||age>=600000||!['succeeded','failed'].includes(h?.state))return {label:'待检测',tone:'pending',detail:'尚无十分钟内的真实代理检测结果'};
+  const single=(label,detail,tone='pending')=>({label,tone,detail,lines:[{text:detail,tone}]});
+  if(Number.isFinite(t)&&age>=0&&age<600000&&h?.state==='running')return single('检测中','服务器正在执行真实代理自测');
+  if(h?.state==='unsupported')return single('不支持检测','当前节点或落地协议不支持自动检测');
+  if(h?.error_code==='configuration_unavailable')return single('配置不可用','未能构建完整检测配置，尚未归因故障');
+  if(h?.state==='expired')return single('检测超时','上次自测任务已过期，等待服务器重新领取检测任务');
+  if(!Number.isFinite(t)||age<0||age>=600000||!['succeeded','failed'].includes(h?.state))return single('待检测','尚无十分钟内的真实代理检测结果');
   const labels={online:'连通在线',node_fault:'节点故障',landing_fault:'落地故障',partial_landing_fault:'部分落地故障',unknown:'检测异常'};
   const health=h.health_state||'unknown';
   if(h.stages?.version===2){
@@ -344,13 +345,30 @@ export function healthLabel(node,now=Date.now()){
     const failed=r=>r?.state==='failed'&&['transport_failed','proxy_failed','target_failed','timeout'].includes(r.error_code);
     const stage=r=>ok(r)?'正常':failed(r)?'故障':'未完成检测';
     const entry=cdn?(ok(e.primary)?'原CDN正常':e.fallback?`原CDN异常，备用 ip.sb:443 ${ok(e.fallback)?'正常':failed(e.fallback)?'异常':'未完成检测'}`:'原CDN未完成检测'):`本地监听${ok(e.primary)?'正常':failed(e.primary)?'异常':'未完成检测'}`;
-    const landings=(h.stages.landings||[]).map(l=>`${l.name}：落地${stage(l)}`).join('；');
+    const entryTone=(cdn?(ok(e.primary)||ok(e.fallback)):ok(e.primary))?'success':(failed(e.primary)||failed(e.fallback))?'failed':'pending';
+    const lines=[{text:entry,tone:entryTone}];
+    for(const l of h.stages.landings||[]){
+      lines.push({text:`${l.name}：落地${stage(l)}`,tone:ok(l)?'success':failed(l)?'failed':'pending'});
+    }
     const label=health==='online'?(cdn?(ok(e.primary)?'原CDN正常':'备用入口正常'):'本地监听正常'):(labels[health]||'待检测');
-    return {label,tone:health==='online'?'success':health==='unknown'?'pending':'failed',detail:[entry,landings].filter(Boolean).join('；')};
+    return {label,tone:health==='online'?'success':health==='unknown'?'pending':'failed',detail:lines.map(x=>x.text).join('\n'),lines};
   }
   const errors={transport_failed:'连接失败，无法确定入口/目标',proxy_failed:'代理连接失败',target_failed:'检测目标异常',timeout:'检测超时',configuration_unavailable:'配置不可用',unsupported:'不支持检测',expired:'已过期'};
   const sources={public_roundtrip:'公开入口完整路径检测',cdn_roundtrip:'CDN入口完整路径检测',local_listener_roundtrip:h.state==='succeeded'?'本地监听自测通过，未验证公网回程':'本地监听自测失败，未验证公网回程'};
   const source=sources[h.stages?.entry?.source]||'入口自测来源未确认';
-  const detail=(h.stages?.landings||[]).map(l=>`${l.name}：${l.state==='succeeded'?'正常':errors[l.error_code]||'检测异常'}`).join('；');
-  return {label:labels[health]||'检测异常',tone:health==='online'?'success':health==='unknown'?'pending':'failed',detail:`${source}；${h.stage_error==='upgrade_required'?'请升级节点以支持分阶段检测':detail||errors[h.error_code]||'未配置落地'}${h.stages?.entry?.state&&h.stages.entry.state!=='succeeded'?'；节点完整链路未验证':''}${health==='unknown'?'；证据不足，未归因节点或落地':''}`};
+  const entryOk=h.stages?.entry?.state==='succeeded';
+  const lines=[{text:source,tone:entryOk?'success':h.stages?.entry?.state==='failed'?'failed':'pending'}];
+  if(h.stage_error==='upgrade_required'){
+    lines.push({text:'请升级节点以支持分阶段检测',tone:'pending'});
+  }else if(h.stages?.landings?.length){
+    for(const l of h.stages.landings){
+      const lOk=l.state==='succeeded';
+      lines.push({text:`${l.name}：${lOk?'正常':errors[l.error_code]||'检测异常'}`,tone:lOk?'success':'failed'});
+    }
+  }else{
+    lines.push({text:errors[h.error_code]||'未配置落地',tone:h.error_code?'failed':'pending'});
+  }
+  if(h.stages?.entry?.state&&h.stages.entry.state!=='succeeded')lines.push({text:'节点完整链路未验证',tone:'pending'});
+  if(health==='unknown')lines.push({text:'证据不足，未归因节点或落地',tone:'pending'});
+  return {label:labels[health]||'检测异常',tone:health==='online'?'success':health==='unknown'?'pending':'failed',detail:lines.map(x=>x.text).join('\n'),lines};
 }

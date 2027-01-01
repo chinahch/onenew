@@ -5,9 +5,28 @@ export {prepareLandingSave} from './landing-state.mjs';
 
 export function HealthCell({react:React,node}){
   const [now,setNow]=React.useState(Date.now());
+  const [pos,setPos]=React.useState(null);
   React.useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),30000);return()=>clearInterval(timer)},[]);
   const h=healthLabel(node,now);
-  return React.createElement('span',{className:`onenew-health onenew-health-${h.tone}`,title:h.detail},h.label);
+  const lines=Array.isArray(h.lines)&&h.lines.length?h.lines:(h.detail?String(h.detail).split(/\n+/).map(text=>({text,tone:h.tone})):[]);
+  const show=e=>{
+    if(!lines.length||!e?.currentTarget?.getBoundingClientRect)return;
+    const rect=e.currentTarget.getBoundingClientRect();
+    const vw=typeof window!=='undefined'?window.innerWidth:1280;
+    const vh=typeof window!=='undefined'?window.innerHeight:800;
+    const left=Math.max(8,Math.min(rect.left,vw-280));
+    if(rect.bottom+180>vh&&rect.top>120)setPos({left,bottom:vh-rect.top+6});
+    else setPos({left,top:rect.bottom+6});
+  };
+  const hide=()=>setPos(null);
+  const el=React.createElement;
+  return el('span',{className:'onenew-health-wrap'},
+    el('span',{className:`onenew-health onenew-health-${h.tone}`,tabIndex:0,'aria-label':h.detail,onMouseEnter:show,onMouseLeave:hide,onFocus:show,onBlur:hide},h.label),
+    pos&&lines.length?el('div',{role:'tooltip',className:'onenew-health-tip',style:pos},
+      ...lines.map((line,i)=>el('div',{key:i,className:'onenew-health-tip-row'},
+        el('span',{className:`onenew-health-dot onenew-health-dot-${line.tone||'pending'}`}),
+        el('span',null,line.text)))
+    ):null);
 }
 
 // React is provided by the fixed official admin bundle, keeping a single React instance.
