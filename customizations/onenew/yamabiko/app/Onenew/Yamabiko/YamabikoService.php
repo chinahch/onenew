@@ -2720,12 +2720,14 @@ YAML . "\n";
             $landingBlock = <<<BASH
 
 echo "[6/6] Configuring Yamabiko landing exit (sing-box redirect for tsub0 only)..."
-if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
+SB_CUR_VER=\$(/usr/local/bin/sing-box-ymbk version 2>/dev/null | head -n1 | awk '{print \$3}' || echo "")
+if [ ! -x /usr/local/bin/sing-box-ymbk ] || [ "\$SB_CUR_VER" != "{$sbVerNoV}" ]; then
   SB_URL="https://github.com/SagerNet/sing-box/releases/download/{$sbVer}/sing-box-{$sbVerNoV}-linux-\${T_ARCH}.tar.gz"
   curl -fsSL "\$SB_URL" -o "\$TMP_DIR/sing-box.tar.gz"
   tar -xzf "\$TMP_DIR/sing-box.tar.gz" -C "\$TMP_DIR"
   SB_BIN="\$(find "\$TMP_DIR" -type f -name 'sing-box' | head -n 1)"
-  install -m 755 "\$SB_BIN" /usr/local/bin/sing-box-ymbk
+  install -m 755 "\$SB_BIN" /usr/local/bin/sing-box-ymbk.new
+  mv -f /usr/local/bin/sing-box-ymbk.new /usr/local/bin/sing-box-ymbk
 fi
 cat > /etc/tsubasa/landing.json <<'LANDING_EOF'
 {$landingJson}
@@ -4700,8 +4702,10 @@ FBLK;
             if ($landingCfg !== null) {
                 $landingJson = json_encode($landingCfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                 $landingBlock = <<<LBLK
-if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
-  echo "[landing] Downloading sing-box v{$sbVer}..."
+SB_CUR_VER=\$(/usr/local/bin/sing-box-ymbk version 2>/dev/null | head -n1 | awk '{print \$3}' || echo "")
+SB_UPDATED=0
+if [ ! -x /usr/local/bin/sing-box-ymbk ] || [ "\$SB_CUR_VER" != "{$sbVer}" ]; then
+  echo "[landing] Downloading sing-box v{$sbVer} (current: \${SB_CUR_VER:-none})..."
   ARCH=\$(uname -m)
   case "\$ARCH" in
     x86_64|amd64) SB_ARCH=amd64 ;;
@@ -4711,8 +4715,10 @@ if [ ! -x /usr/local/bin/sing-box-ymbk ]; then
   TMP_SB=\$(mktemp -d)
   curl -fSL "https://github.com/SagerNet/sing-box/releases/download/v{$sbVer}/sing-box-{$sbVer}-linux-\${SB_ARCH}.tar.gz" -o "\$TMP_SB/sb.tar.gz"
   tar -xzf "\$TMP_SB/sb.tar.gz" -C "\$TMP_SB"
-  install -m 0755 "\$TMP_SB/sing-box-{$sbVer}-linux-\${SB_ARCH}/sing-box" /usr/local/bin/sing-box-ymbk
+  install -m 0755 "\$TMP_SB/sing-box-{$sbVer}-linux-\${SB_ARCH}/sing-box" /usr/local/bin/sing-box-ymbk.new
+  mv -f /usr/local/bin/sing-box-ymbk.new /usr/local/bin/sing-box-ymbk
   rm -rf "\$TMP_SB"
+  SB_UPDATED=1
 fi
 mkdir -p /etc/tsubasa
 TMP_LANDING_JSON=\$(mktemp)
@@ -4723,6 +4729,9 @@ chmod 600 "\$TMP_LANDING_JSON"
 LANDING_CFG_CHANGED=0
 if [ ! -f {$landingJsonPath} ] || ! cmp -s "\$TMP_LANDING_JSON" {$landingJsonPath}; then
   install -m 0600 "\$TMP_LANDING_JSON" {$landingJsonPath}
+  LANDING_CFG_CHANGED=1
+fi
+if [ "\$SB_UPDATED" = "1" ]; then
   LANDING_CFG_CHANGED=1
 fi
 rm -f "\$TMP_LANDING_JSON"
