@@ -5,7 +5,7 @@ on:
       tsubasa_version:
         description: Upstream AFK-in-RL/tsubasa tag
         required: false
-        default: v314.67
+        default: v314.75
         type: string
       max_clients:
         description: MaxClients limit per tsubasa-tun server process
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      TS_VER: ${{ inputs.tsubasa_version || 'v314.67' }}
+      TS_VER: ${{ inputs.tsubasa_version || 'v314.75' }}
       MAX_CLIENTS: ${{ inputs.max_clients || '250' }}
     steps:
       - name: Checkout onenew patches
@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-in-RL/tsubasa
-          ref: ${{ inputs.tsubasa_version || 'v314.67' }}
+          ref: ${{ inputs.tsubasa_version || 'v314.75' }}
           path: tsubasa-src
       - name: Setup Go
         uses: actions/setup-go@v5

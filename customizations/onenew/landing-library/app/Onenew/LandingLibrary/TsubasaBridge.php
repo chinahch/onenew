@@ -16,11 +16,11 @@ final class TsubasaBridge
     public const BRIDGE_PORT_BASE = 31000;
     public const BRIDGE_PORT_SPAN = 1000;
 
-    public const YAMABIKO_BRIDGE_VERSION = 'v314.67';
-    public const YAMABIKO_BRIDGE_AMD64_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v314.67/yamabiko-314.67-linux-amd64.tar.gz';
-    public const YAMABIKO_BRIDGE_AMD64_SHA256 = 'aabb71e1b9e1cf3574e874e48f186643d634c2605b4eb4d21a6bf8933d0024d9';
-    public const YAMABIKO_BRIDGE_ARM64_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v314.67/yamabiko-314.67-linux-arm64.tar.gz';
-    public const YAMABIKO_BRIDGE_ARM64_SHA256 = 'a505aa1cea80507d9cee3d072d13eaff8deed565f94abee97c6cd6d61485775f';
+    public const YAMABIKO_BRIDGE_VERSION = 'v314.75';
+    public const YAMABIKO_BRIDGE_AMD64_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v314.75/yamabiko-314.75-linux-amd64.tar.gz';
+    public const YAMABIKO_BRIDGE_AMD64_SHA256 = 'd8d9dca0b0dc42d97d5b5f910c22bb5c7f46b682fce443cd85569e390876ccb2';
+    public const YAMABIKO_BRIDGE_ARM64_URL = 'https://github.com/AFK-in-RL/yamabiko/releases/download/v314.75/yamabiko-314.75-linux-arm64.tar.gz';
+    public const YAMABIKO_BRIDGE_ARM64_SHA256 = '7d96abff9ea415a8df515c95400a5de35b8632deb6e99926a8e08eec78b26280';
 
     private const ALLOWED_SETTINGS_KEYS = [
         'server',

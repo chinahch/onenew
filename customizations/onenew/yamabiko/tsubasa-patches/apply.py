@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply hardened security & MaxClients patches to AFK-in-RL/tsubasa@v314.67.
+"""Apply hardened security & MaxClients patches to AFK-in-RL/tsubasa@v314.75.
 
 Fails loudly (non-zero exit) if any expected anchor string is missing.
 Usage: python3 apply.py <tsubasa_src_dir> <max_clients>
