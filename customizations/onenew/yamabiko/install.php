@@ -433,8 +433,140 @@ PHP
     $checkTraffic = $root . '/app/Console/Commands/CheckTrafficExceeded.php';
     replaceOnce(
         $checkTraffic,
-        "                NodeSyncService::push(\$server->id, 'sync.user.delta', [\n                    'action' => 'remove',\n                    'users' => array_map(fn(\$id) => ['id' => \$id], \$userIdsInGroup),\n                ]);\n                \$notifiedCount++;\n            }\n        }\n\n        \$this->info(\"Checked \" . count(\$pendingUserIds) . \" users, notified {\$notifiedCount} nodes for \" . \$exceededUsers->count() . \" exceeded users.\");",
+        "use Illuminate\\Support\\Facades\\Redis;",
+        "use Illuminate\\Support\\Facades\\Cache;\nuse Illuminate\\Support\\Facades\\DB;\nuse Illuminate\\Support\\Facades\\Redis;\nuse Illuminate\\Support\\Facades\\Schema;"
+    );
+    replaceOnce(
+        $checkTraffic,
+        <<<'OLD'
+    public function handle()
+    {
+        $count = Redis::scard('traffic:pending_check');
+        if ($count <= 0) {
+            return;
+        }
+
+        $pendingUserIds = array_map('intval', Redis::spop('traffic:pending_check', $count));
+
+        $exceededUsers = User::toBase()
+            ->whereIn('id', $pendingUserIds)
+            ->whereRaw('u + d >= transfer_enable')
+            ->where('transfer_enable', '>', 0)
+            ->where('banned', 0)
+            ->select(['id', 'group_id'])
+            ->get();
+
+        if ($exceededUsers->isEmpty()) {
+            return;
+        }
+
+        $groupedUsers = $exceededUsers->groupBy('group_id');
+        $notifiedCount = 0;
+
+        foreach ($groupedUsers as $groupId => $users) {
+            if (!$groupId) {
+                continue;
+            }
+
+            $userIdsInGroup = $users->pluck('id')->toArray();
+            $servers = Server::whereJsonContains('group_ids', (string) $groupId)->get();
+
+            foreach ($servers as $server) {
+                if (!NodeSyncService::isNodeOnline($server->id)) {
+                    continue;
+                }
+
+                NodeSyncService::push($server->id, 'sync.user.delta', [
+                    'action' => 'remove',
+                    'users' => array_map(fn($id) => ['id' => $id], $userIdsInGroup),
+                ]);
+                $notifiedCount++;
+            }
+        }
+
+        $this->info("Checked " . count($pendingUserIds) . " users, notified {$notifiedCount} nodes for " . $exceededUsers->count() . " exceeded users.");
+    }
+OLD,
         <<<'PHP'
+    public function handle()
+    {
+        $now = time();
+        $pendingUserIds = [];
+        $usersToRemove = [];
+
+        // Set A: Traffic-triggered fallback (catches exceeded, expired, or banned users still sending traffic).
+        $count = Redis::scard('traffic:pending_check');
+        if ($count > 0) {
+            $pendingUserIds = array_map('intval', Redis::spop('traffic:pending_check', $count));
+            $triggered = User::toBase()
+                ->whereIn('id', $pendingUserIds)
+                ->where(function ($query) use ($now) {
+                    $query->where(function ($q) {
+                        $q->whereRaw('u + d >= transfer_enable')
+                            ->where('transfer_enable', '>', 0);
+                    })
+                    ->orWhere(function ($q) use ($now) {
+                        $q->whereNotNull('expired_at')
+                            ->where('expired_at', '>', 0)
+                            ->where('expired_at', '<=', $now);
+                    })
+                    ->orWhere('banned', '!=', 0);
+                })
+                ->select(['id', 'group_id', 'expired_at'])
+                ->get();
+
+            foreach ($triggered as $u) {
+                $usersToRemove[(int) $u->id] = $u;
+            }
+        }
+
+        // Set B: Proactive expiration sweep (catches newly expired users even before they send more traffic).
+        $watermark = (int) Cache::get('onenew:expiry_kick_watermark', 0);
+        $windowStart = $watermark > 0 ? max($watermark - 60, $now - 86400) : ($now - 86400);
+        $expiredCandidates = User::toBase()
+            ->whereNotNull('expired_at')
+            ->where('expired_at', '>', $windowStart)
+            ->where('expired_at', '<=', $now)
+            ->select(['id', 'group_id', 'expired_at'])
+            ->get();
+
+        foreach ($expiredCandidates as $u) {
+            $uid = (int) $u->id;
+            $exp = (int) $u->expired_at;
+            $kickKey = "onenew:expiry_kicked:{$uid}";
+            if ((int) Cache::get($kickKey, 0) === $exp) {
+                continue;
+            }
+            $usersToRemove[$uid] = $u;
+            Cache::put($kickKey, $exp, 7200);
+        }
+        Cache::put('onenew:expiry_kick_watermark', $now, 86400 * 7);
+
+        if (empty($usersToRemove)) {
+            return;
+        }
+
+        $removeCollection = collect(array_values($usersToRemove));
+        $groupedUsers = $removeCollection->groupBy('group_id');
+        $notifiedCount = 0;
+        $notifiedPairs = [];
+
+        foreach ($groupedUsers as $groupId => $users) {
+            if (!$groupId) {
+                continue;
+            }
+
+            $userIdsInGroup = $users->pluck('id')->map(fn($id) => (int) $id)->values()->all();
+            $servers = Server::whereJsonContains('group_ids', (string) $groupId)->get();
+
+            foreach ($servers as $server) {
+                foreach ($userIdsInGroup as $uid) {
+                    $notifiedPairs[$uid . ':' . (int) $server->id] = true;
+                }
+                if (!NodeSyncService::isNodeOnline($server->id)) {
+                    continue;
+                }
+
                 NodeSyncService::push($server->id, 'sync.user.delta', [
                     'action' => 'remove',
                     'users' => array_map(fn($id) => ['id' => $id], $userIdsInGroup),
@@ -444,28 +576,19 @@ PHP
         }
 
         if (class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)) {
-            $notifiedPairs = [];
-            foreach ($groupedUsers as $groupId => $users) {
-                if (!$groupId) {
-                    continue;
-                }
-                $sids = Server::whereJsonContains('group_ids', (string) $groupId)->pluck('id')->all();
-                foreach ($users as $u) {
-                    foreach ($sids as $sid) {
-                        $notifiedPairs[(int) $u->id . ':' . (int) $sid] = true;
-                    }
-                }
-            }
             $scopedRemoves = [];
-            foreach ($exceededUsers as $u) {
-                $scope = \App\Onenew\Yamabiko\UserNodeScope::forUser((int) $u->id);
+            foreach ($removeCollection as $u) {
+                $uid = (int) $u->id;
+                $scope = \App\Onenew\Yamabiko\UserNodeScope::forUser($uid);
                 if ($scope === null) {
                     continue;
                 }
                 foreach ($scope['caddy_node_ids'] as $sid) {
-                    $key = (int) $u->id . ':' . (int) $sid;
+                    $sid = (int) $sid;
+                    $key = $uid . ':' . $sid;
                     if (!isset($notifiedPairs[$key])) {
-                        $scopedRemoves[(int) $sid][] = (int) $u->id;
+                        $notifiedPairs[$key] = true;
+                        $scopedRemoves[$sid][] = $uid;
                     }
                 }
             }
@@ -481,7 +604,55 @@ PHP
             }
         }
 
-        $this->info("Checked " . count($pendingUserIds) . " users, notified {$notifiedCount} nodes for " . $exceededUsers->count() . " exceeded users.");
+        // Also notify affected Yamabiko servers to drop expired/exceeded/banned peers promptly.
+        if (class_exists(\App\Onenew\Yamabiko\YamabikoService::class) && Schema::hasTable('v2_onenew_yamabiko_nodes')) {
+            $affectedGroupIds = [];
+            $scopedYmbkNodeIds = [];
+            foreach ($removeCollection as $u) {
+                $uid = (int) $u->id;
+                if (!empty($u->group_id)) {
+                    $affectedGroupIds[(int) $u->group_id] = true;
+                }
+                if (class_exists(\App\Onenew\Yamabiko\UserNodeScope::class)) {
+                    $scope = \App\Onenew\Yamabiko\UserNodeScope::forUser($uid);
+                    if ($scope !== null) {
+                        foreach ($scope['yamabiko_node_ids'] as $ynid) {
+                            $scopedYmbkNodeIds[(int) $ynid] = true;
+                        }
+                    }
+                }
+            }
+            $ymbkServerIds = [];
+            if (!empty($affectedGroupIds) || !empty($scopedYmbkNodeIds)) {
+                $ynodes = DB::table('v2_onenew_yamabiko_nodes')
+                    ->where('enabled', 1)
+                    ->get(['id', 'server_id', 'group_ids']);
+                foreach ($ynodes as $yn) {
+                    $matched = isset($scopedYmbkNodeIds[(int) $yn->id]);
+                    if (!$matched && !empty($affectedGroupIds)) {
+                        $gids = json_decode((string) ($yn->group_ids ?? '[]'), true);
+                        if (is_array($gids)) {
+                            foreach ($gids as $gid) {
+                                if (isset($affectedGroupIds[(int) $gid])) {
+                                    $matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if ($matched && (int) $yn->server_id > 0) {
+                        $ymbkServerIds[(int) $yn->server_id] = true;
+                    }
+                }
+            }
+            foreach (array_keys($ymbkServerIds) as $ymbkSid) {
+                \App\Onenew\Yamabiko\YamabikoService::notifyServerPeers((int) $ymbkSid);
+            }
+        }
+
+        $this->info("Checked " . count($pendingUserIds) . " traffic-pending + " . $expiredCandidates->count() . " newly expired candidates, notified {$notifiedCount} Caddy nodes for " . $removeCollection->count() . " removed users.");
+    }
 PHP
     );
+
 }

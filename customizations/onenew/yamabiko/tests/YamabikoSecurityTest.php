@@ -1217,4 +1217,97 @@ final class YamabikoSecurityTest extends TestCase
         self::assertStringContainsString("tsubasa-landing-bridge-{$lidC}.service", $body);
         self::assertStringContainsString("<<'EOF_BR_TOML'", $body);
     }
+
+    public function test_check_traffic_exceeded_kicks_newly_expired_and_traffic_fallback_users(): void
+    {
+        $now = time();
+        $groupId = 77;
+        $caddyGroup = \App\Models\Server::create([
+            'type' => 'vless',
+            'name' => 'CaddyGrp',
+            'host' => '127.0.0.1',
+            'port' => 443,
+            'server_port' => 443,
+            'group_ids' => [(string) $groupId],
+            'rate' => 1,
+            'show' => 1,
+        ]);
+        $caddyScoped = \App\Models\Server::create([
+            'type' => 'vless',
+            'name' => 'CaddyScoped',
+            'host' => '127.0.0.2',
+            'port' => 443,
+            'server_port' => 443,
+            'group_ids' => [],
+            'rate' => 1,
+            'show' => 1,
+        ]);
+
+        \Illuminate\Support\Facades\Cache::put("node_ws_alive:{$caddyGroup->id}", true, 600);
+        \Illuminate\Support\Facades\Cache::put("node_ws_alive:{$caddyScoped->id}", true, 600);
+        \Illuminate\Support\Facades\Cache::forget('onenew:expiry_kick_watermark');
+
+        // User A: newly expired within window, still has traffic left, has scoped Caddy node.
+        $uA = DB::table('v2_user')->insertGetId([
+            'email' => 'exp-proactive@example.test',
+            'password' => 'x',
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'group_id' => $groupId,
+            'transfer_enable' => 1000000,
+            'u' => 100,
+            'd' => 100,
+            'banned' => 0,
+            'expired_at' => $now - 30,
+            'created_at' => $now - 3600,
+            'updated_at' => $now - 30,
+        ]);
+        \App\Onenew\Yamabiko\UserNodeScope::save($uA, true, [$caddyScoped->id], []);
+
+        // User B: expired > 24h ago (outside proactive window), still sending traffic (Redis pending_check).
+        $uB = DB::table('v2_user')->insertGetId([
+            'email' => 'exp-fallback@example.test',
+            'password' => 'x',
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'group_id' => $groupId,
+            'transfer_enable' => 1000000,
+            'u' => 100,
+            'd' => 100,
+            'banned' => 0,
+            'expired_at' => $now - 172800,
+            'created_at' => $now - 200000,
+            'updated_at' => $now - 172800,
+        ]);
+        $pushed = [];
+        \Illuminate\Support\Facades\Redis::shouldReceive('scard')->with('traffic:pending_check')->andReturn(1, 0);
+        \Illuminate\Support\Facades\Redis::shouldReceive('spop')->with('traffic:pending_check', 1)->andReturn([(string) $uB]);
+        \Illuminate\Support\Facades\Redis::shouldReceive('publish')->andReturnUsing(function ($channel, $payload) use (&$pushed) {
+            if ($channel === 'node:push') {
+                $pushed[] = json_decode($payload, true);
+            }
+            return 1;
+        });
+
+        // First run: kicks both User A (proactive) and User B (fallback).
+        $this->artisan('check:traffic-exceeded')->assertExitCode(0);
+        $removedByNode = [];
+        foreach ($pushed as $msg) {
+            if (($msg['event'] ?? '') === 'sync.user.delta' && ($msg['data']['action'] ?? '') === 'remove') {
+                $nid = (int) ($msg['node_id'] ?? 0);
+                foreach ($msg['data']['users'] ?? [] as $row) {
+                    $removedByNode[$nid][] = (int) ($row['id'] ?? 0);
+                }
+            }
+        }
+        self::assertContains($uA, $removedByNode[$caddyGroup->id] ?? []);
+        self::assertContains($uA, $removedByNode[$caddyScoped->id] ?? []);
+        self::assertContains($uB, $removedByNode[$caddyGroup->id] ?? []);
+        self::assertNotNull(\Illuminate\Support\Facades\Cache::get('onenew:expiry_kick_watermark'));
+
+        // Second run: User A is already kicked for this expired_at timestamp -> no duplicate push.
+        $pushed = [];
+        $this->artisan('check:traffic-exceeded')->assertExitCode(0);
+        self::assertEmpty($pushed);
+    }
 }
